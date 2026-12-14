@@ -1,8 +1,34 @@
-import CryptoKit
 import Foundation
 import KnowTypeCore
 
+enum StructuredOutputMode: Equatable, Sendable {
+    case jsonSchema
+    case jsonObject
+    case promptOnly
+}
+
 enum LLMOutputContract {
+    static func maxOutputTokens(for request: LLMRequest) -> Int {
+        let candidateCount = max(1, request.maxCandidates)
+        switch request.task {
+        case .contextDigest:
+            return 4_096
+        case .correction:
+            return min(1_536, max(512, 384 + candidateCount * 128))
+        case .continuation:
+            let computed: Int
+            switch request.lengthLevel ?? .medium {
+            case .short:
+                computed = 256 + candidateCount * 96
+            case .medium:
+                computed = 384 + candidateCount * 192
+            case .long:
+                computed = 640 + candidateCount * 384
+            }
+            return min(2_048, max(352, computed))
+        }
+    }
+
     static func schemaName(for task: LLMTask) -> String {
         switch task {
         case .contextDigest:
@@ -125,16 +151,13 @@ enum LLMOutputContract {
     }
 
     static func geminiResponseSchema(for task: LLMTask) -> [String: Any] {
-        jsonSchema(for: task)
+        strippingAdditionalProperties(jsonSchema(for: task)) as? [String: Any] ?? [:]
     }
 
     static func anthropicOutputConfig(for task: LLMTask) -> [String: Any] {
         [
             "format": [
                 "type": "json_schema",
-                "name": schemaName(for: task),
-                "description": schemaDescription(for: task),
-                "strict": true,
                 "schema": jsonSchema(for: task)
             ]
         ]
@@ -143,18 +166,33 @@ enum LLMOutputContract {
     static func legacyJSONModeResponseFormat() -> [String: Any] {
         ["type": "json_object"]
     }
+
+    private static func strippingAdditionalProperties(_ value: Any) -> Any {
+        if let dictionary = value as? [String: Any] {
+            var sanitized: [String: Any] = [:]
+            sanitized.reserveCapacity(dictionary.count)
+            for (key, nested) in dictionary where key != "additionalProperties" {
+                sanitized[key] = strippingAdditionalProperties(nested)
+            }
+            return sanitized
+        }
+        if let array = value as? [Any] {
+            return array.map(strippingAdditionalProperties)
+        }
+        return value
+    }
 }
 
 actor StructuredOutputCapabilityCache {
     static let shared = StructuredOutputCapabilityCache()
 
-    private var unsupportedKeys: [String: StructuredOutputFallback.Mode] = [:]
+    private var unsupportedKeys: [String: StructuredOutputMode] = [:]
 
-    func fallbackMode(for key: String) -> StructuredOutputFallback.Mode? {
+    func fallbackMode(for key: String) -> StructuredOutputMode? {
         unsupportedKeys[key]
     }
 
-    func markUnsupported(_ key: String, mode: StructuredOutputFallback.Mode) {
+    func markUnsupported(_ key: String, mode: StructuredOutputMode) {
         unsupportedKeys[key] = mode
     }
 
@@ -170,10 +208,7 @@ public enum ProviderRuntimeCapabilityState {
 }
 
 enum StructuredOutputFallback {
-    enum Mode: Equatable, Sendable {
-        case jsonObject
-        case promptOnly
-    }
+    typealias Mode = StructuredOutputMode
 
     static let unsupportedDiagnostic = "structured_schema_unsupported"
     static let unsupportedCachedDiagnostic = "structured_schema_unsupported_cached"
@@ -185,48 +220,83 @@ enum StructuredOutputFallback {
     ) -> String {
         [
             providerName,
-            configuration.baseURL.absoluteString,
+            ProviderCredentialFingerprint.endpointFingerprint(configuration.baseURL),
             model,
-            apiKeyFingerprint(configuration.apiKey),
-            headersFingerprint(configuration.headers)
+            ProviderCredentialFingerprint.apiKeyFingerprint(configuration.apiKey),
+            ProviderCredentialFingerprint.headersFingerprint(configuration.headers)
         ]
         .joined(separator: "|")
     }
 
-    static func isStructuredSchemaUnsupported(_ error: Error) -> Bool {
-        fallbackMode(for: error) != nil
+    static func isStructuredSchemaUnsupported(_ error: Error, providerName: String) -> Bool {
+        fallbackMode(for: error, providerName: providerName) != nil
     }
 
-    static func fallbackMode(for error: Error) -> Mode? {
+    static func fallbackMode(for error: Error, providerName: String) -> StructuredOutputMode? {
+        nextFallbackMode(after: .jsonSchema, from: error, providerName: providerName)
+    }
+
+    static func nextFallbackMode(
+        after currentMode: StructuredOutputMode,
+        from error: Error,
+        providerName: String
+    ) -> StructuredOutputMode? {
+        guard currentMode != .promptOnly else {
+            return nil
+        }
         guard case .httpStatus(let status, let body) = error as? ProviderError,
               status == 400 || status == 422 else {
             return nil
         }
         let lowercased = body.lowercased()
-        guard hasStructuredOutputMarker(lowercased),
+        guard hasStructuredOutputMarker(lowercased, providerName: providerName),
               hasSchemaCapabilityFailureMarker(lowercased) else {
             return nil
         }
-        return hasPromptOnlyFallbackMarker(lowercased) ? .promptOnly : .jsonObject
+        switch currentMode {
+        case .promptOnly:
+            return nil
+        case .jsonObject:
+            return .promptOnly
+        case .jsonSchema:
+            if providerName == "anthropic_messages" {
+                return .promptOnly
+            }
+            return hasPromptOnlyFallbackMarker(lowercased, providerName: providerName)
+                ? .promptOnly
+                : .jsonObject
+        }
     }
 
-    private static func hasStructuredOutputMarker(_ lowercased: String) -> Bool {
-        lowercased.contains("json_schema")
+    private static func hasStructuredOutputMarker(
+        _ lowercased: String,
+        providerName: String
+    ) -> Bool {
+        if lowercased.contains("json_schema")
+            || lowercased.contains("json_object")
             || lowercased.contains("response_format")
             || lowercased.contains("responseformat")
             || lowercased.contains("response_schema")
             || lowercased.contains("responseschema")
+            || lowercased.contains("additionalproperties")
             || lowercased.contains("output_config")
-            || lowercased.contains("outputconfig")
-            || lowercased.contains("text.format")
-            || lowercased.contains("'text'")
-            || lowercased.contains("\"text\"")
+            || lowercased.contains("outputconfig") {
+            return true
+        }
+        if providerName == "openai_responses" {
+            return lowercased.contains("text.format")
+                || lowercased.contains("'text'")
+                || lowercased.contains("\"text\"")
+        }
+        return false
     }
 
     private static func hasSchemaCapabilityFailureMarker(_ lowercased: String) -> Bool {
         lowercased.contains("unsupported")
             || lowercased.contains("not supported")
             || lowercased.contains("unknown field")
+            || lowercased.contains("unknown name")
+            || lowercased.contains("cannot find field")
             || lowercased.contains("unknown parameter")
             || lowercased.contains("unrecognized field")
             || lowercased.contains("unrecognized request argument")
@@ -236,40 +306,23 @@ enum StructuredOutputFallback {
             || lowercased.contains("extra_forbidden")
     }
 
-    private static func hasPromptOnlyFallbackMarker(_ lowercased: String) -> Bool {
-        (
+    private static func hasPromptOnlyFallbackMarker(
+        _ lowercased: String,
+        providerName: String
+    ) -> Bool {
+        guard providerName == "openai_responses" else {
+            return false
+        }
+        return (
             lowercased.contains("'text'")
                 || lowercased.contains("\"text\"")
                 || lowercased.contains("text.format")
         )
             && !lowercased.contains("json_schema")
+            && !lowercased.contains("json_object")
             && !lowercased.contains("response_format")
             && !lowercased.contains("responseformat")
             && !lowercased.contains("response_schema")
             && !lowercased.contains("responseschema")
-    }
-
-    private static func apiKeyFingerprint(_ apiKey: String?) -> String {
-        guard let apiKey,
-              !apiKey.isEmpty else {
-            return "api-key:none"
-        }
-        return "api-key:\(sha256(apiKey))"
-    }
-
-    private static func headersFingerprint(_ headers: [String: String]) -> String {
-        guard !headers.isEmpty else {
-            return "headers:none"
-        }
-        return headers
-            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
-            .map { "\($0.key):\(sha256($0.value))" }
-            .joined(separator: ",")
-    }
-
-    private static func sha256(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
     }
 }

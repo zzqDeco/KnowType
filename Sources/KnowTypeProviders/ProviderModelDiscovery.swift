@@ -2,14 +2,41 @@ import Foundation
 
 public protocol ProviderModelDiscovering: Sendable {
     func resolvedModel(for configuration: ProviderConfiguration) async throws -> String
+    func invalidateCachedModel(for configuration: ProviderConfiguration) async
+}
+
+public extension ProviderModelDiscovering {
+    func invalidateCachedModel(for configuration: ProviderConfiguration) async {}
 }
 
 public actor OpenAICompatibleModelDiscovery: ProviderModelDiscovering {
-    private let httpClient: any HTTPClient
-    private var cache: [String: String] = [:]
+    public static let defaultCacheTTL: TimeInterval = 300
 
-    public init(httpClient: any HTTPClient = URLSessionHTTPClient()) {
+    private struct CachedModel {
+        var modelID: String
+        var cachedAt: Date
+    }
+
+    private let httpClient: any HTTPClient
+    private let cacheTTL: TimeInterval
+    private let now: @Sendable () -> Date
+    private var cache: [String: CachedModel] = [:]
+
+    public init(
+        httpClient: any HTTPClient = URLSessionHTTPClient(),
+        cacheTTL: TimeInterval = OpenAICompatibleModelDiscovery.defaultCacheTTL
+    ) {
+        self.init(httpClient: httpClient, cacheTTL: cacheTTL, now: Date.init)
+    }
+
+    init(
+        httpClient: any HTTPClient,
+        cacheTTL: TimeInterval = OpenAICompatibleModelDiscovery.defaultCacheTTL,
+        now: @escaping @Sendable () -> Date
+    ) {
         self.httpClient = httpClient
+        self.cacheTTL = cacheTTL.isFinite && cacheTTL >= 0 ? cacheTTL : Self.defaultCacheTTL
+        self.now = now
     }
 
     public func resolvedModel(for configuration: ProviderConfiguration) async throws -> String {
@@ -21,14 +48,48 @@ public actor OpenAICompatibleModelDiscovery: ProviderModelDiscovering {
             throw ProviderError.invalidResponse("model is required for remote OpenAI-compatible providers")
         }
 
-        let key = cacheKey(for: configuration)
+        let key = Self.cacheKey(for: configuration)
+        let currentTime = now()
         if let cached = cache[key] {
-            return cached
+            let elapsed = currentTime.timeIntervalSince(cached.cachedAt)
+            if elapsed >= 0, elapsed < cacheTTL {
+                return cached.modelID
+            }
+            cache.removeValue(forKey: key)
         }
 
         let discovered = try await discoverPreferredModelID(configuration: configuration)
-        cache[key] = discovered
+        cache[key] = CachedModel(modelID: discovered, cachedAt: now())
         return discovered
+    }
+
+    public func invalidateCachedModel(for configuration: ProviderConfiguration) async {
+        cache.removeValue(forKey: Self.cacheKey(for: configuration))
+    }
+
+    static func shouldInvalidateDiscoveredModel(for error: Error) -> Bool {
+        guard case .httpStatus(let status, let body) = error as? ProviderError else {
+            return false
+        }
+        if status == 404 {
+            return true
+        }
+        guard status == 400 || status == 422 else {
+            return false
+        }
+        let lowercased = body.lowercased()
+        if lowercased.contains("model_not_found")
+            || lowercased.contains("model not found")
+            || lowercased.contains("unknown model")
+            || lowercased.contains("no such model")
+            || lowercased.contains("invalid model")
+            || lowercased.contains("unsupported model")
+            || lowercased.contains("model is not loaded")
+            || lowercased.contains("model not loaded") {
+            return true
+        }
+        return lowercased.contains("model")
+            && (lowercased.contains("does not exist") || lowercased.contains("not loaded"))
     }
 
     public static func requiresDiscovery(_ model: String) -> Bool {
@@ -61,8 +122,8 @@ public actor OpenAICompatibleModelDiscovery: ProviderModelDiscovering {
     }
 
     private func discoverPreferredModelID(configuration: ProviderConfiguration) async throws -> String {
-        var request = URLRequest(url: configuration.endpoint(path: "/v1/models"))
-        request.timeoutInterval = configuration.timeoutSeconds
+        var request = URLRequest(url: try configuration.endpoint(path: "/v1/models"))
+        request.timeoutInterval = sanitizedTimeoutSeconds(configuration.timeoutSeconds)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in configuration.headers {
@@ -75,7 +136,7 @@ public actor OpenAICompatibleModelDiscovery: ProviderModelDiscovering {
         let (data, response) = try await httpClient.data(for: request)
         try validateHTTPResponse(response, data: data)
 
-        let raw = try JSONSerialization.jsonObject(with: data)
+        let raw = try decodeJSONObject(from: data)
         guard let object = raw as? [String: Any],
               let models = object["data"] as? [[String: Any]] else {
             throw ProviderError.invalidResponse("missing models data")
@@ -120,23 +181,15 @@ public actor OpenAICompatibleModelDiscovery: ProviderModelDiscovering {
         return !tokens.contains("embed")
     }
 
-    private func cacheKey(for configuration: ProviderConfiguration) -> String {
-        [
-            configuration.kind.rawValue,
-            configuration.baseURL.absoluteString,
-            apiKeyFingerprint(configuration.apiKey),
-            configuration.headers
-                .sorted { $0.key < $1.key }
-                .map { "\($0.key):\($0.value)" }
-                .joined(separator: "|")
-        ].joined(separator: "\n")
-    }
-
-    private func apiKeyFingerprint(_ apiKey: String?) -> String {
-        guard let apiKey,
-              !apiKey.isEmpty else {
-            return "api-key:none"
-        }
-        return "api-key:\(apiKey.hashValue)"
+    static func cacheKey(for configuration: ProviderConfiguration) -> String {
+        ProviderCredentialFingerprint.sha256(
+            [
+                configuration.kind.rawValue,
+                ProviderCredentialFingerprint.endpointFingerprint(configuration.baseURL),
+                ProviderCredentialFingerprint.apiKeyFingerprint(configuration.apiKey),
+                ProviderCredentialFingerprint.headersFingerprint(configuration.headers)
+            ]
+            .joined(separator: "\n")
+        )
     }
 }

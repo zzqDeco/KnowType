@@ -306,6 +306,13 @@ public struct DistributedProviderProfileRevisionSignal: ProviderProfileRevisionS
         return AsyncStream { _ in }
         #endif
     }
+
+    static func validatedRevision(from userInfo: [AnyHashable: Any]?) -> UInt64? {
+        guard let rawValue = userInfo?["revision"] else {
+            return nil
+        }
+        return JSONValueTyping.nonNegativeUInt64(rawValue)
+    }
 }
 
 #if os(macOS)
@@ -319,10 +326,12 @@ private final class DistributedProviderProfileRevisionObservation: @unchecked Se
             object: nil,
             queue: nil
         ) { notification in
-            guard let number = notification.userInfo?["revision"] as? NSNumber else {
+            guard let revision = DistributedProviderProfileRevisionSignal.validatedRevision(
+                from: notification.userInfo
+            ) else {
                 return
             }
-            continuation.yield(number.uint64Value)
+            continuation.yield(revision)
         }
     }
 
@@ -452,7 +461,7 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 let preparation = try prepareLegacyTombstoneForCanonicalWithoutLock(
                     conflictError: .legacyWriterDetected(path: legacyFileURL.path)
                 )
-                try finishLegacyFilePreparation(preparation)
+                finishLegacyFilePreparation(preparation)
                 return ProviderProfileStorageMigrationResult(
                     status: .alreadyCurrent,
                     revision: current.revision,
@@ -558,12 +567,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                           legacyTombstoneExpectsCanonicalWithoutLock() else {
                         throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
                     }
-                    if let finalTombstonePreparation {
-                        try finishLegacyFilePreparation(finalTombstonePreparation)
-                    }
-                    if let provisionalTombstonePreparation {
-                        try finishLegacyFilePreparation(provisionalTombstonePreparation)
-                    }
                 } catch {
                     do {
                         if FileManager.default.fileExists(atPath: fileURL.path) {
@@ -580,6 +583,12 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                         throw ProviderProfileStoreError.migrationRollbackFailed
                     }
                     throw error
+                }
+                if let finalTombstonePreparation {
+                    finishLegacyFilePreparation(finalTombstonePreparation)
+                }
+                if let provisionalTombstonePreparation {
+                    finishLegacyFilePreparation(provisionalTombstonePreparation)
                 }
 
                 committedRevision = migrated.revision
@@ -695,17 +704,10 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
                 }
                 try FileManager.default.removeItem(at: fileURL)
-                if let legacyPreparation {
-                    try finishLegacyFilePreparation(legacyPreparation)
-                }
-                if let legacySnapshotURL {
-                    try? FileManager.default.removeItem(at: legacySnapshotURL)
-                }
             } catch {
                 do {
                     if !FileManager.default.fileExists(atPath: fileURL.path) {
-                        try canonicalData.write(to: fileURL, options: [.atomic])
-                        try Self.restrictFilePermissions(fileURL)
+                        try Self.writeAtomicallyRestricted(canonicalData, to: fileURL)
                     }
                     if let legacyPreparation {
                         try rollbackLegacyFilePreparationWithoutLock(legacyPreparation)
@@ -714,6 +716,12 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     throw ProviderProfileStoreError.metadataRollbackFailed
                 }
                 throw error
+            }
+            if let legacyPreparation {
+                finishLegacyFilePreparation(legacyPreparation)
+            }
+            if let legacySnapshotURL {
+                try? FileManager.default.removeItem(at: legacySnapshotURL)
             }
 
             return ProviderProfileStorageDowngradeResult(
@@ -763,16 +771,11 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
                 )
                 try FileManager.default.removeItem(at: fileURL)
-                if let legacyPreparation {
-                    try finishLegacyFilePreparation(legacyPreparation)
-                }
-                try? FileManager.default.removeItem(at: legacySnapshotURL)
             } catch {
                 credentialReferencesToRemove = []
                 do {
                     if !FileManager.default.fileExists(atPath: fileURL.path) {
-                        try canonicalData.write(to: fileURL, options: [.atomic])
-                        try Self.restrictFilePermissions(fileURL)
+                        try Self.writeAtomicallyRestricted(canonicalData, to: fileURL)
                     }
                     if let legacyPreparation {
                         try rollbackLegacyFilePreparationWithoutLock(legacyPreparation)
@@ -782,6 +785,10 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 }
                 throw ProviderProfileStoreError.migrationRollbackFailed
             }
+            if let legacyPreparation {
+                finishLegacyFilePreparation(legacyPreparation)
+            }
+            try? FileManager.default.removeItem(at: legacySnapshotURL)
         }
 
         var removed = 0
@@ -841,8 +848,7 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(profiles)
-        try data.write(to: fileURL, options: [.atomic])
-        try Self.restrictFilePermissions(fileURL)
+        try Self.writeAtomicallyRestricted(data, to: fileURL)
     }
 
     private func writeProfilesAndTombstoneWithoutLock(_ profiles: ProviderProfilesFile) throws {
@@ -859,14 +865,10 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     path: legacyFileURL?.path ?? "<unmanaged>"
                 )
             }
-            if let tombstonePreparation {
-                try finishLegacyFilePreparation(tombstonePreparation)
-            }
         } catch {
             do {
                 if let previousData {
-                    try previousData.write(to: fileURL, options: [.atomic])
-                    try Self.restrictFilePermissions(fileURL)
+                    try Self.writeAtomicallyRestricted(previousData, to: fileURL)
                 } else if FileManager.default.fileExists(atPath: fileURL.path) {
                     try FileManager.default.removeItem(at: fileURL)
                 }
@@ -877,6 +879,9 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 throw ProviderProfileStoreError.metadataRollbackFailed
             }
             throw error
+        }
+        if let tombstonePreparation {
+            finishLegacyFilePreparation(tombstonePreparation)
         }
     }
 
@@ -968,7 +973,7 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 replacementData: snapshotData,
                 conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
             )
-            try finishLegacyFilePreparation(preparation)
+            finishLegacyFilePreparation(preparation)
         case .configuration:
             guard try Data(contentsOf: legacyFileURL) == snapshotData else {
                 throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
@@ -1014,16 +1019,14 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         guard let legacySnapshotURL else {
             return
         }
-        try data.write(to: legacySnapshotURL, options: [.atomic])
-        try Self.restrictFilePermissions(legacySnapshotURL)
+        try Self.writeAtomicallyRestricted(data, to: legacySnapshotURL)
     }
 
     private func writeLegacyPayloadWithoutLock(profiles: [ProviderProfile]) throws {
         guard let legacyFileURL else {
             return
         }
-        try encodedLegacyPayload(profiles: profiles).write(to: legacyFileURL, options: [.atomic])
-        try Self.restrictFilePermissions(legacyFileURL)
+        try Self.writeAtomicallyRestricted(encodedLegacyPayload(profiles: profiles), to: legacyFileURL)
     }
 
     private func encodedLegacyPayload(profiles: [ProviderProfile]) throws -> Data {
@@ -1038,7 +1041,8 @@ public struct FileProviderProfileStore: ProviderProfileStore {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
         }
-        if let expected = object["canonicalExpected"] as? Bool {
+        if let rawExpected = object["canonicalExpected"],
+           let expected = JSONValueTyping.booleanValue(rawExpected) {
             return expected
         }
         return legacySnapshotURL.map {
@@ -1128,41 +1132,56 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         guard let legacyFileURL else {
             return
         }
-        let descriptor = open(
-            legacyFileURL.path,
-            O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW,
-            S_IRUSR | S_IWUSR
-        )
-        guard descriptor >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        let directory = legacyFileURL.deletingLastPathComponent()
+        let tempURL = try Self.writeTempRestrictedFile(data: data, in: directory)
+        let renameResult = Self.renameExclusively(from: tempURL, to: legacyFileURL)
+        if renameResult == 0 {
+            return
         }
-        var completed = false
-        defer {
-            _ = close(descriptor)
-            if !completed {
-                _ = unlink(legacyFileURL.path)
+        _ = unlink(tempURL.path)
+        if renameResult == ENOTSUP {
+            let descriptor = open(
+                legacyFileURL.path,
+                O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
+                S_IRUSR | S_IWUSR
+            )
+            guard descriptor >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
+            var completed = false
+            defer {
+                _ = close(descriptor)
+                if !completed {
+                    _ = unlink(legacyFileURL.path)
+                }
+            }
+            guard fchmod(descriptor, S_IRUSR | S_IWUSR) == 0 else {
+                throw ProviderProfileStoreError.filePermissionUpdateFailed(path: legacyFileURL.path, code: errno)
+            }
+            try Self.writeAll(data, to: descriptor)
+            try Self.fsyncDescriptor(descriptor)
+            completed = true
+            return
         }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-        try handle.write(contentsOf: data)
-        try handle.synchronize()
-        completed = true
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(renameResult))
     }
 
     private func restoreClaimedLegacyPayloadWithoutLock(_ claimURL: URL) throws {
         guard let legacyFileURL else {
             return
         }
-        if !FileManager.default.fileExists(atPath: legacyFileURL.path) {
-            guard rename(claimURL.path, legacyFileURL.path) == 0 else {
-                throw ProviderProfileStoreError.metadataRollbackFailed
-            }
+        let renameResult = Self.renameExclusively(from: claimURL, to: legacyFileURL)
+        if renameResult == 0 {
             return
         }
-        // A newer pre-v2 payload already owns the legacy path. Keep the
-        // permission-restricted claim as conflict evidence rather than
-        // overwriting either writer or silently dropping an intermediate save.
-        try Self.restrictFilePermissions(claimURL)
+        if renameResult == EEXIST {
+            // A newer pre-v2 payload already owns the legacy path. Keep the
+            // permission-restricted claim as conflict evidence rather than
+            // overwriting either writer or silently dropping an intermediate save.
+            try Self.restrictFilePermissions(claimURL)
+            return
+        }
+        throw ProviderProfileStoreError.metadataRollbackFailed
     }
 
     private func rollbackLegacyFilePreparationWithoutLock(
@@ -1187,11 +1206,11 @@ public struct FileProviderProfileStore: ProviderProfileStore {
 
     private func finishLegacyFilePreparation(
         _ preparation: LegacyFilePreparation
-    ) throws {
+    ) {
         guard case .replaced(let claimURL, _) = preparation else {
             return
         }
-        try FileManager.default.removeItem(at: claimURL)
+        try? FileManager.default.removeItem(at: claimURL)
     }
 
     private static func legacyTombstoneData(canonicalExpected: Bool) -> Data {
@@ -1214,6 +1233,95 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         }
     }
 
+    private static func writeTempRestrictedFile(
+        data: Data,
+        in directory: URL,
+        prefix: String = ".knowtype-tmp."
+    ) throws -> URL {
+        let tempURL = directory.appendingPathComponent("\(prefix)\(UUID().uuidString)")
+        let descriptor = open(
+            tempURL.path,
+            O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
+            S_IRUSR | S_IWUSR
+        )
+        guard descriptor >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var completed = false
+        defer {
+            _ = close(descriptor)
+            if !completed {
+                _ = unlink(tempURL.path)
+            }
+        }
+        guard fchmod(descriptor, S_IRUSR | S_IWUSR) == 0 else {
+            throw ProviderProfileStoreError.filePermissionUpdateFailed(path: tempURL.path, code: errno)
+        }
+        try writeAll(data, to: descriptor)
+        try fsyncDescriptor(descriptor)
+        completed = true
+        return tempURL
+    }
+
+    private static func writeAtomicallyRestricted(_ data: Data, to destinationURL: URL) throws {
+        let directory = destinationURL.deletingLastPathComponent()
+        let tempURL = try writeTempRestrictedFile(data: data, in: directory)
+        if rename(tempURL.path, destinationURL.path) != 0 {
+            let code = errno
+            _ = unlink(tempURL.path)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+    }
+
+    private static func renameExclusively(from sourceURL: URL, to destinationURL: URL) -> Int32 {
+        #if canImport(Darwin)
+        if renamex_np(sourceURL.path, destinationURL.path, UInt32(RENAME_EXCL)) == 0 {
+            return 0
+        }
+        let renameError = errno
+        guard renameError == ENOTSUP else {
+            return renameError
+        }
+        #endif
+        if link(sourceURL.path, destinationURL.path) == 0 {
+            _ = unlink(sourceURL.path)
+            return 0
+        }
+        return errno
+    }
+
+    private static func writeAll(_ data: Data, to descriptor: Int32) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else {
+                return
+            }
+            var written = 0
+            while written < rawBuffer.count {
+                let result = write(
+                    descriptor,
+                    baseAddress.advanced(by: written),
+                    rawBuffer.count - written
+                )
+                if result < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                written += result
+            }
+        }
+    }
+
+    private static func fsyncDescriptor(_ descriptor: Int32) throws {
+        while fsync(descriptor) != 0 {
+            if errno == EINTR {
+                continue
+            }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
     private func withFileLock<T>(
         operation: Int32,
         createDirectory: Bool,
@@ -1233,20 +1341,70 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         createDirectory: Bool,
         _ body: () throws -> T
     ) throws -> T {
+        if operation == LOCK_SH {
+            let descriptor = open(lockURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            if descriptor >= 0 {
+                return try runHoldingLock(
+                    descriptor: descriptor,
+                    lockURL: lockURL,
+                    operation: operation,
+                    body
+                )
+            }
+            let firstErrno = errno
+            guard firstErrno == ENOENT else {
+                throw ProviderProfileStoreError.lockFailed(path: lockURL.path, code: firstErrno)
+            }
+
+            let unlockedResult = Result { try body() }
+
+            let recheckDescriptor = open(lockURL.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            if recheckDescriptor >= 0 {
+                return try runHoldingLock(
+                    descriptor: recheckDescriptor,
+                    lockURL: lockURL,
+                    operation: operation,
+                    body
+                )
+            }
+            let secondErrno = errno
+            guard secondErrno == ENOENT else {
+                throw ProviderProfileStoreError.lockFailed(path: lockURL.path, code: secondErrno)
+            }
+            return try unlockedResult.get()
+        }
+
         let directory = lockURL.deletingLastPathComponent()
         if createDirectory {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
 
-        let descriptor = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        let descriptor = open(
+            lockURL.path,
+            O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
+            S_IRUSR | S_IWUSR
+        )
         guard descriptor >= 0 else {
             throw ProviderProfileStoreError.lockFailed(path: lockURL.path, code: errno)
         }
+        return try runHoldingLock(
+            descriptor: descriptor,
+            lockURL: lockURL,
+            operation: operation,
+            body
+        )
+    }
+
+    private func runHoldingLock<T>(
+        descriptor: Int32,
+        lockURL: URL,
+        operation: Int32,
+        _ body: () throws -> T
+    ) throws -> T {
         defer {
             _ = flock(descriptor, LOCK_UN)
             _ = close(descriptor)
         }
-
         while flock(descriptor, operation) != 0 {
             guard errno == EINTR else {
                 throw ProviderProfileStoreError.lockFailed(path: lockURL.path, code: errno)
@@ -1320,9 +1478,13 @@ public struct ProviderProfileResolver {
         guard ProviderEndpointURLPolicy.isAllowedRuntimeURL(profile.baseURL) else {
             throw ProviderError.invalidResponse("provider base URL contains unsupported credentials or fragment")
         }
+        guard profile.timeoutSeconds.isFinite, profile.timeoutSeconds > 0 else {
+            throw ProviderError.invalidResponse("provider timeout must be a finite positive number")
+        }
         let apiKey: String?
         if let secretName = profile.secretName {
-            guard let resolvedSecret = try secretStore.secret(named: secretName),
+            guard let resolvedSecret = try secretStore.secret(named: secretName)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
                   !resolvedSecret.isEmpty else {
                 throw ProviderError.missingAPIKey
             }

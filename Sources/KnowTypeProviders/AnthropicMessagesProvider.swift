@@ -28,10 +28,13 @@ public struct AnthropicMessagesProvider: LLMProvider {
         do {
             return try await complete(request, structuredOutput: true)
         } catch {
-            guard StructuredOutputFallback.isStructuredSchemaUnsupported(error) else {
+            guard let fallbackMode = StructuredOutputFallback.nextFallbackMode(
+                after: .jsonSchema,
+                from: error,
+                providerName: providerName
+            ) else {
                 throw error
             }
-            let fallbackMode = StructuredOutputFallback.fallbackMode(for: error) ?? .jsonObject
             await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: fallbackMode)
             return try await complete(
                 request,
@@ -50,10 +53,8 @@ public struct AnthropicMessagesProvider: LLMProvider {
 
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
-        let raw = try JSONSerialization.jsonObject(with: data)
-        guard let content = ResponseNormalizer.string(at: ["content", "0", "text"], in: raw) else {
-            throw ProviderError.invalidResponse("missing content[0].text")
-        }
+        let raw = try decodeJSONObject(from: data)
+        let content = try Self.extractResponseText(from: raw)
         return try StructuredResponseNormalizer.normalizeText(
             content,
             task: request.task,
@@ -65,7 +66,7 @@ public struct AnthropicMessagesProvider: LLMProvider {
         for request: LLMRequest,
         structuredOutput: Bool
     ) throws -> URLRequest {
-        var urlRequest = URLRequest(url: configuration.endpoint(path: "/v1/messages"))
+        var urlRequest = URLRequest(url: try configuration.endpoint(path: "/v1/messages"))
         applyCommonHeaders(&urlRequest, configuration: configuration)
         if let apiKey = configuration.apiKey, !apiKey.isEmpty {
             urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -78,7 +79,7 @@ public struct AnthropicMessagesProvider: LLMProvider {
         var body: [String: Any] = [
             "model": configuration.model,
             "system": PromptBuilder.systemPrompt(for: request.task),
-            "max_tokens": 256,
+            "max_tokens": LLMOutputContract.maxOutputTokens(for: request),
             "messages": [
                 ["role": "user", "content": userPayload]
             ]
@@ -88,5 +89,27 @@ public struct AnthropicMessagesProvider: LLMProvider {
         }
         urlRequest.httpBody = try jsonData(body, task: request.task)
         return urlRequest
+    }
+
+    private static func extractResponseText(from raw: Any) throws -> String {
+        guard let root = raw as? [String: Any],
+              let blocks = root["content"] as? [Any] else {
+            throw ProviderError.invalidResponse("missing content array")
+        }
+
+        var textParts: [String] = []
+        for rawBlock in blocks {
+            guard let block = rawBlock as? [String: Any],
+                  block["type"] as? String == "text" else {
+                continue
+            }
+            if let text = block["text"] as? String {
+                textParts.append(text)
+            }
+        }
+        guard !textParts.isEmpty else {
+            throw ProviderError.invalidResponse("missing text content block")
+        }
+        return textParts.joined()
     }
 }

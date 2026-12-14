@@ -3,11 +3,43 @@ import Foundation
 #if canImport(Security)
 import Security
 
+protocol KeychainBackend: Sendable {
+    func copyMatching(_ query: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    func update(_ query: CFDictionary, attributesToUpdate: CFDictionary) -> OSStatus
+    func add(_ attributes: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    func delete(_ query: CFDictionary) -> OSStatus
+}
+
+private struct SystemKeychainBackend: KeychainBackend {
+    func copyMatching(_ query: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        SecItemCopyMatching(query, result)
+    }
+
+    func update(_ query: CFDictionary, attributesToUpdate: CFDictionary) -> OSStatus {
+        SecItemUpdate(query, attributesToUpdate)
+    }
+
+    func add(_ attributes: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        SecItemAdd(attributes, result)
+    }
+
+    func delete(_ query: CFDictionary) -> OSStatus {
+        SecItemDelete(query)
+    }
+}
+
 public struct KeychainSecretStore: SecretStore {
     private let service: String
+    private let backend: any KeychainBackend
 
     public init(service: String = "KnowType") {
         self.service = service
+        self.backend = SystemKeychainBackend()
+    }
+
+    init(service: String = "KnowType", backend: any KeychainBackend) {
+        self.service = service
+        self.backend = backend
     }
 
     public func secret(named name: String) throws -> String? {
@@ -16,42 +48,59 @@ public struct KeychainSecretStore: SecretStore {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = backend.copyMatching(query as CFDictionary, result: &item)
         if status == errSecItemNotFound {
             return nil
         }
         guard status == errSecSuccess else {
-            throw KeychainError(status: status)
+            throw KeychainError.osStatus(status)
         }
-        guard let data = item as? Data else {
-            return nil
+        guard let data = item as? Data,
+              let string = String(data: data, encoding: .utf8) else {
+            throw KeychainError.invalidUTF8Data
         }
-        return String(data: data, encoding: .utf8)
+        return string
     }
 
     public func setSecret(_ value: String, named name: String) throws {
         let data = Data(value.utf8)
-        var query = baseQuery(name: name)
+        let lookupQuery = baseQuery(name: name)
         let attributes = [kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let status = backend.update(
+            lookupQuery as CFDictionary,
+            attributesToUpdate: attributes as CFDictionary
+        )
         if status == errSecSuccess {
             return
         }
         guard status == errSecItemNotFound else {
-            throw KeychainError(status: status)
+            throw KeychainError.osStatus(status)
         }
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(query as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw KeychainError(status: addStatus)
+
+        var addQuery = lookupQuery
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = backend.add(addQuery as CFDictionary, result: nil)
+        if addStatus == errSecSuccess {
+            return
         }
+        if addStatus == errSecDuplicateItem {
+            let retryStatus = backend.update(
+                lookupQuery as CFDictionary,
+                attributesToUpdate: attributes as CFDictionary
+            )
+            guard retryStatus == errSecSuccess else {
+                throw KeychainError.osStatus(retryStatus)
+            }
+            return
+        }
+        throw KeychainError.osStatus(addStatus)
     }
 
     public func deleteSecret(named name: String) throws {
-        let status = SecItemDelete(baseQuery(name: name) as CFDictionary)
+        let status = backend.delete(baseQuery(name: name) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError(status: status)
+            throw KeychainError.osStatus(status)
         }
     }
 
@@ -64,11 +113,37 @@ public struct KeychainSecretStore: SecretStore {
     }
 }
 
-public struct KeychainError: Error, Equatable, CustomStringConvertible {
-    public let status: OSStatus
+public enum KeychainError: Error, Equatable, CustomStringConvertible, LocalizedError {
+    case osStatus(OSStatus)
+    case invalidUTF8Data
+
+    public init(status: OSStatus) {
+        self = .osStatus(status)
+    }
+
+    public var status: OSStatus? {
+        switch self {
+        case .osStatus(let status):
+            return status
+        case .invalidUTF8Data:
+            return nil
+        }
+    }
 
     public var description: String {
-        "Keychain operation failed with status \(status)"
+        switch self {
+        case .osStatus(let status):
+            if let message = SecCopyErrorMessageString(status, nil) as String? {
+                return "Keychain operation failed with status \(status): \(message)"
+            }
+            return "Keychain operation failed with status \(status)"
+        case .invalidUTF8Data:
+            return "Keychain item data is not valid UTF-8"
+        }
+    }
+
+    public var errorDescription: String? {
+        description
     }
 }
 #endif

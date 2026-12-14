@@ -2,6 +2,10 @@ import Foundation
 import KnowTypeCore
 
 enum ResponseNormalizer {
+    private static let leadingListMarkerRegex = try! NSRegularExpression(
+        pattern: #"^(?:(?:[-*•](?:\s+|$))|(?:\d+\.(?:\s+|$))|(?:\d+[)）]\s*)|(?:\d+、\s*)|(?:[(（]\d+[)）]\s*))"#
+    )
+
     static func normalizeText(_ text: String, preservePlainText: Bool = false) throws -> LLMResponse {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -25,11 +29,7 @@ enum ResponseNormalizer {
 
         let lines = trimmed
             .split(whereSeparator: \.isNewline)
-            .map { line in
-                line
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "-*0123456789.、) "))
-            }
+            .map { stripLeadingListMarker(from: String($0)) }
             .filter { !$0.isEmpty }
 
         guard !lines.isEmpty else {
@@ -85,13 +85,28 @@ enum ResponseNormalizer {
         return cursor
     }
 
+    private static func stripLeadingListMarker(from line: String) -> String {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ""
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let stripped = leadingListMarkerRegex.stringByReplacingMatches(
+            in: trimmed,
+            options: [],
+            range: range,
+            withTemplate: ""
+        )
+        return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func candidate(from object: [String: Any]) -> LLMCandidate? {
         guard let text = object["text"] as? String else {
             return nil
         }
         return LLMCandidate(
             text: text,
-            confidence: object["confidence"] as? Double,
+            confidence: object["confidence"].flatMap(JSONValueTyping.finiteDouble),
             reason: object["reason"] as? String
         )
     }

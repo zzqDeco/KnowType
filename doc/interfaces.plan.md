@@ -41,21 +41,37 @@ LLMResponse {
 Provider adapters must not expose native OpenAI, Anthropic, Gemini, Ollama, or custom HTTP response shapes outside `KnowTypeProviders`.
 
 Provider adapters use a shared structured-output contract where the endpoint supports it. Candidate tasks
-(`correction` and `continuation`) use a `candidates` array with `text`, `confidence`, and `reason`.
-`contextDigest` uses a separate `{ markdown: string }` response and is normalized into an `LLMResponse` candidate
-only after strict decoding. OpenAI Chat and Responses prefer `json_schema` with `strict=true`; OpenAI-compatible
-endpoints that reject schema fields fall back once to JSON mode and report `structured_schema_unsupported` in
-`LLMResponse.diagnostics`. Gemini and Anthropic send native schema hints and also fall back when the endpoint
-rejects those fields. Ollama and custom HTTP do not claim provider-enforced schema, but their outputs still pass
-through strict local decoding instead of line-based candidate extraction.
+(`correction` and `continuation`) use a `candidates` array with `text`, `confidence`, and `reason`
+(accepting explicit JSON `null` for optional `confidence`/`reason` and validating numeric vs boolean
+types with CoreFoundation type checks). `contextDigest` uses a separate `{ markdown: string }` response
+and is normalized into an `LLMResponse` candidate only after strict decoding. Native adapters compute
+task- and length-aware output token limits (`4096` for `contextDigest`, `512...1536` for `correction`,
+and `352...2048` for `continuation`). OpenAI Chat and Responses prefer `json_schema` with `strict=true`
+and cascade through `.jsonSchema -> .jsonObject -> .promptOnly` on structured-output capability failures,
+reporting `structured_schema_unsupported` (or `structured_schema_unsupported_cached`) in
+`LLMResponse.diagnostics`. Gemini strips `additionalProperties` from `generationConfig.responseSchema`,
+sends system prompts via top-level `systemInstruction`, authenticates with the `x-goog-api-key` header,
+and skips `thought: true` response parts. Anthropic sends `output_config.format = { type, schema }` and
+collects only `type == "text"` content blocks (skipping `thinking`/`redacted_thinking`). Ollama and
+custom HTTP do not claim provider-enforced schema; custom HTTP throws when an explicit
+`customResponsePath` is missing and supports plain markdown strings for `contextDigest` while preserving
+JSON-in-string schema validation. All six adapters and model discovery map HTTP 200 non-JSON bodies to
+`ProviderError.invalidResponse`.
 
 Raw OpenAI Responses payloads are accepted only after the adapter confirms a
 completed response, traverses every `message` output and `output_text` content
-item, and rejects any refusal or incomplete message. All collected text is
+item (falling back to `output_text` when `output` is omitted or `null`), and
+rejects any refusal or incomplete message. All collected text is
 decoded as one structured value, so a valid-looking partial item cannot be
 accepted independently. Anthropic Messages requests omit `temperature`,
 `top_p`, and `top_k` by default; ordinary completion and Settings connection
-diagnostics use the same adapter request builder.
+diagnostics use the same adapter request builder. `URLSessionHTTPClient` uses a
+shared `.ephemeral` session (no cookies, no URL cache, 120s resource timeout)
+that blocks HTTP redirects, scrubs query/userinfo from thrown `URLError`s while
+preserving `URLError.code`, and truncates non-429 error bodies to 8 KiB on a
+valid UTF-8 boundary. `ProviderConnectionDiagnostic` returns the sanitized
+suffix from `PrefixContinuationEngine.sanitizeContinuation` in
+`firstCandidateText`.
 
 Real-time AI recommendation requests use `task: continuation`, `rawInput`, app context, and `contextDocuments["ENV.md"]` / `contextDocuments["CORRECTION.md"]`. `lockedPrefix` is present only for text the user has already confirmed or resolved; unselected Rime candidates are not sent to the provider and must not be promoted into a locked prefix. Background memory updates use `task: contextDigest` with the pending event batch in `rawInput` and the current `ENV.md` as a context document.
 
@@ -207,13 +223,20 @@ ProviderProfilesFile {
 ```
 
 Default file-backed profile storage writes canonical `providers.v2.json` under
-the user's Application Support `KnowType` directory only on explicit save.
+the user's Application Support `KnowType` directory only on explicit save,
+publishing mode-`0600` temp files via atomic rename so no `0644` window occurs.
 During upgrade, numeric legacy `providers.json` is copied exactly to
 `providers.legacy.json`, available credentials are rekeyed, and the legacy path
-becomes an incompatible tombstone. Schema-v1 files decode at revision `0`;
-unknown future schemas fail closed. Production mutations hold a sidecar `flock`, compare the ViewModel's
-expected revision, increment once, and atomically replace the file. Successful
-commits emit a privacy-safe cross-process revision signal. Runtime cold-start
+becomes an incompatible tombstone via exclusive rename (`renamex_np(..., RENAME_EXCL)`
+with hard-link fallback). Schema-v1 files decode at revision `0`;
+unknown future schemas fail closed. Read-only `loadProfiles()` joins an existing
+sidecar lock with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` (double-checked on `ENOENT`)
+without creating `.lock`, allowing reads in `0500` read-only directories.
+Production mutations hold an exclusive sidecar `flock`, compare the ViewModel's
+expected revision, increment once, atomically replace the file, and run post-commit
+claim cleanup outside rollback handlers so cleanup errors never undo a committed
+state. Successful commits emit a privacy-safe cross-process revision signal whose
+receiver rejects booleans, floats, and negative values. Runtime cold-start
 paths use the no-create loader, so a genuinely absent provider profile does not
 create `Application Support/KnowType` merely because the IMK host was launched.
 The process-level runtime registry observes the signal and returns leases with
@@ -270,13 +293,12 @@ nonstandard ports, and non-exact model IDs are preserved.
 Settings validation rules:
 
 - display name cannot be empty
-- base URL must be HTTP(S) with a host and cannot include userinfo or a fragment;
+- base URL must be HTTP(S) with a host, optional port within `1...65535`, and cannot include userinfo or a fragment;
   query parameters remain accepted for runtime compatibility
-- provider-specific paths are appended before preserved query items; Gemini
-  replaces only its own `key` item
-- timeout must be positive
+- provider-specific paths are appended via `percentEncodedPath` (deduplicating `/v1`, `/v1beta`, `/api` and preserving `%2F`) before preserved query items; Gemini authenticates via the `x-goog-api-key` header rather than `?key=`
+- timeout must be finite and positive
 - remote OpenAI-compatible profiles require an explicit model ID
-- local OpenAI-compatible profiles may leave model blank for `/v1/models` discovery
+- local OpenAI-compatible profiles may leave model blank for `/v1/models` discovery (SHA-256 cache keys, 300s TTL, invalidated on 404/model-not-found)
 - cloud profiles require a new key or an existing non-empty secret
 - custom HTTP profiles require body template and response path, but may omit the API key
 - custom HTTP placeholders are rendered in one pass over the original template;
