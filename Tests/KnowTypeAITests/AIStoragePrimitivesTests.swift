@@ -511,10 +511,25 @@ final class AIStoragePrimitivesTests: XCTestCase {
         async let call2: Void = runtime.processIfNeeded(now: clock.now())
         _ = await (call1, call2)
 
+        // `requestGate.advanceGeneration` inside `leaseForEligibleDispatch()` can wake the
+        // background `gateAvailabilityDidWake` task before `call1`/`call2` resume; in that
+        // interleaving both explicit callers coalesce onto the in-flight digest and return early
+        // while the wake task completes the single digest. Wait until it finishes and archives.
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            let calls = await provider2.totalCalls
+            let active = await provider2.activeCalls
+            if calls >= 1, active == 0, (try? eventStore.inventory().eventCount) == 0 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
         let maxConcurrent = await provider2.maxConcurrentCalls
-        XCTAssertLessThanOrEqual(maxConcurrent, 1, "processIfNeeded must never allow concurrent overlapping digests")
+        XCTAssertEqual(maxConcurrent, 1, "processIfNeeded must run exactly one non-overlapping digest")
         let totalCalls = await provider2.totalCalls
         XCTAssertEqual(totalCalls, 1)
+        XCTAssertEqual(try eventStore.inventory().eventCount, 0)
     }
 
     func testContextMemoryGatePersistenceTransientRecoveryReschedulesBacklog() async throws {
@@ -782,7 +797,7 @@ private actor CountingContinuationProvider: LLMProvider {
 private actor ConcurrencyTrackingDigestProvider: LLMProvider {
     nonisolated let providerName: String
     private var delayNanoseconds: UInt64 = 0
-    private var activeCalls = 0
+    private(set) var activeCalls = 0
     private(set) var maxConcurrentCalls = 0
     private(set) var totalCalls = 0
 
