@@ -1,6 +1,6 @@
 # KnowType / 知键
 
-[![CI](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml)
+[![CI](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml)
 
 [English](README.md)
 
@@ -15,7 +15,7 @@ KnowType 是一款面向 macOS 的中英文输入法，使用 Swift 编写。它
 | 核心包 | Swift Package Manager |
 | 输入法宿主 | AppKit + InputMethodKit |
 | 设置 UI | SwiftUI |
-| 集成分支 | `dev` |
+| 开发主干 | `main` |
 
 ## 为什么做 KnowType
 
@@ -485,14 +485,18 @@ Resources/                      macOS bundle 资源
 
 分支流程：
 
-- `main`：稳定分支
-- `dev`：集成分支
-- 主题分支：`feature/<desc>`、`fix/<desc>`、`docs/<desc>`、
-  `refactor/<desc>`、`test/<desc>`、`release/<version>`
+- `main`：唯一持续开发主干分支（`dev` 已退役）
+- 主题分支：`feat/<desc>`（或 `feature/<desc>`）、`fix/<desc>`、`docs/<desc>`、
+  `refactor/<desc>`、`test/<desc>`、`chore/<desc>`
+- `release/vX.Y.Z`：永久只读发布归档分支，直接从最新 `main` 切出（推送新的
+  `release/vX.Y.Z` 分支会触发 `.github/workflows/release.yml` 校验、构建、打包，
+  自动打不可变 annotated tag `vX.Y.Z` 并发布 GitHub Release；已发布的 release 分支与
+  tag 永不删除或改写，修复问题统一发新版本）
 
-使用 Conventional Commits，主题 PR 先合入 `dev`。代码变更运行
-`swift test`；输入法热路径变更还要运行 `./scripts/perf-input-hotpath.sh`。
-文档-only 变更至少运行 `git diff --check`，并同步 `doc/` 和 `plan/` 的索引。
+使用 Conventional Commits，主题 PR 直接提向 `main`（必过 `Swift build and test`
+CI，采用 squash 或 rebase 合入）。代码变更运行 `swift test`；输入法热路径变更还要运行
+`./scripts/perf-input-hotpath.sh`。文档-only 变更至少运行 `git diff --check`，并同步
+`doc/` 和 `plan/` 的索引。
 
 ## Roadmap / Non-Goals
 

@@ -123,7 +123,13 @@ cp -R "$bundle_path" "$staging_dir/"
 cp -R "$prefpane_path" "$staging_dir/"
 
 release_commit="$(git -C "$ROOT_DIR" rev-parse HEAD)"
-release_tag="${GITHUB_REF_NAME:-}"
+release_tag="${KNOWTYPE_RELEASE_TAG:-}"
+if [[ -z "$release_tag" && -n "${GITHUB_REF_NAME:-}" ]]; then
+  case "$GITHUB_REF_NAME" in
+    release/v*) release_tag="${GITHUB_REF_NAME#release/}" ;;
+    v*) release_tag="$GITHUB_REF_NAME" ;;
+  esac
+fi
 if [[ -z "$release_tag" ]]; then
   release_tag="$(git -C "$ROOT_DIR" describe --tags --exact-match HEAD 2>/dev/null || true)"
 fi

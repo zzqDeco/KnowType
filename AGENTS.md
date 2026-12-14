@@ -50,15 +50,15 @@ Continuation prompts must ask for continuation text only. The client must still 
 
 ## Branching
 
-- Stable branch: `main`
-- Integration branch: `dev`
-- Topic branches:
-  - `feature/<desc>`
+- `main` is the only ongoing development branch (`dev` is retired).
+- Topic branches cut from `main` and merge into `main` via PR (squash or rebase, with required `Swift build and test` CI):
+  - `feat/<desc>` (or `feature/<desc>`)
   - `fix/<desc>`
   - `docs/<desc>`
   - `refactor/<desc>`
   - `test/<desc>`
-  - `release/<version>`
+  - `chore/<desc>`
+- `release/vX.Y.Z` branches are permanent, immutable release archives cut directly from `main` after bumping `CFBundleShortVersionString` in `Resources/InputMethod/Info.plist` and `Resources/PreferencePane/Info.plist` via a PR to `main`. Pushing a new `release/vX.Y.Z` branch triggers `.github/workflows/release.yml`, which validates exact `main` and plist parity, builds/tests/packages, creates the permanent annotated `vX.Y.Z` tag, and publishes the GitHub Release. Never delete or rewrite a published release branch or tag; fixes require a new version.
 
 ## Commits
 

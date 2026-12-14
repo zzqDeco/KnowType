@@ -2,7 +2,7 @@
 
 This matrix explains what each MVP verification layer proves today, what it
 does not prove, and where follow-up test work should land. It is intentionally
-current-state focused: rows describe the coverage currently present on `dev`.
+current-state focused: rows describe the coverage currently present on `main`.
 
 ## Gates
 
