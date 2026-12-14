@@ -1718,7 +1718,362 @@ final class ProviderProfileTests: XCTestCase {
             "Invalid provider response: diagnostic returned no candidates"
         )
     }
+
+    // MARK: - Batch 2 Regression Tests
+
+    func testProviderConnectionDiagnosticReturnsSanitizedSuffixWhenProviderRepeatsPrefix() async throws {
+        let diagnostic = ProviderConnectionDiagnostic(providerBuilder: { _ in
+            ResponseProvider(
+                providerName: "diagnostic-stub",
+                response: LLMResponse(candidates: [
+                    LLMCandidate(text: "KnowType continues safely")
+                ])
+            )
+        })
+
+        let result = try await diagnostic.test(
+            configuration: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+                model: ""
+            )
+        )
+
+        XCTAssertEqual(result.candidateCount, 1)
+        XCTAssertEqual(result.firstCandidateText, "continues safely")
+    }
+
+    func testRuntimeLoaderFailingSeededDefaultProducesDeterministicFingerprint() throws {
+        let loader = ProviderRuntimeLoader(
+            profileStore: StubProfileStore(result: .success(ProviderProfilesFile())),
+            secretStore: DictionarySecretStore(values: [:]),
+            providerBuilder: { _ in
+                throw ProviderError.unsupportedKind(.openAIChat)
+            }
+        )
+
+        let first = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        let second = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+
+        XCTAssertNil(first.provider)
+        XCTAssertNil(second.provider)
+        XCTAssertEqual(first.fingerprint, second.fingerprint)
+    }
+
+    func testRuntimeLoaderEncodesNonFiniteTimeoutCanonicallyWithoutCollidingWithNone() throws {
+        let noneLoader = ProviderRuntimeLoader(
+            profileStore: StubProfileStore(result: .success(ProviderProfilesFile())),
+            secretStore: DictionarySecretStore(values: [:]),
+            loadDefaultsWhenEmpty: false
+        )
+        let noneFingerprint = try XCTUnwrap(noneLoader.loadDefaultProviderRuntime()).fingerprint
+
+        func loadFingerprint(timeout: TimeInterval) throws -> String {
+            let profile = ProviderProfile(
+                id: "fixed-id",
+                displayName: "Non-finite",
+                kind: .ollamaNative,
+                baseURL: URL(string: "http://localhost:11434")!,
+                model: "llama",
+                timeoutSeconds: timeout,
+                isDefault: true
+            )
+            let loader = ProviderRuntimeLoader(
+                profileStore: StubProfileStore(result: .success(ProviderProfilesFile(profiles: [profile]))),
+                secretStore: DictionarySecretStore(values: [:])
+            )
+            return try XCTUnwrap(loader.loadDefaultProviderRuntime()).fingerprint
+        }
+
+        let posInf = try loadFingerprint(timeout: .infinity)
+        let negInf = try loadFingerprint(timeout: -.infinity)
+        let nan = try loadFingerprint(timeout: .nan)
+
+        XCTAssertNotEqual(posInf, noneFingerprint)
+        XCTAssertNotEqual(negInf, noneFingerprint)
+        XCTAssertNotEqual(nan, noneFingerprint)
+        XCTAssertEqual(Set([posInf, negInf, nan, noneFingerprint]).count, 4)
+    }
+
+    func testLoadProfilesDoesNotCreateLockFileAndWorksInReadOnlyDirectory() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-ro-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let store = FileProviderProfileStore(fileURL: fileURL)
+
+        let empty = try store.loadProfiles()
+        XCTAssertTrue(empty.profiles.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.lockFileURL.path))
+
+        let saved = ProviderProfilesFile(
+            revision: 3,
+            profiles: [ProviderProfileDefaults.openAICompatible()]
+        )
+        try JSONEncoder().encode(saved).write(to: fileURL, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+
+        let loaded = try store.loadProfiles()
+        XCTAssertEqual(loaded.revision, 3)
+        XCTAssertEqual(loaded.profiles, saved.profiles)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.lockFileURL.path))
+    }
+
+    func testWrittenProfileAndSnapshotFilesHave0600Permissions() throws {
+        let applicationSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-perms-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: applicationSupport) }
+        let store = try FileProviderProfileStore.defaultStore(
+            applicationSupportDirectory: applicationSupport
+        )
+        let legacyURL = try XCTUnwrap(store.legacyFileURL)
+        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
+        try JSONEncoder().encode(
+            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
+        ).write(to: legacyURL, options: [.atomic])
+
+        _ = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
+
+        for url in [store.fileURL, snapshotURL, legacyURL] {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let perms = try XCTUnwrap(attrs[.posixPermissions] as? NSNumber).uint16Value & 0o777
+            XCTAssertEqual(perms, 0o600, "Expected 0600 permissions for \(url.lastPathComponent)")
+        }
+    }
+
+    func testPostCommitCleanupFailureDoesNotRollbackMigrationOrDowngrade() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-postcommit-\(UUID().uuidString)", isDirectory: true)
+        let directory = root.appendingPathComponent("KnowType", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let canonicalURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let legacyURL = directory.appendingPathComponent(FileProviderProfileStore.legacyFilename)
+        let snapshotURL = directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename)
+        let profile = ProviderProfile(
+            id: "kept",
+            displayName: "Kept",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://example.com/v1")!,
+            model: "model",
+            isDefault: true
+        )
+        try JSONEncoder().encode(
+            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
+        ).write(to: legacyURL, options: [.atomic])
+
+        // Delete the provisional claim file during cutover so post-commit finishLegacyFilePreparation
+        // sees ENOENT; migration must still succeed and NEVER roll back providers.v2.json!
+        let migrateStore = FileProviderProfileStore(
+            fileURL: canonicalURL,
+            legacyFileURL: legacyURL,
+            legacySnapshotURL: snapshotURL,
+            migrationCutoverHook: {
+                let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                for item in items where item.lastPathComponent.hasPrefix(FileProviderProfileStore.legacyConflictFilenamePrefix) {
+                    try FileManager.default.removeItem(at: item)
+                }
+            }
+        )
+        let migrationResult = try migrateStore.migrateLegacyProfiles(secretStore: InMemorySecretStore())
+        XCTAssertEqual(migrationResult.status, .migrated)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalURL.path))
+        XCTAssertEqual(try migrateStore.loadProfiles().profiles.map(\.id), ["kept"])
+
+        // Same for downgrade: deleting the claim file during cutover must NOT trigger rollback.
+        let downgradeStore = FileProviderProfileStore(
+            fileURL: canonicalURL,
+            legacyFileURL: legacyURL,
+            legacySnapshotURL: snapshotURL,
+            migrationCutoverHook: {
+                let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                for item in items where item.lastPathComponent.hasPrefix(FileProviderProfileStore.legacyConflictFilenamePrefix) {
+                    try FileManager.default.removeItem(at: item)
+                }
+            }
+        )
+        let downgradeResult = try downgradeStore.downgradeCanonicalProfilesForLegacyRuntime()
+        XCTAssertEqual(downgradeResult.status, .downgraded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalURL.path))
+        XCTAssertEqual(downgradeStore.legacyStorageState(), .configuration)
+    }
+
+    func testDistributedRevisionSignalValidatedRevisionRejectsBooleansFloatsAndNegatives() {
+        XCTAssertEqual(
+            DistributedProviderProfileRevisionSignal.validatedRevision(from: ["revision": NSNumber(value: 0)]),
+            0
+        )
+        XCTAssertEqual(
+            DistributedProviderProfileRevisionSignal.validatedRevision(from: ["revision": NSNumber(value: 1)]),
+            1
+        )
+        XCTAssertEqual(
+            DistributedProviderProfileRevisionSignal.validatedRevision(from: ["revision": NSNumber(value: 42)]),
+            42
+        )
+        XCTAssertEqual(
+            DistributedProviderProfileRevisionSignal.validatedRevision(from: ["revision": NSNumber(value: UInt64.max)]),
+            UInt64.max
+        )
+        XCTAssertEqual(
+            DistributedProviderProfileRevisionSignal.validatedRevision(from: ["revision": UInt64(9)]),
+            9
+        )
+
+        let invalidInputs: [[AnyHashable: Any]?] = [
+            nil,
+            [:],
+            ["revision": NSNumber(value: -1)],
+            ["revision": NSNumber(value: Int64.min)],
+            ["revision": NSNumber(value: true)],
+            ["revision": NSNumber(value: false)],
+            ["revision": kCFBooleanTrue as Any],
+            ["revision": kCFBooleanFalse as Any],
+            ["revision": NSNumber(value: 1.5)],
+            ["revision": NSNumber(value: 1.0)],
+            ["revision": Double.nan],
+            ["revision": NSDecimalNumber(string: "1.5")],
+            ["revision": "42"],
+            ["revision": NSNull()]
+        ]
+        for input in invalidInputs {
+            XCTAssertNil(
+                DistributedProviderProfileRevisionSignal.validatedRevision(from: input),
+                "Expected revision to be rejected for \(String(describing: input))"
+            )
+        }
+    }
+
+    func testProfileResolverTrimsSecretAndValidatesFinitePositiveTimeout() throws {
+        let profile = ProviderProfileDefaults.openAICompatible(secretName: "trim.key")
+        let trimmedResolver = ProviderProfileResolver(
+            secretStore: DictionarySecretStore(values: ["trim.key": "  sk-trimmed \n"])
+        )
+        XCTAssertEqual(try trimmedResolver.configuration(for: profile).apiKey, "sk-trimmed")
+
+        let blankResolver = ProviderProfileResolver(
+            secretStore: DictionarySecretStore(values: ["trim.key": " \n\t "])
+        )
+        XCTAssertThrowsError(try blankResolver.configuration(for: profile)) { error in
+            XCTAssertEqual(error as? ProviderError, .missingAPIKey)
+        }
+
+        let noSecretResolver = ProviderProfileResolver(secretStore: DictionarySecretStore(values: [:]))
+        for badTimeout in [0.0, -1.0, Double.nan, Double.infinity, -Double.infinity] {
+            let badProfile = ProviderProfile(
+                displayName: "Bad Timeout",
+                kind: .ollamaNative,
+                baseURL: URL(string: "http://localhost:11434")!,
+                model: "llama",
+                timeoutSeconds: badTimeout
+            )
+            XCTAssertThrowsError(try noSecretResolver.configuration(for: badProfile)) { error in
+                XCTAssertEqual(
+                    error as? ProviderError,
+                    .invalidResponse("provider timeout must be a finite positive number")
+                )
+            }
+        }
+    }
+
+    #if canImport(Security)
+    func testKeychainSecretStoreRetriesDuplicateItemThrowsInvalidUTF8AndLocalizesErrors() throws {
+        let backend = MockKeychainBackend()
+        backend.simulateDuplicateOnFirstAdd = true
+        let store = KeychainSecretStore(service: "KnowTypeTest", backend: backend)
+
+        try store.setSecret("race-won-value", named: "api.key")
+        XCTAssertEqual(backend.updateCalls, 2)
+        XCTAssertEqual(backend.addCalls, 1)
+        XCTAssertEqual(try store.secret(named: "api.key"), "race-won-value")
+
+        backend.rawItems["corrupt.key"] = Data([0xFF, 0xFE, 0x80])
+        XCTAssertThrowsError(try store.secret(named: "corrupt.key")) { error in
+            XCTAssertEqual(error as? KeychainError, .invalidUTF8Data)
+        }
+
+        XCTAssertFalse(KeychainError.invalidUTF8Data.localizedDescription.isEmpty)
+        XCTAssertTrue(KeychainError.invalidUTF8Data.localizedDescription.contains("UTF-8"))
+        XCTAssertTrue(KeychainError.osStatus(errSecAuthFailed).localizedDescription.contains("\(errSecAuthFailed)"))
+    }
+    #endif
 }
+
+#if canImport(Security)
+private final class MockKeychainBackend: KeychainBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    var rawItems: [String: Data] = [:]
+    var simulateDuplicateOnFirstAdd = false
+    var updateCalls = 0
+    var addCalls = 0
+
+    func copyMatching(_ query: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        let dict = query as NSDictionary
+        guard let account = dict[kSecAttrAccount as String] as? String,
+              let data = rawItems[account] else {
+            return errSecItemNotFound
+        }
+        result?.pointee = data as CFData
+        return errSecSuccess
+    }
+
+    func update(_ query: CFDictionary, attributesToUpdate: CFDictionary) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        updateCalls += 1
+        let dict = query as NSDictionary
+        let attrs = attributesToUpdate as NSDictionary
+        guard let account = dict[kSecAttrAccount as String] as? String,
+              let data = attrs[kSecValueData as String] as? Data else {
+            return errSecParam
+        }
+        guard rawItems[account] != nil else {
+            return errSecItemNotFound
+        }
+        rawItems[account] = data
+        return errSecSuccess
+    }
+
+    func add(_ attributes: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        addCalls += 1
+        let attrs = attributes as NSDictionary
+        guard let account = attrs[kSecAttrAccount as String] as? String,
+              let data = attrs[kSecValueData as String] as? Data else {
+            return errSecParam
+        }
+        if simulateDuplicateOnFirstAdd {
+            simulateDuplicateOnFirstAdd = false
+            rawItems[account] = Data("concurrent-writer".utf8)
+            return errSecDuplicateItem
+        }
+        if rawItems[account] != nil {
+            return errSecDuplicateItem
+        }
+        rawItems[account] = data
+        return errSecSuccess
+    }
+
+    func delete(_ query: CFDictionary) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        let dict = query as NSDictionary
+        guard let account = dict[kSecAttrAccount as String] as? String else {
+            return errSecParam
+        }
+        return rawItems.removeValue(forKey: account) == nil ? errSecItemNotFound : errSecSuccess
+    }
+}
+#endif
 
 private final class RecordingProviderProfileRevisionSignal: ProviderProfileRevisionSignaling, @unchecked Sendable {
     private let lock = NSLock()

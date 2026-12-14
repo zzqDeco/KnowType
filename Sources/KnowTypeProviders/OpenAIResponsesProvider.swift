@@ -25,43 +25,34 @@ public struct OpenAIResponsesProvider: LLMProvider {
             configuration: configuration,
             model: model
         )
-        if let fallbackMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) {
-            return try await complete(
-                request,
-                model: model,
-                outputFormatMode: .fallback(fallbackMode),
-                diagnostics: [StructuredOutputFallback.unsupportedCachedDiagnostic]
-            )
-        }
+        var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
+        var diagnostics: [String] = outputMode == .jsonSchema
+            ? []
+            : [StructuredOutputFallback.unsupportedCachedDiagnostic]
 
-        do {
-            return try await complete(request, model: model, outputFormatMode: .jsonSchema)
-        } catch {
-            guard StructuredOutputFallback.isStructuredSchemaUnsupported(error) else {
+        while true {
+            do {
+                return try await complete(
+                    request,
+                    model: model,
+                    outputMode: outputMode,
+                    diagnostics: diagnostics
+                )
+            } catch {
+                if let nextMode = StructuredOutputFallback.nextFallbackMode(
+                    after: outputMode,
+                    from: error,
+                    providerName: providerName
+                ) {
+                    await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: nextMode)
+                    outputMode = nextMode
+                    diagnostics = [StructuredOutputFallback.unsupportedDiagnostic]
+                    continue
+                }
+                if OpenAICompatibleModelDiscovery.shouldInvalidateDiscoveredModel(for: error) {
+                    await modelDiscovery.invalidateCachedModel(for: configuration)
+                }
                 throw error
-            }
-            let fallbackMode = StructuredOutputFallback.fallbackMode(for: error) ?? .jsonObject
-            await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: fallbackMode)
-            return try await complete(
-                request,
-                model: model,
-                outputFormatMode: .fallback(fallbackMode),
-                diagnostics: [StructuredOutputFallback.unsupportedDiagnostic]
-            )
-        }
-    }
-
-    private enum OutputFormatMode {
-        case jsonSchema
-        case jsonObject
-        case promptOnly
-
-        static func fallback(_ mode: StructuredOutputFallback.Mode) -> Self {
-            switch mode {
-            case .jsonObject:
-                return .jsonObject
-            case .promptOnly:
-                return .promptOnly
             }
         }
     }
@@ -69,10 +60,10 @@ public struct OpenAIResponsesProvider: LLMProvider {
     private func complete(
         _ request: LLMRequest,
         model: String,
-        outputFormatMode: OutputFormatMode,
+        outputMode: StructuredOutputMode,
         diagnostics: [String] = []
     ) async throws -> LLMResponse {
-        var urlRequest = URLRequest(url: configuration.endpoint(path: "/v1/responses"))
+        var urlRequest = URLRequest(url: try configuration.endpoint(path: "/v1/responses"))
         applyCommonHeaders(&urlRequest, configuration: configuration)
         if let apiKey = configuration.apiKey, !apiKey.isEmpty {
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -84,9 +75,9 @@ public struct OpenAIResponsesProvider: LLMProvider {
             "instructions": PromptBuilder.systemPrompt(for: request.task),
             "input": userPayload,
             "temperature": 0.2,
-            "max_output_tokens": 256
+            "max_output_tokens": LLMOutputContract.maxOutputTokens(for: request)
         ]
-        switch outputFormatMode {
+        switch outputMode {
         case .jsonSchema:
             body["text"] = [
                 "format": LLMOutputContract.openAIResponsesTextFormat(for: request.task)
@@ -102,7 +93,7 @@ public struct OpenAIResponsesProvider: LLMProvider {
 
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
-        let raw = try JSONSerialization.jsonObject(with: data)
+        let raw = try decodeJSONObject(from: data)
         let outputText = try extractCompletedOutputText(from: raw)
         return try StructuredResponseNormalizer.normalizeText(
             outputText,
@@ -132,7 +123,7 @@ public struct OpenAIResponsesProvider: LLMProvider {
             throw ProviderError.invalidResponse("response incomplete")
         }
 
-        if let rawOutput = response["output"] {
+        if let rawOutput = response["output"], !(rawOutput is NSNull) {
             guard let output = rawOutput as? [Any] else {
                 throw ProviderError.invalidResponse("output is not an array")
             }

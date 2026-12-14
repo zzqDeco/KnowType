@@ -30,22 +30,19 @@ public struct ProviderConnectionDiagnostic: Sendable {
         let provider = try providerBuilder(configuration)
         let response = try await provider.complete(Self.diagnosticRequest)
         let lockedPrefix = Self.diagnosticRequest.lockedPrefix ?? ""
-        let usableCandidates = response.candidates.compactMap { candidate -> LLMCandidate? in
-            guard PrefixContinuationEngine.sanitizeContinuation(
+        let sanitizedTexts = response.candidates.compactMap { candidate -> String? in
+            PrefixContinuationEngine.sanitizeContinuation(
                 candidate.text,
                 lockedPrefix: lockedPrefix
-            ) != nil else {
-                return nil
-            }
-            return candidate
+            )
         }
-        guard !usableCandidates.isEmpty else {
+        guard let firstCandidateText = sanitizedTexts.first else {
             throw ProviderError.invalidResponse("diagnostic returned no usable continuation candidates")
         }
         return ProviderConnectionDiagnosticResult(
             providerName: provider.providerName,
-            candidateCount: usableCandidates.count,
-            firstCandidateText: usableCandidates.first?.text
+            candidateCount: sanitizedTexts.count,
+            firstCandidateText: firstCandidateText
         )
     }
 

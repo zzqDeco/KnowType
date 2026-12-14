@@ -53,7 +53,8 @@ public struct ProviderRuntimeLoader: Sendable {
             let profilesFile = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(
                 from: profileStore
             )
-            let profiles = profilesFile.profiles.isEmpty && loadDefaultsWhenEmpty
+            let usingSeededDefaults = profilesFile.profiles.isEmpty && loadDefaultsWhenEmpty
+            let profiles = usingSeededDefaults
                 ? ProviderProfileTemplates.defaultProfiles()
                 : profilesFile.profiles
             guard let defaultProfile = profiles.first(where: \.isDefault) else {
@@ -73,9 +74,13 @@ public struct ProviderRuntimeLoader: Sendable {
                     provider: try providerBuilder(configuration)
                 )
             } catch {
+                var profileForFingerprint = defaultProfile
+                if usingSeededDefaults {
+                    profileForFingerprint.id = "seeded-default"
+                }
                 return ProviderRuntimeLoadResult(
                     revision: profilesFile.revision,
-                    fingerprint: Self.fingerprint(for: defaultProfile),
+                    fingerprint: Self.fingerprint(for: profileForFingerprint),
                     provider: nil
                 )
             }
@@ -123,9 +128,11 @@ public struct ProviderRuntimeLoader: Sendable {
     }
 
     private static func fingerprint(for configuration: ProviderConfiguration?) -> String {
-        guard let configuration,
-              let data = try? JSONEncoder.sorted.encode(configuration) else {
+        guard let configuration else {
             return fingerprint(data: Data("provider:none".utf8))
+        }
+        guard let data = try? JSONEncoder.sorted.encode(configuration) else {
+            return fingerprint(data: Data("provider:configuration-encode-error".utf8))
         }
         return fingerprint(data: data)
     }
@@ -144,6 +151,11 @@ private extension JSONEncoder {
     static var sorted: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
         return encoder
     }
 }

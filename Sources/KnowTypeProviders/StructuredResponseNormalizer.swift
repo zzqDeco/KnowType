@@ -75,23 +75,23 @@ enum StructuredResponseNormalizer {
         }
 
         let confidence: Double?
-        if let value = object["confidence"] as? Double {
-            confidence = value
-        } else if let value = object["confidence"] as? Int {
-            confidence = Double(value)
-        } else if object["confidence"] == nil {
-            confidence = nil
+        if let rawConfidence = object["confidence"], !(rawConfidence is NSNull) {
+            guard let numericConfidence = JSONValueTyping.finiteDouble(rawConfidence) else {
+                throw structuredDecodeError("candidate confidence is not a number")
+            }
+            confidence = numericConfidence
         } else {
-            throw structuredDecodeError("candidate confidence is not a number")
+            confidence = nil
         }
 
         let reason: String?
-        if let value = object["reason"] as? String {
-            reason = value
-        } else if object["reason"] == nil {
-            reason = nil
+        if let rawReason = object["reason"], !(rawReason is NSNull) {
+            guard let stringReason = rawReason as? String else {
+                throw structuredDecodeError("candidate reason is not a string")
+            }
+            reason = stringReason
         } else {
-            throw structuredDecodeError("candidate reason is not a string")
+            reason = nil
         }
 
         return LLMCandidate(text: text, confidence: confidence, reason: reason)

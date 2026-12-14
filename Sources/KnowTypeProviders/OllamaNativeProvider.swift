@@ -12,7 +12,7 @@ public struct OllamaNativeProvider: LLMProvider {
     }
 
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
-        var urlRequest = URLRequest(url: configuration.endpoint(path: "/api/chat"))
+        var urlRequest = URLRequest(url: try configuration.endpoint(path: "/api/chat"))
         applyCommonHeaders(&urlRequest, configuration: configuration)
 
         urlRequest.httpBody = try jsonData([
@@ -24,13 +24,13 @@ public struct OllamaNativeProvider: LLMProvider {
             ],
             "options": [
                 "temperature": 0.2,
-                "num_predict": 256
+                "num_predict": LLMOutputContract.maxOutputTokens(for: request)
             ]
         ], task: request.task)
 
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
-        let raw = try JSONSerialization.jsonObject(with: data)
+        let raw = try decodeJSONObject(from: data)
         guard let content = ResponseNormalizer.string(at: ["message", "content"], in: raw) else {
             throw ProviderError.invalidResponse("missing message.content")
         }
