@@ -23,9 +23,15 @@ schedule policy says the request is eligible.
   compiling regexes on every key event.
 - Accepted-AI summary terms are canonical when the same text also appears in
   current recent commits.
+- `LexicalContextSnapshot.renderMarkdown` enforces a hard UTF-8 byte cap of
+  `AIRequestBudget.lexical` (6,144 bytes), trimming lower-priority items and
+  truncating oversized entries on Swift grapheme cluster boundaries so
+  multi-byte Chinese and emoji context never trips provider request budget
+  rejection.
 
 ## Tests
 
+- `LexicalProfileStoreTests`
 - `InputAIRecommendationRuntimeTests`
 - `InputControllerCoordinatorTests`
 - `InputHotPathPerformanceTests`

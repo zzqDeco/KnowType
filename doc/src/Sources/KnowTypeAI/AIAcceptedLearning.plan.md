@@ -62,7 +62,10 @@ already created one, so concurrent append/rebuild/clear operations are observed
 consistently without making missing-history cold start create a lock file of its
 own when no existing mirror cleanup is needed.
 
-Runtime history reads require every nonblank JSONL row to decode as an
+Runtime history reads split JSONL strictly on raw `0x0A` bytes via
+`AIStoragePrimitives.splitJSONLLines` (preserving literal `U+2028`, `U+2029`,
+and `U+0085` inside JSON strings and isolating bad UTF-8 rows) and require
+every nonblank JSONL row to decode as an
 `AIAcceptedLearningRecord`. A malformed or forward-incompatible complete row
 blocks append, delayed rebuild, and startup compaction rather than letting a
 partial decode silently replace the original history. Read/write diagnostics
@@ -72,14 +75,27 @@ learning from a partial history. After an external repair restores decodable
 rows, normal sliding-window compaction resumes (startup repair also retries
 when the file metadata changes). Blank and whitespace-only lines are ignored.
 A complete final JSON row may lack LF. After the whole history decodes, fast
-append checks the final byte under the file lock and prefixes the new row with
-LF when needed, without rewriting existing bytes. A genuinely truncated EOF row
-still blocks append unchanged, with or without a trailing LF.
+append uses `AIStoragePrimitives.appendJSONLLine` under the file lock to check
+the final byte via `pread` and prefix the new row with LF when needed (or
+atomically create a `0600` file when missing), without rewriting existing
+bytes. A genuinely truncated EOF row still blocks append unchanged, with or
+without a trailing LF. Delayed summary scheduling atomically cancels and
+replaces `summaryTask` within a single `lock` section, and `deinit` cancels any
+pending rebuild task.
 
 `AIAcceptedLearningMaintenance` is the non-runtime control surface for this
 data. It powers `knowtype-accepted-learning-tool` and the
-`scripts/accepted-learning.sh` wrapper with read-only status, explicit rebuild,
-and guarded clear operations. Rebuild applies the same `maxRecordCount` sliding
+`scripts/accepted-learning.sh` wrapper with read-only status (under existing
+read-only `O_RDONLY` file locks, reporting `*_unreadable` before `*_missing`),
+explicit rebuild (using throwing reads for both learning and feedback history so
+transient read errors never delete summaries),
+and guarded clear operations (scrubbing persistent lexical profiles under the
+shared `withLexicalProfileFileLock` and matching markdown lines structurally
+without broad `"accepted-ai"` substring deletes or extra trailing newlines).
+`knowtype-accepted-learning-tool` validates flags strictly (`--yes` is rejected
+with exit code 2 for `status`/`rebuild`), emits JSON to `stdout` and errors to
+`stderr` when `clear --json` omits `--yes`, and propagates JSON encoding errors.
+Rebuild applies the same `maxRecordCount` sliding
 window and summary builder used by runtime learning. Maintenance writes share an
 interprocess lock file. Before changing the ledger or deleting history, clear
 atomically snapshots all required scrub entries into the optional
@@ -130,13 +146,18 @@ Privacy rules:
 
 `Sources/KnowTypeAI/AIAcceptedFeedbackLearning.swift` owns the separate
 negative-signal data path. It records only verified post-accept edits supplied
-by the input-method tracker, builds a bounded feedback summary, and renders
-`AI_FEEDBACK.md` for provider requests. The summary is a soft style signal that
+by the input-method tracker under a bounded sliding window (`maxRecordCount`,
+defaulting to `500`), reloads locked on-disk history via raw `0x0A` splitting
+before append/rebuild/compaction, builds a bounded feedback summary with
+deduplicated latest-8 `replacementPatterns`, and renders `AI_FEEDBACK.md` capped
+at `AIRequestBudget.feedback` (4,096 UTF-8 bytes) on grapheme boundaries for
+provider requests. Startup `init` and read paths participate in the
+double-checked read-only `withExistingAcceptedFeedbackFileLock` (`O_RDONLY`),
+preventing clear-marker resurrection races without creating directories or lock
+files on missing-history cold start; `scheduleSummaryRebuild()` cancels and
+replaces `summaryTask` within one lock critical section, and `deinit` cancels
+pending tasks. The summary is a soft style signal that
 can lower the chance of repeated deleted phrases or overly long continuations;
 it never turns ordinary Backspace events into feedback, never exposes full edit
 history to providers, never writes Rime userdb, and does not create feedback
-files during cold-start snapshot reads when no feedback history exists. Feedback
-snapshot reads always participate in the in-process feedback lock and also honor
-an already existing feedback maintenance file lock before checking clear
-markers, preventing stale feedback from leaking across an active clear while
-keeping missing-history cold start read-only.
+files during cold-start snapshot reads when no feedback history exists.
