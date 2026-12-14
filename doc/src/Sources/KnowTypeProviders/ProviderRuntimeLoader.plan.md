@@ -26,7 +26,10 @@ revisioned runtime source used by the input method.
 - Runtime load results carry the canonical revision, an opaque SHA-256
   fingerprint of the resolved configuration, and the optional provider. The
   fingerprint can distinguish runtime generations without exposing endpoints,
-  models, headers, or secrets.
+  models, headers, or secrets. Failing seeded-default loads normalize their
+  random template UUID to `"seeded-default"` so consecutive failures keep a
+  stable fingerprint, and non-finite `timeoutSeconds` values encode canonically
+  so they never collide with `"provider:none"`.
 - `loadProviderRevision()` is the lightweight missed-notification fallback used
   by `ProviderRuntimeRegistry` only before eligible AI dispatch.
 

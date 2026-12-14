@@ -153,6 +153,7 @@ when converting a shipped plan into a short record.
 
 | Document | Purpose | Status |
 |---|---|---|
+| [providers-protocol-http-and-storage.plan.md](providers-protocol-http-and-storage.plan.md) | Fix Gemini/Anthropic native protocols, 3-tier structured fallback, dynamic token budgets, HTTP redirect/error security, model discovery TTL/invalidation, and transactional provider profile/Keychain storage (#241) | Delivered |
 | [imk-idle-deactivate-and-archived-backups.plan.md](imk-idle-deactivate-and-archived-backups.plan.md) | Avoid idle IMK lifecycle reverse-XPC deadlocks on focus changes and store install backups as `ditto` zip archives so LaunchServices cannot register backup `.app` bundles | Delivered |
 | [context-digest-backlog-performance.plan.md](context-digest-backlog-performance.plan.md) | Earlier backlog bounds now absorbed by the Issue #212 request-amplification contract | Absorbed |
 | [option-r-polish-removal.plan.md](option-r-polish-removal.plan.md) | Remove the Option+R rewrite workflow and make locked-prefix rewriting unsupported | Delivered |

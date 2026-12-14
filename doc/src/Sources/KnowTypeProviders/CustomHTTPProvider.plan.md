@@ -23,6 +23,13 @@ body template and response path.
   `max_candidates`, `length_level`, and `request_json`, wrapped as `{{name}}`.
 - Unknown and unclosed placeholders throw `invalidTemplate` before transport.
   `request_json` uses sorted JSON keys for deterministic output.
+- When `customResponsePath` is explicitly configured, a missing or `null` target
+  throws `ProviderError.invalidResponse` instead of silently falling back to the
+  root payload.
+- For `contextDigest`, string values extracted at `customResponsePath` accept
+  plain markdown directly while still routing JSON objects/strings through
+  `StructuredResponseNormalizer`.
+- HTTP 200 non-JSON bodies map to `ProviderError.invalidResponse`.
 
 ## Tests
 

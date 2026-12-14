@@ -17,17 +17,22 @@ outputs.
 
 ## Behavior Notes
 
-- OpenAI adapters use the contract for strict `json_schema` requests.
-- Gemini and Anthropic adapters use the same schema through their native schema
-  hint fields.
-- Unsupported schema fields fall back to JSON mode or prompt-only JSON with a
-  diagnostic marker.
+- `maxOutputTokens(for:)` computes task- and length-aware output token limits
+  (`4096` for `contextDigest`, `512...1536` for `correction`, and `352...2048`
+  for `continuation`) shared by all five native providers.
+- OpenAI adapters use the contract for strict `json_schema` requests and cascade
+  through `StructuredOutputMode` (`.jsonSchema -> .jsonObject -> .promptOnly`).
+- `geminiResponseSchema(for:)` recursively strips `additionalProperties` for
+  Google OpenAPI 3.0 schema compatibility.
+- `anthropicOutputConfig(for:)` sends only `{ format: { type: "json_schema", schema } }`.
 - Fallback detection requires both a structured-output field marker and a
-  capability-style error marker, so unrelated 400/422 errors such as unsupported
-  models are not cached as schema failures.
-- Fallback capability is scoped by provider, base URL, model, API-key
-  fingerprint, and header-value fingerprints. Raw secrets are not written into
-  the cache key.
+  capability-style error marker (including `"unknown name"` and
+  `"cannot find field"`), so unrelated 400/422 errors such as unsupported models
+  are not cached as schema failures. `"text"`, `'text'`, and `text.format`
+  markers are scoped exclusively to `openai_responses`.
+- Fallback capability keys hash URL userinfo/query, API keys, and headers via
+  `ProviderCredentialFingerprint`. Raw secrets are never written into the cache
+  key.
 
 ## Tests
 

@@ -7,12 +7,13 @@ runtime Base URLs and rendering privacy-safe endpoint summaries.
 
 ## Behavior Notes
 
-- Accepted URLs use HTTP or HTTPS and include a host.
+- Accepted URLs use HTTP or HTTPS, include a host, and (when a port is present)
+  enforce port numbers in `1...65535`.
 - Usernames, passwords, and fragments are rejected.
 - Query parameters remain accepted for runtime compatibility.
-- Provider endpoint paths are appended through `URLComponents`, before the
-  preserved query. Gemini adds or replaces only its `key` item and retains other
-  approved proxy query items.
+- Provider endpoint paths are appended through `URLComponents.percentEncodedPath`,
+  before the preserved query. Gemini authenticates via the `x-goog-api-key`
+  header instead of mutating query items.
 - Diagnostic summaries retain only scheme, host, port, and path. They always
   remove userinfo, query, and fragment and return a fixed placeholder if the URL
   cannot be decomposed safely.

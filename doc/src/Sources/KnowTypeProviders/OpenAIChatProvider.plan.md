@@ -17,12 +17,15 @@
 - Remote OpenAI-compatible profiles require an explicit model ID.
 - The adapter builds non-streaming requests and normalizes text into
   `LLMResponse`.
-- Requests prefer `response_format.type=json_schema` with `strict=true`.
-  `json_object` is only a compatibility fallback for OpenAI-compatible
-  runtimes that reject the schema field.
+- Requests use dynamic `max_tokens` from `LLMOutputContract.maxOutputTokens(for:)`
+  and cascade through `.jsonSchema -> .jsonObject -> .promptOnly` (omitting
+  `response_format` in `.promptOnly`) on structured-output capability failures.
 - Fallback capability is cached by provider/base URL/model/auth fingerprint so
   the input method does not pay repeated failed schema preflights in a session
   without contaminating another API key or tenant on the same endpoint.
+- HTTP 404 and model-not-found errors invalidate any cached discovered model ID
+  without retrying in place, and HTTP 200 non-JSON responses map to
+  `ProviderError.invalidResponse`.
 
 ## Tests
 
