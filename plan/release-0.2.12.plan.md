@@ -1,6 +1,6 @@
 # KnowType v0.2.12 Developer Preview Release
 
-Status: Active
+Status: Delivered
 
 ## Summary
 
