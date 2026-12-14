@@ -159,9 +159,9 @@ when converting a shipped plan into a short record.
 | [imk-rime-panel-and-feedback-fixes.plan.md](imk-rime-panel-and-feedback-fixes.plan.md) | Fix IMK `markedRange` offsets, AI feedback tracking, candidate panel paging/lifecycle, coordinator/key-mapping edge cases, and Rime session/C-bridge concurrency (#242) | Delivered |
 | [privacy-core-and-preference-safety.plan.md](privacy-core-and-preference-safety.plan.md) | Harden secret privacy guardrails, core/offline sanitization, and fail-closed system preference plist and TIS/LaunchServices handling (Issue #240) | Delivered |
 | [imk-idle-deactivate-and-archived-backups.plan.md](imk-idle-deactivate-and-archived-backups.plan.md) | Avoid idle IMK lifecycle reverse-XPC deadlocks on focus changes and store install backups as `ditto` zip archives so LaunchServices cannot register backup `.app` bundles | Delivered |
+| [text-protection-bare-url-regex.plan.md](text-protection-bare-url-regex.plan.md) | Tighten bare-domain URL matching to recognized TLDs so dotted code identifiers do not trigger Level 0 protection | Delivered |
 | [context-digest-backlog-performance.plan.md](context-digest-backlog-performance.plan.md) | Earlier backlog bounds now absorbed by the Issue #212 request-amplification contract | Absorbed |
 | [option-r-polish-removal.plan.md](option-r-polish-removal.plan.md) | Remove the Option+R rewrite workflow and make locked-prefix rewriting unsupported | Delivered |
-| [text-protection-bare-url-regex.plan.md](text-protection-bare-url-regex.plan.md) | Tighten bare-domain URL matching to recognized TLDs so dotted code identifiers do not trigger Level 0 protection | Delivered |
 | [release-0.2.9.plan.md](release-0.2.9.plan.md) | Prepare and publish the KnowType v0.2.9 Developer Preview release | Delivered |
 | [release-0.2.8.plan.md](release-0.2.8.plan.md) | Prepare and publish the KnowType v0.2.8 Developer Preview release | Delivered |
 | [release-0.2.7.plan.md](release-0.2.7.plan.md) | Prepare and publish the KnowType v0.2.7 Developer Preview release | Delivered |
