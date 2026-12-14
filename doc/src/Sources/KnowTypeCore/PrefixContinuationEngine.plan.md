@@ -16,13 +16,19 @@ locked.
 - Continuation prompts ask for continuation text only.
 - Provider output is still sanitized because providers can return full
   sentences or repeat the prefix.
+- Non-positive `maxCandidates` (`<= 0`) returns `[]` immediately before any
+  provider call or `.prefix(_:)` slicing.
 - Repeated-prefix repair removes the exact normalized prefix and trims only
-  whitespace plus the explicit visual protocol separators `|` and `｜`.
-  Chinese and English comma, period, semicolon, and colon remain part of the
-  suffix.
+  leading whitespace/protocol separators (`|` and `｜`) plus trailing
+  whitespace, preserving legitimate trailing `|` characters (such as Markdown
+  table rows). Chinese and English comma, period, semicolon, colon, exclamation,
+  question, and ideographic comma (`！`, `!`, `？`, `?`, `、`) remain part of
+  the suffix.
 - When the locked prefix already ends with the same boundary punctuation that
   begins the repaired suffix, exactly one duplicate punctuation character is
-  removed. Different punctuation is preserved.
+  removed, and any residual leading protocol separator (`|`/`｜`, even after
+  whitespace) is stripped while preserving ordinary leading spaces such as
+  `" therefore I am"`. Different punctuation is preserved.
 - Boundary punctuation is ignored only while checking whether a repaired
   suffix repeats the locked prefix again; it is not removed from accepted
   output. Ordinary suffix-only provider output remains unchanged.

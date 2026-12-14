@@ -9,9 +9,12 @@ Current behavior:
 - preserves focused switches for startup, input latency, AI, panel, turn,
   client write, and anchor diagnostics
 - emits stable key/value lines to stderr and macOS unified logging
-- times synchronous operations through a small `trace` wrapper
+- times synchronous operations through a small `trace` wrapper with a zero-overhead
+  fast path (`guard isEnabled(...) else { return operation() }`) when diagnostics
+  are disabled
 - applies the input-latency budget from `KNOWTYPE_INPUT_LATENCY_BUDGET_MS`
-  unless the umbrella perf switch is enabled
+  (normalizing non-finite or negative budgets back to `8.0 ms`) unless the
+  umbrella perf switch is enabled
 - restricts diagnostic fields to privacy-safe metadata such as ids, lengths,
   revisions, generations, reasons, elapsed times, bundle ids, write modes,
   anchor sources, probe counts, provider configured state, opaque provider

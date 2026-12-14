@@ -141,6 +141,7 @@ without exposing provider-specific state to the input method.
 - [KnowTypeDemo](Sources/KnowTypeDemo/README.plan.md)
 - [KnowTypeInputMethodApp](Sources/KnowTypeInputMethodApp/README.plan.md)
 - [KnowTypeInputSourceSupport shared IDs, startup policy, and TIS/LaunchServices helpers](Sources/KnowTypeInputSourceSupport/README.plan.md)
+- [KnowTypePreferencePlistSupport](Sources/KnowTypeInputSourceSupport/KnowTypePreferencePlistSupport.plan.md)
 - [KnowTypeInputSourceTool](Sources/KnowTypeInputSourceTool/README.plan.md)
 - [KnowTypeLexiconTool](Sources/KnowTypeLexiconTool/README.plan.md)
 - [KnowTypePreferencePane](Sources/KnowTypePreferencePane/README.plan.md)
