@@ -4,11 +4,15 @@ The MVP is accepted when these flows pass through package-level tests and then t
 
 ## Build and Packaging Gate
 
-- The release candidate commit is on `origin/main`; `dev` remains the integration
-  branch and reaches `main` through a release PR or explicit bootstrap.
-- Release tags use annotated `vX.Y.Z` tags on `main`. The tag version must match
-  `CFBundleShortVersionString` in both the input-method and PreferencePane
-  source plists.
+- `main` is the only ongoing development branch (`dev` is retired). Before
+  releasing, bump `CFBundleShortVersionString` in both
+  `Resources/InputMethod/Info.plist` and `Resources/PreferencePane/Info.plist`
+  via a PR to `main`.
+- Releases are triggered by pushing a new immutable `release/vX.Y.Z` branch cut
+  directly from the current `origin/main` tip. `.github/workflows/release.yml`
+  validates exact `main` and plist version parity, builds/tests/packages, then
+  creates the permanent annotated `vX.Y.Z` tag and GitHub Release. Published
+  release branches and tags are never deleted or rewritten.
 - `swift build` passes on macOS with Swift 6.2.
 - `swift test` passes before manual acceptance.
 - CI checks local input-method script syntax, read-only help paths, and bundle packaging resources without installing or selecting the input method.

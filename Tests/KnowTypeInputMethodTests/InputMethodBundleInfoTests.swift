@@ -118,6 +118,7 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertLessThan(prepareRange.lowerBound, smokeRange.lowerBound)
         XCTAssertLessThan(prepareRange.lowerBound, prefpaneSmokeRange.lowerBound)
         XCTAssertLessThan(smokeRange.lowerBound, prefpaneSmokeRange.lowerBound)
+        XCTAssertFalse(workflow.contains("- dev"))
     }
 
     func testRimeConversionBypassesNativeSessionForNonASCIIComposition() throws {
@@ -373,9 +374,14 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(dmgScript.contains("Install KnowType.command"))
         XCTAssertTrue(dmgScript.contains("--from-dmg-payload"))
         XCTAssertTrue(dmgScript.contains(#"shasum -a 256 "$(basename "$dmg_path")""#))
+        XCTAssertTrue(releaseWorkflow.contains(#""release/v*""#))
+        XCTAssertTrue(releaseWorkflow.contains("KNOWTYPE_RELEASE_TAG"))
         XCTAssertTrue(releaseWorkflow.contains("./scripts/package-dmg.sh"))
         XCTAssertTrue(releaseWorkflow.contains("macos-dev-preview.dmg"))
         XCTAssertTrue(releaseWorkflow.contains("./scripts/smoke-inputmethod-install.sh --with-prefpane"))
+        XCTAssertTrue(releaseWorkflow.contains("--verify-tag"))
+        XCTAssertTrue(packageScript.contains("release/v*)"))
+        XCTAssertTrue(dmgScript.contains("release/v*)"))
     }
 
     func testInputSourceHelperReportsHIToolboxPreferenceState() throws {

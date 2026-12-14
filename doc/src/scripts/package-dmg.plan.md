@@ -18,7 +18,8 @@ download while Developer ID notarization is unavailable.
 - The install command calls `scripts/install-inputmethod.sh --from-dmg-payload`
   from inside the mounted image and records `source=dmg-dev-preview`.
   This self-contained path reads version/provenance from the payload and release
-  manifest rather than requiring source-tree plist files.
+  manifest rather than requiring source-tree plist files. Manifest `tag` prefers
+  `KNOWTYPE_RELEASE_TAG` and normalizes `release/vX.Y.Z` branch refs to `vX.Y.Z`.
   It inherits the installer boundary: no input-method host launch, no automatic
   typing probe, and no Rime/user-profile initialization during install.
 - The DMG is ad-hoc signed/not notarized. Gatekeeper rejection is expected for

@@ -1,6 +1,6 @@
 # KnowType
 
-[![CI](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml)
+[![CI](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzqDeco/KnowType/actions/workflows/ci.yml)
 
 [中文](README_CN.md)
 
@@ -16,7 +16,7 @@ continuation must not rewrite the locked prefix you have already accepted.
 | Core package | Swift Package Manager |
 | Input method host | AppKit + InputMethodKit |
 | Settings UI | SwiftUI |
-| Integration branch | `dev` |
+| Development branch | `main` |
 
 ## Why KnowType
 
@@ -580,12 +580,16 @@ Resources/                      macOS bundle resources
 
 Branch workflow:
 
-- `main`: stable branch
-- `dev`: integration branch
-- topic branches: `feature/<desc>`, `fix/<desc>`, `docs/<desc>`,
-  `refactor/<desc>`, `test/<desc>`, `release/<version>`
+- `main`: the only ongoing development branch (`dev` is retired)
+- topic branches: `feat/<desc>` (or `feature/<desc>`), `fix/<desc>`,
+  `docs/<desc>`, `refactor/<desc>`, `test/<desc>`, `chore/<desc>`
+- `release/vX.Y.Z`: permanent, immutable release archive cut directly from
+  `main` (pushing a new `release/vX.Y.Z` branch runs `.github/workflows/release.yml`,
+  creates the permanent annotated `vX.Y.Z` tag, and publishes the GitHub Release;
+  never delete or rewrite a published release branch or tag)
 
-Use Conventional Commits and open topic PRs into `dev` first. For code changes,
+Use Conventional Commits and open topic PRs directly into `main` (merged via
+squash or rebase after `Swift build and test` passes). For code changes,
 run `swift test`; for input-method hot-path changes also run
 `./scripts/perf-input-hotpath.sh`. For documentation-only changes, run at least
 `git diff --check` and keep indexes in `doc/` and `plan/` synchronized.

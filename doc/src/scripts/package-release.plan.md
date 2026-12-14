@@ -23,8 +23,9 @@ developer/debug asset.
   the existing bundle builders, then verifies both packaged bundles with
   `codesign --verify --deep --strict`.
 - The zip is named `KnowType-vX.Y.Z-macos-local-mvp.zip`.
-- The manifest records tag, commit, Swift version, artifact names, bundle
-  identifiers, short versions, and build versions.
+- The manifest records tag (preferring `KNOWTYPE_RELEASE_TAG`, normalizing
+  `release/vX.Y.Z` branch refs to `vX.Y.Z`), commit, Swift version, artifact
+  names, bundle identifiers, short versions, and build versions.
 - `release-manifest.json` is written beside the archive and copied into the zip
   staging directory so `scripts/install-inputmethod.sh --from-release-zip` can
   record release source metadata after download.
