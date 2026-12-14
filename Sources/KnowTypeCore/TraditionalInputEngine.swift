@@ -140,31 +140,48 @@ public struct TraditionalInputEngine: Sendable {
         }
 
         let queryOptions = options ?? TraditionalInputQueryOptions()
-        var budget = ParseBudget(remainingSteps: queryOptions.maxParseStates)
-        let parsed = tokenizations(
+        let parseTokens: ([[InputToken]]) -> [TraditionalInputCandidate] = { tokenPaths in
+            var budget = ParseBudget(remainingSteps: queryOptions.maxParseStates)
+            return tokenPaths.flatMap { tokens in
+                var memo: [Int: [ParseState]] = [:]
+                return parse(
+                    tokens: tokens,
+                    from: 0,
+                    preserveCapitalizedPinyin: preserveCapitalizedPinyin,
+                    maxPartialMatches: queryOptions.maxPartialMatches,
+                    budget: &budget,
+                    memo: &memo
+                )
+                    .filter { $0.translatedCount > 0 }
+                    .map { state in
+                        TraditionalInputCandidate(
+                            text: joinSegments(state.segments.map(\.text)),
+                            confidence: state.confidence * tokenizationConfidence(tokens),
+                            inputTokens: tokens.map(\.surface),
+                            rawRange: TextRange.covering(state.segments.map(\.rawRange)),
+                            segments: state.segments
+                        )
+                    }
+            }
+        }
+
+        let primaryPaths = tokenizations(
             for: trimmed,
             preserveCapitalizedPinyin: preserveCapitalizedPinyin,
+            allowSpacedCompactSegmentation: true,
             maxPaths: queryOptions.maxTokenizationPaths
-        ).flatMap { tokens in
-            var memo: [Int: [ParseState]] = [:]
-            return parse(
-                tokens: tokens,
-                from: 0,
+        )
+        var parsed = parseTokens(primaryPaths)
+        if parsed.isEmpty, rawComponents(in: trimmed).count > 1 {
+            let fallbackPaths = tokenizations(
+                for: trimmed,
                 preserveCapitalizedPinyin: preserveCapitalizedPinyin,
-                maxPartialMatches: queryOptions.maxPartialMatches,
-                budget: &budget,
-                memo: &memo
+                allowSpacedCompactSegmentation: false,
+                maxPaths: queryOptions.maxTokenizationPaths
             )
-                .filter { $0.translatedCount > 0 }
-                .map { state in
-                    TraditionalInputCandidate(
-                        text: joinSegments(state.segments.map(\.text)),
-                        confidence: state.confidence * tokenizationConfidence(tokens),
-                        inputTokens: tokens.map(\.surface),
-                        rawRange: TextRange.covering(state.segments.map(\.rawRange)),
-                        segments: state.segments
-                    )
-                }
+            if fallbackPaths != primaryPaths {
+                parsed = parseTokens(fallbackPaths)
+            }
         }
 
         return Array(uniqueSorted(parsed).prefix(queryOptions.maxCandidates))
@@ -331,6 +348,7 @@ public struct TraditionalInputEngine: Sendable {
     private func tokenizations(
         for rawInput: String,
         preserveCapitalizedPinyin: Bool,
+        allowSpacedCompactSegmentation: Bool = true,
         maxPaths: Int = 16
     ) -> [[InputToken]] {
         let separated = rawComponents(in: rawInput)
@@ -342,7 +360,7 @@ public struct TraditionalInputEngine: Sendable {
                     forComponent: component.surface,
                     rawRange: component.rawRange,
                     preserveCapitalizedPinyin: preserveCapitalizedPinyin,
-                    allowCompactSegmentation: true,
+                    allowCompactSegmentation: allowSpacedCompactSegmentation,
                     allowSingleTokenFallback: true,
                     isLastSpacedComponent: index == separated.count - 1,
                     maxPaths: maxPaths
@@ -445,18 +463,41 @@ public struct TraditionalInputEngine: Sendable {
             return true
         }
         if path.allSatisfy({ !$0.isPartial }) {
-            return true
+            return canDecodeCompactPath(path)
         }
         if isLastComponent,
            path.dropLast().allSatisfy({ !$0.isPartial }),
            path.last?.isPartial == true {
-            return true
+            return canDecodeCompactPath(path)
         }
         if path.allSatisfy(isInitialToken),
            !lexiconIndex.matchingEntries(for: path[...]).isEmpty {
             return true
         }
         return false
+    }
+
+    private func canDecodeCompactPath(_ path: [InputToken]) -> Bool {
+        let count = path.count
+        guard count > 0 else {
+            return false
+        }
+        var reachable = Array(repeating: false, count: count + 1)
+        reachable[count] = true
+        for index in stride(from: count - 1, through: 0, by: -1) {
+            let maxLength = min(lexiconIndex.maxEntryLength, count - index)
+            for length in 1...maxLength {
+                guard reachable[index + length] else {
+                    continue
+                }
+                let slice = path[index..<(index + length)]
+                if !lexiconIndex.matchingEntries(for: slice, maxPartialMatches: 1).isEmpty {
+                    reachable[index] = true
+                    break
+                }
+            }
+        }
+        return reachable[0]
     }
 
     private func segmentCompact(_ token: String, baseOffset: Int, maxPaths: Int) -> [[InputToken]] {

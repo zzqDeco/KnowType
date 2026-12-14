@@ -37,11 +37,14 @@ credential detection for cloud AI hard blocks.
   like `support@example.com` or `https://127.0.0.1:8080/health` do not emit
   redundant inner URL spans.
 - Shell command detection matches multi-character operators longest-first
-  (`&&`, `||`, `&>>`, `&>`, `[0-9]?>>`, `[0-9]?>`, `<<`, `<`, `|`), validates
-  both sides of pipes using operator-scoped filter command names (`ls`, `cat`,
-  `awk`, `head`, `wc`, etc.) without treating standalone prose such as
-  `find a way` as commands, and validates redirection file/FD targets (such as
-  `out.txt` and `2>&1`) while rejecting bare prose or decimal numbers (`10.5`).
+  (`&&`, `||`, `&>>`, `&>`, `[0-9]?>>`, `[0-9]?>`, `<<`, `<`, `|`), immediately
+  protects inputs whose left-hand side already satisfies `isCommandShape` (such
+  as `pwd|more`, `git diff|less`, or `git diff|customtool`), and otherwise
+  validates both sides of pipes/lists using operator-scoped filter command names
+  (`ls`, `cat`, `awk`, `head`, `wc`, etc.) without treating standalone prose
+  such as `find a way` as commands, and validates redirection file/FD targets
+  (such as `out.txt` and `2>&1`) while rejecting bare prose or decimal numbers
+  (`10.5`).
 - `.bar` is a delegated TLD, not a blanket code suffix. Bare hosts such as
   `nic.bar`, `cocktail.bar`, and their subdomains match `reason: "url"` and
   trigger Level 0 both alone and in prose. Matching is case-insensitive;

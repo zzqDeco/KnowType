@@ -711,10 +711,16 @@ final class CorrectionEngineTests: XCTestCase {
         XCTAssertEqual(urlRanges, [ProtectedRange(start: 0, length: 29, reason: "url")])
     }
 
-    func testShellPipesAndRedirectionsAreProtectedWithoutOvermatchingProse() {
+    func testShellPipesAndRedirectionsAreProtectedWithoutOvermatchingProse() async {
         let shellCommands = [
             "ls | grep foo",
             "ls|wc -l",
+            "pwd|more",
+            "git diff|more",
+            "git diff|less",
+            "git diff|customtool",
+            "pwd|",
+            "git diff |",
             "cat README.md | head -n 5",
             "ps aux | awk '{print $1}' | sort | uniq",
             "echo hi > out.txt",
@@ -732,6 +738,14 @@ final class CorrectionEngineTests: XCTestCase {
             )
         }
 
+        let provider = RecordingProvider()
+        let engine = CorrectionEngine(cloudProvider: provider)
+        let candidates = await engine.correct(InputContext(rawInput: "pwd|more", locale: .mixed))
+        let requests = await provider.requests
+        XCTAssertTrue(requests.isEmpty, "pwd|more must stay Level 0 and not call cloud provider")
+        XCTAssertEqual(candidates.first?.source, "local-protection")
+        XCTAssertEqual(candidates.first?.text, "pwd|more")
+
         let prose = [
             "find a way",
             "head home",
@@ -739,6 +753,7 @@ final class CorrectionEngineTests: XCTestCase {
             "echo hello world",
             "cat > dog",
             "cat is cute > 10.5",
+            "cat is cute | dog",
             "I thikn A > B",
             "price is < expected"
         ]

@@ -373,19 +373,19 @@ public enum TextProtection {
         let op = String(text[operatorRange])
         let lhs = text[..<operatorRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
         let rhs = text[operatorRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !lhs.isEmpty, !rhs.isEmpty else {
+        guard !lhs.isEmpty else {
             return false
         }
 
-        if op == "|" {
-            return isOperatorCommandSegment(lhs)
-                && (isOperatorCommandSegment(rhs) || hasCommandOperator(in: rhs))
+        if isCommandShape(lhs) {
+            return true
         }
 
-        if op == "&&" || op == "||" {
-            if isCommandShape(lhs) {
-                return true
-            }
+        guard !rhs.isEmpty else {
+            return false
+        }
+
+        if op == "|" || op == "&&" || op == "||" {
             return isOperatorCommandSegment(lhs)
                 && (isOperatorCommandSegment(rhs) || hasCommandOperator(in: rhs))
         }

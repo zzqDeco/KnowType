@@ -436,4 +436,26 @@ final class TraditionalInputEngineTests: XCTestCase {
             "我你是谁"
         )
     }
+
+    func testSpacedInputFallsBackToWholeWordPassthroughForUndecodableLowercaseEnglishWords() {
+        let engine = TraditionalInputEngine()
+
+        XCTAssertEqual(engine.candidates(for: "wo like").first?.text, "我 like")
+        XCTAssertEqual(engine.candidates(for: "wo line").first?.text, "我 line")
+        XCTAssertEqual(engine.candidates(for: "wo linux").first?.text, "我 linux")
+        XCTAssertEqual(engine.candidates(for: "wo time").first?.text, "我 time")
+        XCTAssertEqual(engine.candidates(for: "wo fake").first?.text, "我 fake")
+        XCTAssertEqual(
+            engine.candidates(for: "wo like line linux time", options: .interactive).first?.text,
+            "我 like line linux time"
+        )
+        XCTAssertEqual(engine.candidates(for: "wo like nishishei").first?.text, "我 like 你是谁")
+        XCTAssertEqual(engine.candidates(for: "wo nishishei").first?.text, "我你是谁")
+        XCTAssertEqual(engine.candidates(for: "ni xianz").first?.text, "你现在")
+        XCTAssertEqual(engine.candidates(for: "wo Shanghai").first?.text, "我 Shanghai")
+        XCTAssertEqual(
+            engine.candidates(for: "zhege API latency youdian gao").first?.text,
+            "这个 API latency 有点高"
+        )
+    }
 }
