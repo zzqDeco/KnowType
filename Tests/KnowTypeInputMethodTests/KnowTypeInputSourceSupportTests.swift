@@ -168,4 +168,195 @@ final class KnowTypeInputSourceSupportTests: XCTestCase {
 
         XCTAssertEqual(KnowTypeTISSupport.visibleUserModeCount(sources), 2)
     }
+
+    func testCFTypeSafeDecodersRejectMismatchedTypes() {
+        XCTAssertEqual(KnowTypeTISSupport.decodeCFString("hello" as CFString), "hello")
+        XCTAssertNil(KnowTypeTISSupport.decodeCFString(NSNumber(value: 42)))
+        XCTAssertNil(KnowTypeTISSupport.decodeCFString(["a"] as CFArray))
+
+        XCTAssertEqual(KnowTypeTISSupport.decodeCFBoolean(kCFBooleanTrue), true)
+        XCTAssertEqual(KnowTypeTISSupport.decodeCFBoolean(kCFBooleanFalse), false)
+        XCTAssertNil(KnowTypeTISSupport.decodeCFBoolean(NSNumber(value: 1)))
+        XCTAssertNil(KnowTypeTISSupport.decodeCFBoolean("true" as CFString))
+    }
+
+    func testParseLaunchServicesPathsScopesRecordsAndPreservesPathColons() {
+        let dump = """
+        --------------------------------------------------------------------------------
+        bundle id: Other (0x1)
+            path: /Applications/Other.app
+            canonical id: com.other.app
+        --------------------------------------------------------------------------------
+        plugin id: com.knowtype.inputmethod.KnowType (0x2)
+            path: /Applications/Other.app/Contents/PlugIns/Fake.appex
+            identifier: com.knowtype.inputmethod.KnowType
+        --------------------------------------------------------------------------------
+        claim id: 0x3
+            identifier: com.knowtype.inputmethod.KnowType
+        --------------------------------------------------------------------------------
+        bundle id: KnowType (0x4)
+            canonical id: com.knowtype.inputmethod.knowtype
+            identifier: com.knowtype.inputmethod.KnowType (0x123)
+            path: /Volumes/path:/KnowType.app (0x456)
+        claim id: 0x5
+            identifier: com.unrelated.claim
+        """
+
+        XCTAssertEqual(
+            KnowTypeLaunchServicesSupport.parseLaunchServicesPaths(
+                bundleID: "com.knowtype.inputmethod.KnowType",
+                dump: dump
+            ),
+            ["/Volumes/path:/KnowType.app (0x456)"]
+        )
+    }
+
+    func testRunProcessDecodesInvalidUTF8LossilyInsteadOfReturningEmpty() {
+        let result = KnowTypeLaunchServicesSupport.runProcess(
+            "/bin/sh",
+            ["-c", "printf 'before\\377after'"]
+        )
+
+        XCTAssertEqual(result.status, 0)
+        XCTAssertTrue(result.output.contains("before"))
+        XCTAssertTrue(result.output.contains("after"))
+    }
+
+    func testPreferencePlistSupportFailsClosedOnCorruptNonDictNonArrayAndDanglingSymlink() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-plist-support-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Missing file -> .missing
+        let missingURL = root.appendingPathComponent("missing.plist")
+        if case .missing = try KnowTypePreferencePlistSupport.loadDictionary(at: missingURL) {
+            // ok
+        } else {
+            XCTFail("Expected .missing for absent plist")
+        }
+
+        // Corrupt plist -> throw invalidPropertyList
+        let corruptURL = root.appendingPathComponent("corrupt.plist")
+        try Data("not a valid plist <<<".utf8).write(to: corruptURL)
+        XCTAssertThrowsError(try KnowTypePreferencePlistSupport.loadDictionary(at: corruptURL)) { error in
+            guard case .invalidPropertyList? = error as? KnowTypePreferencePlistError else {
+                XCTFail("Expected invalidPropertyList, got \(error)")
+                return
+            }
+        }
+
+        // Non-dictionary root -> throw nonDictionaryRoot
+        let arrayRootURL = root.appendingPathComponent("array-root.plist")
+        let arrayData = try PropertyListSerialization.data(fromPropertyList: ["a", "b"], format: .binary, options: 0)
+        try arrayData.write(to: arrayRootURL)
+        XCTAssertThrowsError(try KnowTypePreferencePlistSupport.loadDictionary(at: arrayRootURL)) { error in
+            XCTAssertEqual(error as? KnowTypePreferencePlistError, .nonDictionaryRoot(path: arrayRootURL.path))
+        }
+
+        // Directory or dangling symlink -> throw unreadableFile (NOT .missing)
+        let dirURL = root.appendingPathComponent("dir.plist", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try KnowTypePreferencePlistSupport.loadDictionary(at: dirURL)) { error in
+            guard case .unreadableFile? = error as? KnowTypePreferencePlistError else {
+                XCTFail("Expected unreadableFile for directory, got \(error)")
+                return
+            }
+        }
+
+        let danglingURL = root.appendingPathComponent("dangling.plist")
+        try FileManager.default.createSymbolicLink(
+            atPath: danglingURL.path,
+            withDestinationPath: root.appendingPathComponent("nonexistent-target.plist").path
+        )
+        XCTAssertThrowsError(try KnowTypePreferencePlistSupport.loadDictionary(at: danglingURL)) { error in
+            guard case .unreadableFile? = error as? KnowTypePreferencePlistError else {
+                XCTFail("Expected unreadableFile for dangling symlink, got \(error)")
+                return
+            }
+        }
+
+        // arrayValue throws on non-array or non-dict elements
+        XCTAssertThrowsError(
+            try KnowTypePreferencePlistSupport.arrayValue(
+                in: ["AppleSelectedInputSources": "corrupt"],
+                key: "AppleSelectedInputSources",
+                url: missingURL
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? KnowTypePreferencePlistError,
+                .nonArrayValue(path: missingURL.path, key: "AppleSelectedInputSources")
+            )
+        }
+        XCTAssertThrowsError(
+            try KnowTypePreferencePlistSupport.arrayValue(
+                in: ["AppleSelectedInputSources": ["not-a-dict"]],
+                key: "AppleSelectedInputSources",
+                url: missingURL
+            )
+        )
+    }
+
+    func testSafeSelectedInputSourcesNeverWritesEmptyAndPrefersLiveThenFallbackLayout() {
+        let knowTypeMode: [String: Any] = [
+            "Bundle ID": "com.knowtype.inputmethod.KnowType",
+            "Input Mode": "com.knowtype.inputmethod.KnowType.Hans",
+            "InputSourceKind": "Input Mode"
+        ]
+        let usLayout: [String: Any] = [
+            "InputSourceKind": "Keyboard Layout",
+            "KeyboardLayout ID": 0,
+            "KeyboardLayout Name": "U.S."
+        ]
+        let abcLayout: [String: Any] = [
+            "InputSourceKind": "Keyboard Layout",
+            "KeyboardLayout ID": 252,
+            "KeyboardLayout Name": "ABC"
+        ]
+        let isKnowType: ([String: Any]) -> Bool = { entry in
+            (entry["Bundle ID"] as? String) == "com.knowtype.inputmethod.KnowType"
+        }
+
+        // 1. Live cfprefsd non-KnowType selected entry takes priority over history/enabled.
+        let liveResult = KnowTypePreferencePlistSupport.safeSelectedInputSources(
+            currentEntries: [knowTypeMode],
+            liveSelectedEntries: [usLayout],
+            historyEntries: [abcLayout],
+            enabledEntries: [abcLayout],
+            preferredLayoutName: "ABC",
+            isExcluded: isKnowType
+        )
+        XCTAssertFalse(liveResult.refusedEmpty)
+        XCTAssertTrue(liveResult.changed)
+        XCTAssertEqual(liveResult.entries.count, 1)
+        XCTAssertEqual(liveResult.entries.first?["KeyboardLayout Name"] as? String, "U.S.")
+
+        // 2. When live selected is also KnowType, picks preferredLayoutName from history/enabled.
+        let fallbackResult = KnowTypePreferencePlistSupport.safeSelectedInputSources(
+            currentEntries: [knowTypeMode],
+            liveSelectedEntries: [knowTypeMode],
+            historyEntries: [usLayout],
+            enabledEntries: [usLayout, abcLayout],
+            preferredLayoutName: "ABC",
+            isExcluded: isKnowType
+        )
+        XCTAssertFalse(fallbackResult.refusedEmpty)
+        XCTAssertTrue(fallbackResult.changed)
+        XCTAssertEqual(fallbackResult.entries.count, 1)
+        XCTAssertEqual(fallbackResult.entries.first?["KeyboardLayout Name"] as? String, "ABC")
+
+        // 3. When no fallback exists anywhere, refuses to write empty array.
+        let refusedResult = KnowTypePreferencePlistSupport.safeSelectedInputSources(
+            currentEntries: [knowTypeMode],
+            liveSelectedEntries: [knowTypeMode],
+            historyEntries: [knowTypeMode],
+            enabledEntries: [knowTypeMode],
+            preferredLayoutName: "ABC",
+            isExcluded: isKnowType
+        )
+        XCTAssertTrue(refusedResult.refusedEmpty)
+        XCTAssertFalse(refusedResult.changed)
+        XCTAssertEqual(refusedResult.entries.count, 1)
+    }
 }

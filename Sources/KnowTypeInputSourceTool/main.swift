@@ -120,18 +120,39 @@ private func userPreferencePlistURL(domain: String) -> URL {
         .appendingPathComponent("\(domain).plist")
 }
 
-private func directUserPreferenceDictionary(domain: String) -> [String: Any] {
+private func directUserPreferenceDictionary(domain: String) throws -> KnowTypePreferencePlistLoadResult {
     let url = userPreferencePlistURL(domain: domain)
-    guard let data = try? Data(contentsOf: url),
-          let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-          let dictionary = plist as? [String: Any] else {
-        return [:]
-    }
-    return dictionary
+    return try KnowTypePreferencePlistSupport.loadDictionary(at: url)
 }
 
 private func directUserPreferenceArray(key: String, domain: String) -> [[String: Any]]? {
-    directUserPreferenceDictionary(domain: domain)[key] as? [[String: Any]]
+    let url = userPreferencePlistURL(domain: domain)
+    do {
+        guard case let .loaded(dictionary) = try KnowTypePreferencePlistSupport.loadDictionary(at: url) else {
+            return nil
+        }
+        return try KnowTypePreferencePlistSupport.arrayValue(in: dictionary, key: key, url: url)
+    } catch {
+        fputs("Warning: failed to read \(domain) \(key): \(error.localizedDescription)\n", stderr)
+        return nil
+    }
+}
+
+private func loadWritableUserPreferenceDictionary(
+    domain: String,
+    allowCreateIfMissing: Bool
+) throws -> [String: Any] {
+    CFPreferencesAppSynchronize(domain as CFString)
+    let url = userPreferencePlistURL(domain: domain)
+    switch try KnowTypePreferencePlistSupport.loadDictionary(at: url) {
+    case let .loaded(dictionary):
+        return dictionary
+    case .missing:
+        guard allowCreateIfMissing else {
+            throw KnowTypePreferencePlistError.missingRequiredDomain(domain: domain, path: url.path)
+        }
+        return [:]
+    }
 }
 
 private func modePreferenceEntry(bundleID: String, modeID: String) -> [String: String] {
@@ -305,6 +326,9 @@ private func disableInputSources(bundleID: String) {
             fputs("Warning: TISDisableInputSource(\(id)) returned \(status)\n", stderr)
         }
     }
+    if disabledCount > 0 {
+        TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
+    }
     print("disabled.bundle=\(bundleID)")
     print("disabled.count=\(disabledCount)")
 }
@@ -435,9 +459,21 @@ private func repairPreferenceArray(
     activePlacement: ActivePreferencePlacement = .append,
     addActive: Bool
 ) -> PreferenceRepairResult {
-    var dictionary = directUserPreferenceDictionary(domain: domain)
-    let current = dictionary[key] as? [[String: Any]] ?? []
-    let repair = repairPreferenceEntries(
+    let url = userPreferencePlistURL(domain: domain)
+    var dictionary: [String: Any]
+    let current: [[String: Any]]
+    do {
+        dictionary = try loadWritableUserPreferenceDictionary(
+            domain: domain,
+            allowCreateIfMissing: domain == "com.apple.inputsources"
+        )
+        current = try KnowTypePreferencePlistSupport.arrayValue(in: dictionary, key: key, url: url)
+    } catch {
+        fputs("Failed to repair \(domain) \(key): \(error.localizedDescription)\n", stderr)
+        exit(ExitCode.failure.rawValue)
+    }
+
+    var repair = repairPreferenceEntries(
         current,
         bundleID: bundleID,
         modeID: modeID,
@@ -447,6 +483,45 @@ private func repairPreferenceArray(
         activePlacement: activePlacement,
         addActive: addActive
     )
+
+    if domain == "com.apple.HIToolbox",
+       key == "AppleSelectedInputSources",
+       repair.entries.isEmpty,
+       !current.isEmpty {
+        let modeIDs = Set([modeID] + legacyModeIDs)
+        let liveSelected = CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? [[String: Any]] ?? []
+        let history = (try? KnowTypePreferencePlistSupport.arrayValue(
+            in: dictionary,
+            key: "AppleInputSourceHistory",
+            url: url
+        )) ?? (CFPreferencesCopyAppValue("AppleInputSourceHistory" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+        let enabled = (try? KnowTypePreferencePlistSupport.arrayValue(
+            in: dictionary,
+            key: "AppleEnabledInputSources",
+            url: url
+        )) ?? (CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+        let safe = KnowTypePreferencePlistSupport.safeSelectedInputSources(
+            currentEntries: current,
+            liveSelectedEntries: liveSelected,
+            historyEntries: history,
+            enabledEntries: enabled,
+            preferredLayoutName: KnowTypePreferencePlistSupport.preferredLayoutName(for: defaultFallbackID),
+            isExcluded: { entry in
+                isKnowTypePreferenceEntry(entry, bundleID: bundleID, modeIDs: modeIDs)
+            }
+        )
+        if safe.refusedEmpty {
+            let error = KnowTypePreferencePlistError.refusedEmptySelectedInputSources(path: url.path)
+            fputs("Failed to repair \(domain) \(key): \(error.localizedDescription)\n", stderr)
+            exit(ExitCode.failure.rawValue)
+        }
+        repair = (
+            entries: safe.entries,
+            removed: safe.removed,
+            added: safe.added,
+            changed: safe.changed
+        )
+    }
 
     if repair.changed {
         dictionary[key] = repair.entries
@@ -652,25 +727,66 @@ private func printDump(bundleID: String) {
 private func repairSelectedPreferenceAwayFromKnowType(
     bundleID: String,
     modeID: String,
-    legacyModeIDs: [String]
+    legacyModeIDs: [String],
+    preferredLayoutName: String? = nil
 ) -> PreferenceRepairResult {
     let domain = "com.apple.HIToolbox"
     let key = "AppleSelectedInputSources"
-    var dictionary = directUserPreferenceDictionary(domain: domain)
-    let current = dictionary[key] as? [[String: Any]] ?? []
-    let modeIDs = Set([modeID] + legacyModeIDs)
-    var removed = 0
-    let repaired = current.filter { entry in
-        let shouldRemove = isKnowTypePreferenceEntry(entry, bundleID: bundleID, modeIDs: modeIDs)
-        if shouldRemove {
-            removed += 1
+    let url = userPreferencePlistURL(domain: domain)
+    CFPreferencesAppSynchronize(domain as CFString)
+
+    var dictionary: [String: Any]
+    let current: [[String: Any]]
+    do {
+        switch try directUserPreferenceDictionary(domain: domain) {
+        case let .loaded(loadedDictionary):
+            dictionary = loadedDictionary
+        case .missing:
+            return PreferenceRepairResult(
+                domain: domain,
+                key: key,
+                removed: 0,
+                added: 0,
+                changed: false
+            )
         }
-        return !shouldRemove
+        current = try KnowTypePreferencePlistSupport.arrayValue(in: dictionary, key: key, url: url)
+    } catch {
+        fputs("Failed to repair \(domain) \(key): \(error.localizedDescription)\n", stderr)
+        exit(ExitCode.failure.rawValue)
     }
 
-    let changed = !plistEntriesAreEqual(current, repaired)
-    if changed {
-        dictionary[key] = repaired
+    let modeIDs = Set([modeID] + legacyModeIDs)
+    let liveSelected = CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? [[String: Any]] ?? []
+    let history = (try? KnowTypePreferencePlistSupport.arrayValue(
+        in: dictionary,
+        key: "AppleInputSourceHistory",
+        url: url
+    )) ?? (CFPreferencesCopyAppValue("AppleInputSourceHistory" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+    let enabled = (try? KnowTypePreferencePlistSupport.arrayValue(
+        in: dictionary,
+        key: "AppleEnabledInputSources",
+        url: url
+    )) ?? (CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+
+    let safe = KnowTypePreferencePlistSupport.safeSelectedInputSources(
+        currentEntries: current,
+        liveSelectedEntries: liveSelected,
+        historyEntries: history,
+        enabledEntries: enabled,
+        preferredLayoutName: preferredLayoutName,
+        isExcluded: { entry in
+            isKnowTypePreferenceEntry(entry, bundleID: bundleID, modeIDs: modeIDs)
+        }
+    )
+    if safe.refusedEmpty {
+        let error = KnowTypePreferencePlistError.refusedEmptySelectedInputSources(path: url.path)
+        fputs("Failed to repair \(domain) \(key): \(error.localizedDescription)\n", stderr)
+        exit(ExitCode.failure.rawValue)
+    }
+
+    if safe.changed {
+        dictionary[key] = safe.entries
         do {
             try writeUserPreferenceDictionary(dictionary, domain: domain)
             CFPreferencesAppSynchronize(domain as CFString)
@@ -683,9 +799,9 @@ private func repairSelectedPreferenceAwayFromKnowType(
     return PreferenceRepairResult(
         domain: domain,
         key: key,
-        removed: removed,
-        added: 0,
-        changed: changed
+        removed: safe.removed,
+        added: safe.added,
+        changed: safe.changed
     )
 }
 
@@ -698,13 +814,20 @@ private func switchAway(
 ) {
     let beforeID = TISSupport.currentInputSourceID() ?? ""
     var selectStatus: OSStatus?
-    if beforeID.hasPrefix(prefix), let fallback = TISSupport.inputSource(id: fallbackID) {
+    let fallbackSource = TISSupport.inputSource(id: fallbackID)
+    if beforeID.hasPrefix(prefix), let fallback = fallbackSource {
         selectStatus = TISSelectInputSource(fallback)
+        if selectStatus == noErr {
+            _ = TISSupport.waitForCurrentInputSourceID(fallbackID, timeout: 2.0)
+        }
     }
+    let preferredLayoutName = KnowTypePreferencePlistSupport.preferredLayoutName(for: fallbackID)
+        ?? TISSupport.stringProperty(fallbackSource, kTISPropertyLocalizedName)
     let repair = repairSelectedPreferenceAwayFromKnowType(
         bundleID: bundleID,
         modeID: modeID,
-        legacyModeIDs: legacyModeIDs
+        legacyModeIDs: legacyModeIDs,
+        preferredLayoutName: preferredLayoutName
     )
     if selectStatus == noErr || repair.changed {
         TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
@@ -779,7 +902,7 @@ private func bootstrap(
 private func disableLegacyModes(_ legacyModeIDs: [String]) -> Int {
     var disabled = 0
     for modeID in legacyModeIDs {
-        for source in TISSupport.deduplicatedDiagnosticSources(TISSupport.inputSources(id: modeID)) {
+        for source in TISSupport.inputSources(id: modeID) {
             guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled) else {
                 continue
             }
@@ -790,6 +913,9 @@ private func disableLegacyModes(_ legacyModeIDs: [String]) -> Int {
                 fputs("Warning: TISDisableInputSource(\(modeID)) returned \(status)\n", stderr)
             }
         }
+    }
+    if disabled > 0 {
+        TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
     }
     return disabled
 }
@@ -843,7 +969,7 @@ private func selectMode(parentID: String, modeID: String, requireSelected: Bool,
         fputs("TISSelectInputSource returned \(selectStatus). Enable or select KnowType from System Settings if macOS did not switch automatically.\n", stderr)
         print("select.status=\(selectStatus)")
         if exitOnFailure {
-            exit(Int32(selectStatus))
+            exit(ExitCode.failure.rawValue)
         }
         return selectStatus
     }
