@@ -561,6 +561,95 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertEqual(state.windowState, CandidatePanelWindowState())
     }
 
+    func testAIRecommendationRowOnPageZeroDoesNotEvictPrefixCandidates() {
+        var state = CandidatePanelState()
+        let aiCandidate = AIRecommendationCandidate(
+            prefixText: "候选1",
+            continuationText: "继续推进",
+            displayText: "候选1继续推进",
+            confidence: 0.9,
+            provider: "test",
+            contextVersion: "v1"
+        )
+        state.update(
+            rawInput: "candidate",
+            suggestion: multiPagePrefixSuggestion(count: 6),
+            pageSize: 6,
+            aiRecommendation: .ready(aiCandidate)
+        )
+
+        let allRows = CandidatePanelRowBuilder().buildRows(in: state.windowState.viewModel).pageableRows
+        XCTAssertEqual(state.windowState.paging.pageCount(in: allRows), 1)
+        XCTAssertEqual(state.selectVisiblePrefixCandidate(shortcutNumber: 6), .prefixCandidate(5))
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(5))
+
+        let rendered = CandidatePanelRenderer(locale: .zhCN).render(
+            state.windowState.viewModel,
+            selected: state.windowState.selection,
+            paging: state.windowState.paging
+        )
+        XCTAssertEqual(rendered.rows.count, 7)
+        XCTAssertEqual(rendered.rows.map(\.shortcutLabel), ["1", "⇥", "2", "3", "4", "5", "6"])
+
+        // With 12 prefix candidates + AI row, page 1 starts at candidate index 6 ("候选7").
+        state.update(
+            rawInput: "candidate",
+            suggestion: multiPagePrefixSuggestion(count: 12),
+            pageSize: 6,
+            aiRecommendation: .ready(aiCandidate)
+        )
+        XCTAssertTrue(state.moveSelection(.pageDown))
+        XCTAssertEqual(state.windowState.paging.currentPage, 1)
+        XCTAssertEqual(state.selectVisiblePrefixCandidate(shortcutNumber: 1), .prefixCandidate(6))
+    }
+
+    func testPreferredSelectionIsValidatedAgainstNewViewModelOnFreshPanelAndPageTurn() {
+        var state = CandidatePanelState()
+        state.update(
+            rawInput: "candidate",
+            suggestion: multiPagePrefixSuggestion(count: 12),
+            pageSize: 6,
+            preferredSelection: .prefixCandidate(2)
+        )
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(2))
+        XCTAssertEqual(state.windowState.paging.currentPage, 0)
+
+        // Page turn to page 1 via preferredSelection selects the row on page 1.
+        state.update(
+            rawInput: "candidate",
+            suggestion: multiPagePrefixSuggestion(count: 12),
+            pageSize: 6,
+            preferredSelection: .prefixCandidate(7)
+        )
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(7))
+        XCTAssertEqual(state.windowState.paging.currentPage, 1)
+
+        // Invalid preferredSelection falls back to default first candidate.
+        state.update(
+            rawInput: "candidate2",
+            suggestion: multiPagePrefixSuggestion(count: 3),
+            pageSize: 6,
+            preferredSelection: .prefixCandidate(99)
+        )
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(0))
+        XCTAssertEqual(state.windowState.paging.currentPage, 0)
+    }
+
+    func testClearModeStatusTextHidesPanelWhenNoRowsRemain() {
+        var state = CandidatePanelState()
+        state.update(
+            rawInput: "",
+            suggestion: nil,
+            modeStatusText: "英 · 英文标点 · 半角"
+        )
+        XCTAssertTrue(state.windowState.isVisible)
+
+        XCTAssertTrue(state.clearModeStatusText())
+        XCTAssertNil(state.windowState.viewModel.modeStatusText)
+        XCTAssertFalse(state.windowState.isVisible)
+        XCTAssertNil(state.windowState.selection)
+    }
+
     private func suggestion() -> SuggestionResponse {
         let prefixCandidates = [
             CorrectionCandidate(

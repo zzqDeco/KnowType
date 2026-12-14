@@ -154,6 +154,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
                   self.panelUpdateGeneration == generation else {
                 return
             }
+            self.panelUpdateTask = nil
             let current = currentSnapshot()
             guard current.rawInput == snapshot.rawInput,
                   current.rawRevision == snapshot.rawRevision,
@@ -283,12 +284,17 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.selectVisibleRow(selection) else {
             return nil
         }
+        invalidatePendingScheduledPublication()
         return result(reason: .compositionActive, didHide: false)
     }
 
     @discardableResult
     func clearModeStatusText() -> Bool {
-        panelState.clearModeStatusText()
+        guard panelState.clearModeStatusText() else {
+            return false
+        }
+        invalidatePendingScheduledPublication()
+        return true
     }
 
     @discardableResult
@@ -296,6 +302,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.selectVisiblePrefixCandidate(shortcutNumber: number) != nil else {
             return nil
         }
+        invalidatePendingScheduledPublication()
         return result(reason: .compositionActive, didHide: false)
     }
 
@@ -304,6 +311,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.selectVisibleNumberShortcut(number) != nil else {
             return nil
         }
+        invalidatePendingScheduledPublication()
         return result(reason: .compositionActive, didHide: false)
     }
 
@@ -312,6 +320,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.moveSelection(navigation) else {
             return nil
         }
+        invalidatePendingScheduledPublication()
         return result(reason: .compositionActive, didHide: false)
     }
 
@@ -322,6 +331,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         rawLength: Int,
         locale: KnowTypeLocale
     ) {
+        invalidatePendingScheduledPublication()
         presenter.apply(
             CandidatePanelFrame(
                 presentationGeneration: currentPanelGeneration(),
@@ -334,6 +344,16 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
             ),
             locale: locale
         )
+    }
+
+    private func invalidatePendingScheduledPublication() {
+        guard panelUpdateTask != nil else {
+            return
+        }
+        panelUpdateTask?.cancel()
+        panelUpdateTask = nil
+        taskSupervisor.cancel(.panelRender)
+        _ = nextPanelGeneration()
     }
 
     func scheduleDelayedReanchor(

@@ -328,6 +328,58 @@ final class InputCandidatePanelPublicationRuntimeTests: XCTestCase {
         XCTAssertEqual(selected?.state.windowState.selection, .prefixCandidate(7))
         XCTAssertNil(invisible)
     }
+
+    @MainActor
+    func testLocalMutationsInvalidatePendingAsyncPublication() async {
+        let host = RecordingCandidatePanelHost()
+        let supervisor = InputTaskSupervisor()
+        let runtime = InputCandidatePanelPublicationRuntime(host: host, taskSupervisor: supervisor)
+
+        // Start with a visible panel so local navigation can mutate it.
+        _ = runtime.publishImmediately(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 12)),
+            request: {
+                request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 12),
+                    effectivePageSize: 6
+                )
+            },
+            locale: .zhCN
+        )
+
+        // Schedule a pending async publish that would reset selection back to prefixCandidate(0).
+        var asyncPublishApplied = false
+        _ = runtime.publish(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 12), rawRevision: 2),
+            enablesAsyncRefresh: true,
+            request: {
+                request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 12),
+                    effectivePageSize: 6,
+                    preferredSelection: .prefixCandidate(0)
+                )
+            },
+            currentSnapshot: {
+                snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 12), rawRevision: 2)
+            },
+            locale: .zhCN,
+            onPublication: { _ in
+                asyncPublishApplied = true
+            }
+        )
+
+        // Immediately perform a local hover/navigation before the scheduled task executes.
+        let moved = runtime.moveLocalSelection(.down)
+        XCTAssertEqual(moved?.state.windowState.selection, .prefixCandidate(1))
+
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertFalse(asyncPublishApplied)
+        XCTAssertEqual(runtime.state.windowState.selection, .prefixCandidate(1))
+        XCTAssertGreaterThanOrEqual(supervisor.cancellationCount(for: .panelRender), 1)
+    }
 }
 
 private func snapshot(

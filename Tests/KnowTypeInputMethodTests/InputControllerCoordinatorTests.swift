@@ -6954,6 +6954,424 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         XCTAssertEqual(coordinator.composedString() as? String, "")
     }
 
+    func testAppKitSimulatedBufferPairsDoubleQuotesAfterCommitAndMidCompositionWithoutClientRead() {
+        let client = FakeInputControllerClient()
+        client.simulatesAppKitTextBuffer = true
+        client.selectedRangeValue = NSRange(location: 0, length: 0)
+        client.characterBeforeCaretValue = nil // Simulates Chrome/Electron/Terminal where attributedSubstring is nil
+        let (coordinator, _, _) = makeCoordinator(client: client)
+
+        // Opening quote at document start.
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+        XCTAssertEqual(client.simulatedDocumentText, "“")
+
+        // Compose and commit "你", then type closing quote while idle.
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        XCTAssertTrue(coordinator.handleText(" ", client: client))
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+        XCTAssertEqual(client.simulatedDocumentText, "“你”")
+
+        // Second pair where closing quote is typed mid-composition.
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+        XCTAssertEqual(client.simulatedDocumentText, "“你”“你”")
+    }
+
+    @MainActor
+    func testAppKitSimulatedBufferRecordsAIReplacementFeedbackWithActiveMarkedRange() async throws {
+        let client = FakeInputControllerClient()
+        client.bundleIdentifier = "com.apple.TextEdit"
+        client.simulatesAppKitTextBuffer = true
+        client.selectedRangeValue = NSRange(location: 0, length: 0)
+        let host = FakeInputControllerHost()
+        host.currentClientValue = client
+        let feedbackStore = AIAcceptedFeedbackStore.inMemory()
+        let runtimePrefs = InputMethodRuntimePreferences(cloudContinuationEnabled: true)
+        let coordinator = InputControllerCoordinator(
+            provider: nil,
+            traditionalInputEngine: nil,
+            inputModePreferenceStore: FixedInputModePreferenceStore(preferences: .standard),
+            runtimePreferenceStore: FixedInputMethodRuntimePreferenceStore(preferences: runtimePrefs),
+            initialRuntimePreferences: runtimePrefs,
+            initialAppBundleID: client.bundleIdentifier,
+            userSelectionHistoryPersistence: FakeUserSelectionHistoryPersistence(),
+            aiRecommendationProvider: RecordingAIRecommendationProvider(continuation: "继续推进"),
+            aiAcceptedFeedback: feedbackStore,
+            aiRecommendationDispatchDebounceMilliseconds: 0,
+            conversionEngine: FixtureNativeConversionEngine(),
+            host: host,
+            anchorResolver: CandidateAnchorResolver(
+                screenProvider: FixedInputControllerScreenProvider(),
+                accessibilityProvider: NoopAccessibilityAnchorProvider(),
+                traceEnabled: false
+            ),
+            enablesAsyncSuggestionRefresh: false
+        )
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        XCTAssertTrue(coordinator.handleText("h", client: client))
+        let aiReady = await waitUntil {
+            if case .ready = host.panelStates.last?.windowState.viewModel.aiRecommendation {
+                return true
+            }
+            return false
+        }
+        XCTAssertTrue(aiReady)
+
+        // Accept AI recommendation via Tab (lockedPrefix is nil while composing, so displayText is "继续推进").
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\t", keyCode: 48), client: client))
+        host.runPostInsertVerificationOperations()
+        XCTAssertEqual(client.simulatedDocumentText, "继续推进")
+        XCTAssertEqual(client.selectedRangeValue, NSRange(location: 4, length: 0))
+
+        // Idle delete backward inside accepted span, then host removes character.
+        XCTAssertFalse(coordinator.handle(stroke: InputKeyStroke(text: "", keyCode: 51), client: client))
+        client.simulateHostDeleteBackward()
+        XCTAssertEqual(client.simulatedDocumentText, "继续推")
+        XCTAssertEqual(client.selectedRangeValue, NSRange(location: 3, length: 0))
+
+        // Start replacement composition (markedRange sits at {3, 2}, selectedRange at {5, 0}) and commit.
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        XCTAssertEqual(client.markedRangeValue, NSRange(location: 3, length: 2))
+        XCTAssertEqual(client.selectedRangeValue, NSRange(location: 5, length: 0))
+        XCTAssertTrue(coordinator.handleText(" ", client: client))
+
+        let recorded = await waitUntil {
+            feedbackStore.allRecords().count == 1
+        }
+        XCTAssertTrue(recorded)
+        let record = try XCTUnwrap(feedbackStore.allRecords().first)
+        XCTAssertEqual(record.deletedTexts, ["进"])
+        XCTAssertEqual(record.replacementText, "你")
+    }
+
+    func testNativeNineCandidatePageStaysSinglePageUnderAdaptiveAndSupportsWYSIWYGDigitSelection() throws {
+        let client = FakeInputControllerClient()
+        let nineCandidates = ["一", "二", "三", "四", "五", "六", "七", "八", "九"]
+        let engine = Batch3ScriptedNativeEngine(candidates: nineCandidates)
+        let (coordinator, host, _) = makeCoordinator(
+            client: client,
+            runtimePreferences: InputMethodRuntimePreferences(
+                candidatePageSize: 6,
+                candidateLayoutMode: .adaptive
+            ),
+            conversionEngine: engine
+        )
+
+        XCTAssertTrue(coordinator.handleText("y", client: client))
+        let windowState = try XCTUnwrap(host.panelStates.last?.windowState)
+        XCTAssertEqual(windowState.paging.pageSize, 9)
+        XCTAssertEqual(windowState.viewModel.prefixCandidates.count, 9)
+
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "9", keyCode: 25), client: client))
+        XCTAssertEqual(client.insertTextWrites.last?.text, "九")
+
+        // Out-of-range digit on a 2-candidate native page is silently consumed without committing or appending.
+        let shortEngine = Batch3ScriptedNativeEngine(candidates: ["一", "二"])
+        let (shortCoordinator, _, _) = makeCoordinator(client: client, conversionEngine: shortEngine)
+        let insertsBefore = client.insertTextWrites.count
+        XCTAssertTrue(shortCoordinator.handleText("y", client: client))
+        XCTAssertTrue(shortCoordinator.handle(stroke: InputKeyStroke(text: "9", keyCode: 25), client: client))
+        XCTAssertEqual(client.insertTextWrites.count, insertsBefore)
+        XCTAssertEqual(shortCoordinator.composedString() as? String, "y")
+    }
+
+    func testAppendCompositionHandlesNativeAutoCommitAndRawBufferSync() {
+        let client = FakeInputControllerClient()
+        let engine = Batch3ScriptedNativeEngine(
+            candidates: ["自"],
+            autoCommitOnText: ["z": "自动提交"],
+            normalizedRawOnText: ["a": "normalized_a"]
+        )
+        let (coordinator, _, _) = makeCoordinator(client: client, conversionEngine: engine)
+
+        XCTAssertTrue(coordinator.handleText("a", client: client))
+        XCTAssertEqual(coordinator.composedString() as? String, "normalized_a")
+
+        XCTAssertTrue(coordinator.handleText("z", client: client))
+        XCTAssertEqual(client.insertTextWrites.last?.text, "自动提交")
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+    }
+
+    func testDeleteBackwardPrioritizesNativeRimeAndHandlesPartialUndoAndNativeEnded() {
+        let client = FakeInputControllerClient()
+        let engine = Batch3ScriptedNativeEngine(
+            candidates: ["你好"],
+            deleteBackwardBehaviors: [.keepRawSameUpdateCandidates(["你"]), .endComposition]
+        )
+        let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+
+        // First Backspace: native keeps rawInput identical but updates candidates (partial segment undo).
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "", keyCode: 51), client: client))
+        XCTAssertEqual(host.panelStates.last?.windowState.viewModel.prefixCandidates.first?.text, "你")
+        XCTAssertEqual(coordinator.composedString() as? String, "ni")
+
+        // Second Backspace: native clears composition -> coordinator finishes cleanly via .nativeEnded.
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "", keyCode: 51), client: client))
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertGreaterThanOrEqual(host.hideCandidatePanelCount, 1)
+    }
+
+    func testCommitSymbolUsesNativeCommitCompositionAndDeduplicatesPartialCommits() {
+        let client = FakeInputControllerClient()
+        let engine = Batch3ScriptedNativeEngine(
+            candidates: ["我", "握"],
+            partialSelectResult: (commitText: "我", remainingRaw: "men", remainingCandidates: ["们"]),
+            commitCompositionSequence: [
+                (commitText: "我们", remainingRaw: "", remainingCandidates: [])
+            ]
+        )
+        let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
+        withExtendedLifetime(host) {
+            XCTAssertTrue(coordinator.handleText("w", client: client))
+            XCTAssertTrue(coordinator.handleText("o", client: client))
+            // Explicitly select a displayed candidate so symbol commit enters selectNativeCandidateForCommit
+            // and follows partial commit ("我", remaining "men") with .commitComposition ("我们").
+            _ = coordinator.candidates()
+            coordinator.candidateSelectionChanged("我")
+            XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: ",", keyCode: 43), client: client))
+
+            // Deduplicated overlap ("我" + "我们" -> "我们") combined with "，", never raw "wo".
+            XCTAssertEqual(client.insertTextWrites.map(\.text), ["我们，"])
+        }
+    }
+
+    func testDoubleQuoteBypassesRimeWhileSingleQuoteSyncsRimeCurlyParity() {
+        let client = FakeInputControllerClient()
+        client.simulatesAppKitTextBuffer = true
+        client.selectedRangeValue = NSRange(location: 0, length: 0)
+        client.characterBeforeCaretValue = nil
+        let recorder = Batch3NativeCallRecorder()
+        let engine = Batch3ScriptedNativeEngine(
+            candidates: ["你"],
+            autoCommitOnText: ["'": "‘"],
+            declineSecondSingleQuote: true,
+            recorder: recorder
+        )
+        let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
+        withExtendedLifetime(host) {
+            // Active composition + double quote: must NEVER forward "\"" to Rime.
+            // Because active composition supplies preceding text ("你"), the quote closes as "”".
+            XCTAssertTrue(coordinator.handleText("n", client: client))
+            XCTAssertTrue(coordinator.handleText("i", client: client))
+            XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+            XCTAssertFalse(recorder.textInputs.contains("\""))
+            XCTAssertEqual(client.simulatedDocumentText, "你”")
+
+            // Single quote emitted as opening "‘" by Rime must update punctuator parity so the next "'" closes as "’".
+            XCTAssertTrue(coordinator.handleText("n", client: client))
+            XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "'", keyCode: 39), client: client))
+            XCTAssertTrue(recorder.textInputs.contains("'"))
+            XCTAssertTrue(client.simulatedDocumentText.hasSuffix("‘"))
+
+            XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "'", keyCode: 39), client: client))
+            XCTAssertTrue(client.simulatedDocumentText.hasSuffix("‘’"))
+        }
+    }
+
+    func testCancelCompositionCancelsActiveTextComposition() {
+        let client = FakeInputControllerClient()
+        let (coordinator, host, _) = makeCoordinator(client: client)
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+
+        XCTAssertTrue(coordinator.cancelComposition(client: client))
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertTrue(client.insertTextWrites.isEmpty)
+        XCTAssertGreaterThanOrEqual(host.hideCandidatePanelCount, 1)
+    }
+
+    func testOptionSlashCommitsRawCompositionBeforeSwitchingToASCII() {
+        let client = FakeInputControllerClient()
+        let (coordinator, _, _) = makeCoordinator(client: client)
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+
+        XCTAssertTrue(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "/", keyCode: 44, modifiers: [.option]),
+                client: client
+            )
+        )
+        XCTAssertEqual(client.insertTextWrites.last?.text, "ni")
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+        // Now in ASCII mode: plain letter passes through.
+        XCTAssertFalse(coordinator.handleText("a", client: client))
+    }
+
+    func testHostShortcutAndIgnoredKeyDownCancelCompositionWhileKeyUpDoesNot() {
+        let client = FakeInputControllerClient()
+        let (coordinator, host, _) = makeCoordinator(client: client)
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+
+        // .keyUp is a pure no-op and must not cancel composition.
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "i", keyCode: 34, eventKind: .keyUp),
+                client: client
+            )
+        )
+        XCTAssertEqual(coordinator.composedString() as? String, "ni")
+
+        // .hostShortcut (.keyDown) cancels composition and passes through.
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "c", keyCode: 8, modifiers: [.command]),
+                client: client
+            )
+        )
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertGreaterThanOrEqual(host.hideCandidatePanelCount, 1)
+
+        // .ignored (.keyDown, e.g. Option+R) also cancels active composition and passes through.
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "r", keyCode: 15, modifiers: [.option]),
+                client: client
+            )
+        )
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+    }
+
+    func testIMKCandidateCallbacksHandleActiveSymbolCompositionCleanly() {
+        let client = FakeInputControllerClient()
+        let (coordinator, host, _) = makeCoordinator(client: client)
+        withExtendedLifetime(host) {
+            // "/" opens multi-candidate symbol composition in Chinese mode.
+            XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "/", keyCode: 44), client: client))
+            let candidates = coordinator.candidates().compactMap { $0 as? String }
+            XCTAssertTrue(candidates.contains("、"))
+            XCTAssertTrue(candidates.contains("/"))
+
+            coordinator.candidateSelectionChanged("/")
+            coordinator.candidateSelected("/", client: client)
+
+            XCTAssertEqual(client.insertTextWrites.last?.text, "/")
+            XCTAssertTrue(coordinator.candidates().isEmpty)
+        }
+    }
+
+    func testIdleChineseFullWidthDigitTransformsAppendIntent() {
+        let client = FakeInputControllerClient()
+        let (coordinator, _, _) = makeCoordinator(client: client)
+
+        // Toggle full-width via Shift+Space.
+        XCTAssertTrue(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: " ", keyCode: 49, modifiers: [.shift]),
+                client: client
+            )
+        )
+        XCTAssertTrue(coordinator.handleText("3", client: client))
+        XCTAssertEqual(client.insertTextWrites.last?.text, "３")
+    }
+
+    func testHidePalettesCancelsModeStatusClearWithoutIPC() {
+        let client = FakeInputControllerClient()
+        let (coordinator, host, _) = makeCoordinator(client: client)
+
+        // Toggle mode to trigger transient mode status overlay + scheduled .modeStatusClear.
+        XCTAssertTrue(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: ".", keyCode: 47, modifiers: [.option]),
+                client: client
+            )
+        )
+        client.resetReadCounts()
+        host.resetReadCounts()
+
+        coordinator.hidePalettes()
+
+        XCTAssertEqual(client.selectedRangeReadCount, 0)
+        XCTAssertEqual(client.markedRangeReadCount, 0)
+        XCTAssertEqual(client.bundleIdentifierReadCount, 0)
+        XCTAssertEqual(host.currentClientReadCount, 0)
+    }
+
+    #if canImport(InputMethodKit)
+    func testIMKClientAdapterHandlesBMPAndSurrogatePairsAndRejectsInvalidMarkedRange() {
+        let rawClient = FakeIMKTextInput()
+        let adapter = IMKInputControllerClientAdapter(client: rawClient)
+
+        // BMP single-call path.
+        rawClient.documentText = "你"
+        rawClient.selectedRangeValue = NSRange(location: 1, length: 0)
+        XCTAssertEqual(adapter.characterBeforeCaret(), "你")
+        XCTAssertEqual(rawClient.attributedSubstringRanges, [NSRange(location: 0, length: 1)])
+
+        // Non-BMP emoji surrogate pair triggers 2-unit read.
+        rawClient.attributedSubstringRanges.removeAll()
+        rawClient.documentText = "a😀"
+        rawClient.selectedRangeValue = NSRange(location: 3, length: 0)
+        XCTAssertEqual(adapter.characterBeforeCaret(), "😀")
+        XCTAssertEqual(
+            rawClient.attributedSubstringRanges,
+            [NSRange(location: 2, length: 1), NSRange(location: 1, length: 2)]
+        )
+
+        // Non-BMP CJK Extension B surrogate pair.
+        rawClient.attributedSubstringRanges.removeAll()
+        rawClient.documentText = "𠀀"
+        rawClient.selectedRangeValue = NSRange(location: 2, length: 0)
+        XCTAssertEqual(adapter.characterBeforeCaret(), "𠀀")
+
+        // Lone lead surrogate is rejected safely.
+        rawClient.attributedSubstringRanges.removeAll()
+        var leadUnit: unichar = 0xD83D
+        rawClient.documentText = NSString(characters: &leadUnit, length: 1) as String
+        rawClient.selectedRangeValue = NSRange(location: 1, length: 0)
+        XCTAssertNil(adapter.characterBeforeCaret())
+
+        // Overflowing markedRange returns nil instead of overflowing.
+        rawClient.markedRangeValue = NSRange(location: Int.max - 1, length: 4)
+        XCTAssertNil(adapter.markedRange)
+    }
+
+    @MainActor
+    func testFlagsChangedEventMappingDoesNotAccessCharactersAndPreferencesWindowIsShared() throws {
+        let flagsEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .flagsChanged,
+                location: .zero,
+                modifierFlags: [.option],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: 58
+            )
+        )
+        let stroke = KnowTypeInputController.inputKeyStroke(from: flagsEvent)
+        XCTAssertEqual(
+            stroke,
+            InputKeyStroke(text: "", keyCode: 58, modifiers: [.option], eventKind: .flagsChanged)
+        )
+
+        let first = KnowTypePreferencesWindowController.shared
+        let second = KnowTypePreferencesWindowController.shared
+        XCTAssertTrue(first === second)
+    }
+    #endif
+
     private func makeCoordinator(
         client: FakeInputControllerClient,
         provider: (any LLMProvider)? = nil,
@@ -7170,6 +7588,8 @@ private final class FakeInputControllerClient: InputControllerClient, @unchecked
     var selectedRangeValue = NSRange(location: 10, length: 0)
     var markedRangeValue: NSRange?
     var characterBeforeCaretValue: Character?
+    var simulatesAppKitTextBuffer = false
+    var simulatedDocumentText = ""
     var firstRectValue = CGRect(x: 40, y: 500, width: 0, height: 18)
     var lineHeightRectValue = CGRect(x: 40, y: 500, width: 0, height: 18)
     private(set) var bundleIdentifierReadCount = 0
@@ -7210,6 +7630,23 @@ private final class FakeInputControllerClient: InputControllerClient, @unchecked
         lineHeightRectValue
     }
 
+    func simulateHostDeleteBackward() {
+        guard simulatesAppKitTextBuffer,
+              markedRangeValue == nil,
+              selectedRangeValue.length == 0,
+              selectedRangeValue.location > 0 else {
+            return
+        }
+        let mutable = NSMutableString(string: simulatedDocumentText)
+        guard selectedRangeValue.location <= mutable.length else {
+            return
+        }
+        let deleteRange = mutable.rangeOfComposedCharacterSequence(at: selectedRangeValue.location - 1)
+        mutable.deleteCharacters(in: deleteRange)
+        simulatedDocumentText = mutable as String
+        selectedRangeValue = NSRange(location: deleteRange.location, length: 0)
+    }
+
     func setMarkedText(
         _ text: InputClientMarkedText,
         selectionRange: NSRange,
@@ -7225,6 +7662,37 @@ private final class FakeInputControllerClient: InputControllerClient, @unchecked
                 replacementRange: replacementRange
             )
         )
+        if simulatesAppKitTextBuffer {
+            let mutable = NSMutableString(string: simulatedDocumentText)
+            let targetRange: NSRange
+            if replacementRange.location != NSNotFound {
+                targetRange = replacementRange
+            } else if let currentMarked = markedRangeValue {
+                targetRange = currentMarked
+            } else {
+                targetRange = selectedRangeValue
+            }
+            let clampedLocation = max(0, min(targetRange.location, mutable.length))
+            let clampedLength = max(0, min(targetRange.length, mutable.length - clampedLocation))
+            mutable.replaceCharacters(
+                in: NSRange(location: clampedLocation, length: clampedLength),
+                with: text.string
+            )
+            simulatedDocumentText = mutable as String
+            let insertedUTF16Length = (text.string as NSString).length
+            if insertedUTF16Length == 0 {
+                markedRangeValue = nil
+                selectedRangeValue = NSRange(location: clampedLocation, length: 0)
+            } else {
+                markedRangeValue = NSRange(location: clampedLocation, length: insertedUTF16Length)
+                let selLoc = selectionRange.location == NSNotFound
+                    ? insertedUTF16Length
+                    : max(0, min(selectionRange.location, insertedUTF16Length))
+                let selLen = max(0, min(selectionRange.length, insertedUTF16Length - selLoc))
+                selectedRangeValue = NSRange(location: clampedLocation + selLoc, length: selLen)
+            }
+            return
+        }
         if text.string.isEmpty {
             markedRangeValue = nil
         } else {
@@ -7243,6 +7711,170 @@ private final class FakeInputControllerClient: InputControllerClient, @unchecked
                 replacementRange: replacementRange
             )
         )
+        if simulatesAppKitTextBuffer {
+            let mutable = NSMutableString(string: simulatedDocumentText)
+            let targetRange: NSRange
+            if replacementRange.location != NSNotFound {
+                targetRange = replacementRange
+            } else if let currentMarked = markedRangeValue {
+                targetRange = currentMarked
+            } else {
+                targetRange = selectedRangeValue
+            }
+            let clampedLocation = max(0, min(targetRange.location, mutable.length))
+            let clampedLength = max(0, min(targetRange.length, mutable.length - clampedLocation))
+            mutable.replaceCharacters(
+                in: NSRange(location: clampedLocation, length: clampedLength),
+                with: text
+            )
+            simulatedDocumentText = mutable as String
+            markedRangeValue = nil
+            selectedRangeValue = NSRange(
+                location: clampedLocation + (text as NSString).length,
+                length: 0
+            )
+        }
+    }
+}
+
+private final class Batch3NativeCallRecorder: @unchecked Sendable {
+    var textInputs: [String] = []
+}
+
+private struct Batch3ScriptedNativeEngine: KnowTypeConversionEngine {
+    enum DeleteBehavior {
+        case keepRawSameUpdateCandidates([String])
+        case endComposition
+    }
+
+    var isNativeActive = true
+    var activeSchemaID = "pinyin_simp"
+    private var rawInput = ""
+    private var candidates: [String]
+    private var autoCommitOnText: [String: String]
+    private var normalizedRawOnText: [String: String]
+    private var deleteBackwardBehaviors: [DeleteBehavior]
+    private var partialSelectResult: (commitText: String, remainingRaw: String, remainingCandidates: [String])?
+    private var commitCompositionSequence: [(commitText: String, remainingRaw: String, remainingCandidates: [String])]
+    private var declineSecondSingleQuote: Bool
+    private var singleQuoteCount = 0
+    private let recorder: Batch3NativeCallRecorder?
+
+    init(
+        candidates: [String],
+        autoCommitOnText: [String: String] = [:],
+        normalizedRawOnText: [String: String] = [:],
+        deleteBackwardBehaviors: [DeleteBehavior] = [],
+        partialSelectResult: (commitText: String, remainingRaw: String, remainingCandidates: [String])? = nil,
+        commitCompositionSequence: [(commitText: String, remainingRaw: String, remainingCandidates: [String])] = [],
+        declineSecondSingleQuote: Bool = false,
+        recorder: Batch3NativeCallRecorder? = nil
+    ) {
+        self.candidates = candidates
+        self.autoCommitOnText = autoCommitOnText
+        self.normalizedRawOnText = normalizedRawOnText
+        self.deleteBackwardBehaviors = deleteBackwardBehaviors
+        self.partialSelectResult = partialSelectResult
+        self.commitCompositionSequence = commitCompositionSequence
+        self.declineSecondSingleQuote = declineSecondSingleQuote
+        self.recorder = recorder
+    }
+
+    var snapshot: ConversionEngineSnapshot {
+        guard !rawInput.isEmpty else {
+            return ConversionEngineSnapshot(engineName: "batch3-scripted-native")
+        }
+        return ConversionEngineSnapshot(
+            rawInput: rawInput,
+            preedit: rawInput,
+            candidates: candidates.enumerated().map { index, text in
+                ConversionEngineCandidate(
+                    text: text,
+                    index: index,
+                    source: ConversionCandidateSource.encode("batch3-scripted-native", nativeIndex: index)
+                )
+            },
+            highlightedIndex: 0,
+            pageSize: max(candidates.count, 1),
+            pageNumber: 0,
+            isLastPage: true,
+            engineName: "batch3-scripted-native"
+        )
+    }
+
+    mutating func reset() {
+        rawInput = ""
+    }
+
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        switch key {
+        case .text(let text):
+            recorder?.textInputs.append(text)
+            if text == "'" {
+                singleQuoteCount += 1
+                if declineSecondSingleQuote && singleQuoteCount >= 2 {
+                    return ConversionEngineResult(handled: false, snapshot: snapshot)
+                }
+            }
+            if let commit = autoCommitOnText[text] {
+                rawInput = ""
+                return ConversionEngineResult(handled: true, commitText: commit, snapshot: snapshot)
+            }
+            if let normalized = normalizedRawOnText[text] {
+                rawInput = normalized
+            } else {
+                rawInput += text
+            }
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        case .deleteBackward:
+            if !deleteBackwardBehaviors.isEmpty {
+                switch deleteBackwardBehaviors.removeFirst() {
+                case .keepRawSameUpdateCandidates(let updated):
+                    candidates = updated
+                    return ConversionEngineResult(handled: true, snapshot: snapshot)
+                case .endComposition:
+                    rawInput = ""
+                    return ConversionEngineResult(handled: true, snapshot: snapshot)
+                }
+            }
+            if !rawInput.isEmpty {
+                rawInput.removeLast()
+            }
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        case .selectCandidateOnCurrentPage(let index), .selectCandidate(let index):
+            guard candidates.indices.contains(index) else {
+                return ConversionEngineResult(handled: false, snapshot: snapshot)
+            }
+            if let partial = partialSelectResult {
+                partialSelectResult = nil
+                rawInput = partial.remainingRaw
+                candidates = partial.remainingCandidates
+                return ConversionEngineResult(handled: true, commitText: partial.commitText, snapshot: snapshot)
+            }
+            let selected = candidates[index]
+            rawInput = ""
+            return ConversionEngineResult(handled: true, commitText: selected, snapshot: snapshot)
+        case .commitComposition:
+            if !commitCompositionSequence.isEmpty {
+                let step = commitCompositionSequence.removeFirst()
+                rawInput = step.remainingRaw
+                candidates = step.remainingCandidates
+                return ConversionEngineResult(handled: true, commitText: step.commitText, snapshot: snapshot)
+            }
+            guard !rawInput.isEmpty, let first = candidates.first else {
+                return ConversionEngineResult(handled: false, snapshot: snapshot)
+            }
+            rawInput = ""
+            return ConversionEngineResult(handled: true, commitText: first, snapshot: snapshot)
+        case .space:
+            guard !rawInput.isEmpty, let first = candidates.first else {
+                return ConversionEngineResult(handled: false, snapshot: snapshot)
+            }
+            rawInput = ""
+            return ConversionEngineResult(handled: true, commitText: first, snapshot: snapshot)
+        case .highlightCandidateOnCurrentPage, .pageUp, .pageDown:
+            return ConversionEngineResult(handled: false, snapshot: snapshot)
+        }
     }
 }
 
@@ -7301,7 +7933,7 @@ private final class FakeIMKTextInput: NSObject, IMKTextInput {
     var lineHeightRectValue = CGRect(x: 0, y: 0, width: 0, height: 18)
     private(set) var markedTextWrites: [FakeInputControllerClient.MarkedTextWrite] = []
     private(set) var insertTextWrites: [FakeInputControllerClient.InsertTextWrite] = []
-    private(set) var attributedSubstringRanges: [NSRange] = []
+    var attributedSubstringRanges: [NSRange] = []
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
         insertTextWrites.append(
@@ -7358,6 +7990,8 @@ private final class FakeIMKTextInput: NSObject, IMKTextInput {
         let text = documentText as NSString
         guard range.location != NSNotFound,
               range.length != NSNotFound,
+              range.location >= 0,
+              range.length >= 0,
               NSMaxRange(range) <= text.length else {
             return nil
         }

@@ -263,6 +263,31 @@ final class InputClientCompositionWriterTests: XCTestCase {
         XCTAssertTrue(client.markedTextWrites.isEmpty)
         XCTAssertTrue(client.insertTextWrites.isEmpty)
     }
+
+    func testFinishLifecycleUnconditionallyClearsOwnedMarkedText() {
+        let writer = InputClientCompositionWriter(
+            compatibilityPolicy: InputClientCompatibilityPolicy(userDefaults: nil)
+        )
+        let client = WriteClient()
+        let state = InputClientCompositionWriteState(
+            compositionID: 55,
+            rawLength: 2,
+            inputModeState: .init(),
+            hasActiveComposition: true
+        )
+
+        XCTAssertTrue(
+            writer.refreshComposition(
+                client: client,
+                state: state,
+                markedDisplayText: "ni"
+            )
+        )
+        writer.finishLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: true)
+
+        XCTAssertFalse(writer.clearOwnedMarkedTextIfNeeded(client: client, state: state))
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["ni"])
+    }
 }
 
 private final class WriteClient: InputControllerClient, @unchecked Sendable {

@@ -7,6 +7,26 @@ import SwiftUI
 
 @objc(KnowTypePreferencesWindowController)
 public final class KnowTypePreferencesWindowController: NSWindowController {
+    @MainActor
+    private static var sharedInstance: KnowTypePreferencesWindowController?
+
+    @MainActor
+    public static var shared: KnowTypePreferencesWindowController {
+        shared { KnowTypePreferencesWindowController() }
+    }
+
+    @MainActor
+    static func shared(
+        makeController: @MainActor () -> KnowTypePreferencesWindowController
+    ) -> KnowTypePreferencesWindowController {
+        if let sharedInstance {
+            return sharedInstance
+        }
+        let controller = makeController()
+        sharedInstance = controller
+        return controller
+    }
+
     public convenience init() {
         self.init(window: Self.makeWindow())
     }

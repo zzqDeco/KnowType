@@ -923,6 +923,61 @@ final class InputAIRecommendationRuntimeTests: XCTestCase {
         XCTAssertEqual(dispatchedRawInputs, ["sessionone", "nihaoma"])
     }
 
+    @MainActor
+    func testResetClearsTrailingWorkAndPreventsStaleTrailingDispatchAfterTransportCompletes() async {
+        let provider = ControlledRuntimeAIRecommendationProvider()
+        let runtime = InputAIRecommendationRuntime(
+            provider: provider,
+            providerAvailability: nil,
+            hasEagerProvider: true,
+            dispatchDebounceMilliseconds: 0,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink()
+        )
+        let currentSnapshot = RuntimeSnapshotBox(snapshot(rawInput: "abc", compositionID: 1, rawRevision: 1))
+        var publishedStates: [AIRecommendationState] = []
+
+        _ = runtime.schedule(
+            context: context(rawInput: "abc", compositionID: 1, rawRevision: 1),
+            currentSnapshot: { currentSnapshot.snapshot },
+            onStateChange: { publishedStates.append($0) }
+        )
+        let firstStarted = await waitUntilAsync { await provider.requests.count == 1 }
+        XCTAssertTrue(firstStarted)
+
+        // Queue trailing work while first transport is in-flight.
+        currentSnapshot.update(snapshot(rawInput: "abcd", compositionID: 1, rawRevision: 2))
+        _ = runtime.schedule(
+            context: context(rawInput: "abcd", compositionID: 1, rawRevision: 2),
+            currentSnapshot: { currentSnapshot.snapshot },
+            onStateChange: { publishedStates.append($0) }
+        )
+
+        // Reset with input_changed keeps transport in-flight, bumps generation, and clears trailingWork.
+        currentSnapshot.update(snapshot(rawInput: "abcde", compositionID: 1, rawRevision: 3))
+        _ = runtime.reset(compositionID: 1, rawLength: 5, reason: "input_changed")
+
+        // Finish the old in-flight transport; trailing "abcd" must NOT be dispatched and FSM returns to idle
+        // so a subsequent schedule runs cleanly.
+        await provider.finish(rawInput: "abc", state: readyState("旧结果"))
+        try? await Task.sleep(nanoseconds: 60_000_000)
+
+        let dispatchedAfterReset = await provider.requests.map(\.rawInput)
+        XCTAssertEqual(dispatchedAfterReset, ["abc"])
+        XCTAssertTrue(publishedStates.isEmpty)
+
+        // Scheduling a new request after recovery must dispatch immediately.
+        _ = runtime.schedule(
+            context: context(rawInput: "abcde", compositionID: 1, rawRevision: 3),
+            currentSnapshot: { currentSnapshot.snapshot },
+            onStateChange: { publishedStates.append($0) }
+        )
+        let recovered = await waitUntilAsync { await provider.requests.count == 2 }
+        XCTAssertTrue(recovered)
+        await provider.finish(rawInput: "abcde", state: readyState("恢复结果"))
+        let applied = await waitUntil { publishedStates == [readyState("恢复结果")] }
+        XCTAssertTrue(applied)
+    }
+
     private func pendingRequestID(_ state: AIRecommendationState) -> UUID? {
         guard case .pending(let requestID) = state else {
             return nil

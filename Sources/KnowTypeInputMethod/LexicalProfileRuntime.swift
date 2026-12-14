@@ -9,6 +9,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
     private let store: LexicalProfileStore
     private let rimeMaintenanceService: (any RimeUserDBTextSnapshotProviding)?
     private let acceptedLearningProvider: (any AIAcceptedLearningSnapshotProviding)?
+    private let acceptedLearningProviderID: ObjectIdentifier?
     private let diagnosticSink: any AIRecommendationDiagnosticSink
     private let builder = LexicalContextBuilder()
     private let refreshGate: LexicalProfileRefreshGate
@@ -26,9 +27,11 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         self.store = store
         self.rimeMaintenanceService = rimeMaintenanceService
         self.acceptedLearningProvider = acceptedLearningProvider
+        let observer = acceptedLearningProvider as? (any AIAcceptedLearningSummaryObserving & AnyObject)
+        self.acceptedLearningProviderID = observer.map(ObjectIdentifier.init)
         self.diagnosticSink = diagnosticSink
         self.refreshGate = refreshGate
-        if let observer = acceptedLearningProvider as? (any AIAcceptedLearningSummaryObserving & AnyObject) {
+        if let observer {
             Self.summaryReadyObserverRegistry.ensureObserver(provider: observer)
         }
         diagnosticSink.record(
@@ -40,7 +43,15 @@ final class LexicalProfileRuntime: @unchecked Sendable {
     }
 
     deinit {
-        Self.summaryReadyObserverRegistry.unregister(runtime: self)
+        stateLock.lock()
+        refreshTask?.cancel()
+        refreshTask = nil
+        latestRefreshContext = nil
+        stateLock.unlock()
+        Self.summaryReadyObserverRegistry.unregister(
+            runtime: self,
+            providerID: acceptedLearningProviderID
+        )
     }
 
     func currentProfile() -> PersistentLexicalProfile? {
@@ -81,7 +92,10 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         refreshTask = nil
         latestRefreshContext = nil
         stateLock.unlock()
-        Self.summaryReadyObserverRegistry.unregister(runtime: self)
+        Self.summaryReadyObserverRegistry.unregister(
+            runtime: self,
+            providerID: acceptedLearningProviderID
+        )
     }
 
     func scheduleRefresh(
@@ -96,7 +110,9 @@ final class LexicalProfileRuntime: @unchecked Sendable {
             selectionHistory: selectionHistory
         )
 
-        Self.summaryReadyObserverRegistry.markCurrent(self)
+        if let observer = acceptedLearningProvider as? (any AIAcceptedLearningSummaryObserving & AnyObject) {
+            Self.summaryReadyObserverRegistry.markCurrent(self, provider: observer)
+        }
         stateLock.lock()
         scheduleRefreshLocked(
             reason: reason,
@@ -249,56 +265,91 @@ final class LexicalProfileRuntime: @unchecked Sendable {
 
 private final class AcceptedSummaryRefreshObserverRegistry: @unchecked Sendable {
     private struct Registration {
-        var provider: any AIAcceptedLearningSummaryObserving
-        var providerID: ObjectIdentifier
+        weak var provider: (any AIAcceptedLearningSummaryObserving & AnyObject)?
         var observerID: UUID
+        weak var currentRuntime: LexicalProfileRuntime?
     }
 
     private let lock = NSLock()
-    private var registration: Registration?
-    private weak var currentRuntime: LexicalProfileRuntime?
+    private var registrations: [ObjectIdentifier: Registration] = [:]
 
     func ensureObserver(provider: any AIAcceptedLearningSummaryObserving & AnyObject) {
         let providerID = ObjectIdentifier(provider)
         lock.lock()
-        if registration?.providerID == providerID {
+        pruneDeallocatedProvidersLocked()
+        if let existing = registrations[providerID], existing.provider === provider {
             lock.unlock()
             return
         }
-        if let registration {
-            registration.provider.removeSummaryReadyObserver(registration.observerID)
-        }
+        lock.unlock()
+
         let observerID = provider.addSummaryReadyObserver { [weak self] event in
-            self?.handle(event)
+            self?.handle(event, providerID: providerID)
         }
-        registration = Registration(
-            provider: provider,
-            providerID: providerID,
-            observerID: observerID
-        )
-        currentRuntime = nil
-        lock.unlock()
-    }
 
-    func markCurrent(_ runtime: LexicalProfileRuntime) {
+        var duplicateObserverToRemove: UUID?
         lock.lock()
-        currentRuntime = runtime
-        lock.unlock()
-    }
-
-    func unregister(runtime: LexicalProfileRuntime) {
-        lock.lock()
-        if currentRuntime === runtime {
-            currentRuntime = nil
+        pruneDeallocatedProvidersLocked()
+        if let existing = registrations[providerID], existing.provider === provider {
+            duplicateObserverToRemove = observerID
+        } else {
+            registrations[providerID] = Registration(
+                provider: provider,
+                observerID: observerID,
+                currentRuntime: nil
+            )
         }
         lock.unlock()
+
+        if let duplicateObserverToRemove {
+            provider.removeSummaryReadyObserver(duplicateObserverToRemove)
+        }
     }
 
-    private func handle(_ event: AIAcceptedLearningSummaryReadyEvent) {
+    func markCurrent(
+        _ runtime: LexicalProfileRuntime,
+        provider: any AIAcceptedLearningSummaryObserving & AnyObject
+    ) {
+        ensureObserver(provider: provider)
+        let providerID = ObjectIdentifier(provider)
         lock.lock()
-        let runtime = currentRuntime
+        if var registration = registrations[providerID], registration.provider === provider {
+            registration.currentRuntime = runtime
+            registrations[providerID] = registration
+        }
+        lock.unlock()
+    }
+
+    func unregister(runtime: LexicalProfileRuntime, providerID: ObjectIdentifier?) {
+        lock.lock()
+        pruneDeallocatedProvidersLocked()
+        if let providerID,
+           var registration = registrations[providerID],
+           registration.currentRuntime === runtime {
+            registration.currentRuntime = nil
+            registrations[providerID] = registration
+        } else if providerID == nil {
+            for (key, var registration) in registrations where registration.currentRuntime === runtime {
+                registration.currentRuntime = nil
+                registrations[key] = registration
+            }
+        }
+        lock.unlock()
+    }
+
+    private func handle(
+        _ event: AIAcceptedLearningSummaryReadyEvent,
+        providerID: ObjectIdentifier
+    ) {
+        lock.lock()
+        pruneDeallocatedProvidersLocked()
+        let runtime = registrations[providerID]?.currentRuntime
         lock.unlock()
         runtime?.handleAcceptedSummaryReady(event)
+    }
+
+    private func pruneDeallocatedProvidersLocked() {
+        registrations = registrations.filter { $0.value.provider != nil }
     }
 }
 

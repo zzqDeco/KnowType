@@ -101,4 +101,28 @@ final class CandidateAnchorPolicyTests: XCTestCase {
             NSRange(location: 0, length: 0)
         )
     }
+
+    func testNegativeAndOverflowingRangesAreRejectedWithoutTrapping() {
+        let negativeLocation = NSRange(location: -1, length: 4)
+        let negativeLength = NSRange(location: 4, length: -2)
+        let overflowing = NSRange(location: Int.max - 1, length: 4)
+
+        XCTAssertNil(CandidateAnchorPolicy.characterRange(for: negativeLocation))
+        XCTAssertNil(CandidateAnchorPolicy.characterRange(for: negativeLength))
+        XCTAssertNil(CandidateAnchorPolicy.characterRange(for: overflowing))
+        XCTAssertEqual(
+            CandidateAnchorPolicy.characterRanges(
+                selectedRange: overflowing,
+                markedRange: negativeLocation
+            ),
+            [NSRange(location: 0, length: 0)]
+        )
+        XCTAssertEqual(
+            CandidateAnchorPolicy.lineHeightCharacterIndexes(
+                selectedRange: overflowing,
+                markedRange: overflowing
+            ),
+            [0]
+        )
+    }
 }

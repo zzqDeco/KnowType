@@ -203,4 +203,48 @@ final class InputKeyCommandMapperTests: XCTestCase {
             .ignored
         )
     }
+
+    func testMapsNumpadDigitKeyCodesToCandidateSelection() {
+        let numpadCases: [(Int, Int)] = [
+            (82, 0), (83, 1), (84, 2), (85, 3), (86, 4),
+            (87, 5), (88, 6), (89, 7), (91, 8), (92, 9)
+        ]
+        for (keyCode, digit) in numpadCases {
+            XCTAssertEqual(
+                mapper.intent(for: InputKeyStroke(text: "\(digit)", keyCode: keyCode)),
+                .selectCandidate(digit),
+                "numpad keyCode \(keyCode)"
+            )
+        }
+    }
+
+    func testOptionShortcutsRequireExactOptionModifier() {
+        XCTAssertEqual(
+            mapper.intent(for: InputKeyStroke(text: ">", keyCode: 47, modifiers: [.option, .shift])),
+            .ignored
+        )
+        XCTAssertEqual(
+            mapper.intent(for: InputKeyStroke(text: "?", keyCode: 44, modifiers: [.option, .shift])),
+            .ignored
+        )
+        XCTAssertEqual(
+            mapper.intent(for: InputKeyStroke(text: "!", keyCode: 18, modifiers: [.option, .shift])),
+            .ignored
+        )
+    }
+
+    func testShiftTabAndBacktabAreIgnored() {
+        XCTAssertEqual(
+            mapper.intent(for: InputKeyStroke(text: "\t", keyCode: 48, modifiers: [.shift])),
+            .ignored
+        )
+        XCTAssertEqual(
+            mapper.intent(for: InputKeyStroke(text: "\u{19}", keyCode: 48, modifiers: [.shift])),
+            .ignored
+        )
+        XCTAssertEqual(
+            mapper.intent(for: InputKeyStroke(text: "\u{19}", keyCode: -1, modifiers: [])),
+            .ignored
+        )
+    }
 }

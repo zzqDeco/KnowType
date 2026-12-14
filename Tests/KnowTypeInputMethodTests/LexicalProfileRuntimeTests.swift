@@ -367,6 +367,109 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         let requestCount = await rimeProvider.requestCount
         XCTAssertEqual(requestCount, 0)
     }
+
+    func testMultipleProvidersMaintainIndependentSummaryReadyObservers() async throws {
+        let dirA = temporaryDirectory()
+        let dirB = temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let markdownA = dirA.appendingPathComponent("LEXICAL_PROFILE.md")
+        let markdownB = dirB.appendingPathComponent("LEXICAL_PROFILE.md")
+        let providerA = AIAcceptedLearningStore(
+            historyURL: nil,
+            summaryURL: nil,
+            mirrorURL: nil,
+            summaryDelayNanoseconds: 0
+        )
+        let providerB = AIAcceptedLearningStore(
+            historyURL: nil,
+            summaryURL: nil,
+            mirrorURL: nil,
+            summaryDelayNanoseconds: 0
+        )
+        let runtimeA = LexicalProfileRuntime(
+            store: LexicalProfileStore(jsonURL: dirA.appendingPathComponent("profile.json"), markdownURL: markdownA),
+            rimeMaintenanceService: StaticRimeUserDBTextSnapshotProvider(),
+            acceptedLearningProvider: providerA,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            refreshGate: LexicalProfileRefreshGate()
+        )
+        let runtimeB = LexicalProfileRuntime(
+            store: LexicalProfileStore(jsonURL: dirB.appendingPathComponent("profile.json"), markdownURL: markdownB),
+            rimeMaintenanceService: StaticRimeUserDBTextSnapshotProvider(),
+            acceptedLearningProvider: providerB,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            refreshGate: LexicalProfileRefreshGate()
+        )
+        defer {
+            runtimeA.cancelRefresh()
+            runtimeB.cancelRefresh()
+        }
+
+        runtimeA.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["AlphaCommit"], selectionHistory: [])
+        runtimeB.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["BetaCommit"], selectionHistory: [])
+
+        await providerA.recordAcceptedAI(
+            AIAcceptedLearningRecord(
+                schemaID: "pinyin_simp",
+                rawInput: "alpha",
+                acceptedText: "AlphaToken 独立更新",
+                provider: "ai-test",
+                contextVersion: "test",
+                candidateSource: "ai:ai-test"
+            )
+        )
+        await providerB.recordAcceptedAI(
+            AIAcceptedLearningRecord(
+                schemaID: "pinyin_simp",
+                rawInput: "beta",
+                acceptedText: "BetaToken 独立更新",
+                provider: "ai-test",
+                contextVersion: "test",
+                candidateSource: "ai:ai-test"
+            )
+        )
+
+        let bothRefreshed = await waitUntil(timeoutNanoseconds: 3_000_000_000) {
+            let textA = (try? String(contentsOf: markdownA, encoding: .utf8)) ?? ""
+            let textB = (try? String(contentsOf: markdownB, encoding: .utf8)) ?? ""
+            return textA.contains("AlphaToken") && textB.contains("BetaToken")
+        }
+        XCTAssertTrue(bothRefreshed)
+    }
+
+    func testDeinitCancelsScheduledRefreshTask() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let rimeProvider = StaticRimeUserDBTextSnapshotProvider()
+
+        do {
+            let runtime = LexicalProfileRuntime(
+                store: LexicalProfileStore(
+                    jsonURL: directory.appendingPathComponent("profile.json"),
+                    markdownURL: markdownURL
+                ),
+                rimeMaintenanceService: rimeProvider,
+                acceptedLearningProvider: nil,
+                diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+                refreshGate: LexicalProfileRefreshGate()
+            )
+            runtime.scheduleRefresh(
+                reason: "commit",
+                schemaID: "pinyin_simp",
+                recentCommits: ["释放后不应写入"],
+                selectionHistory: []
+            )
+        }
+
+        try await Task.sleep(nanoseconds: 900_000_000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markdownURL.path))
+        let requestCount = await rimeProvider.requestCount
+        XCTAssertEqual(requestCount, 0)
+    }
 }
 
 private actor StaticRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {

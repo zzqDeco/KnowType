@@ -80,6 +80,23 @@ public struct InputPunctuatorRuntime: Sendable {
         nextSingleQuoteIsOpening = true
     }
 
+    public mutating func observeCommittedQuoteCharacters(in text: String) {
+        for character in text {
+            switch character {
+            case "“":
+                nextDoubleQuoteIsOpening = false
+            case "”":
+                nextDoubleQuoteIsOpening = true
+            case "‘":
+                nextSingleQuoteIsOpening = false
+            case "’":
+                nextSingleQuoteIsOpening = true
+            default:
+                break
+            }
+        }
+    }
+
     @available(*, deprecated, message: "Use InputSymbolRule inside KnowTypeInputMethod.")
     public mutating func decision(
         for input: String,

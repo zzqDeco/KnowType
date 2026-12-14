@@ -122,7 +122,8 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
                 kind: .continuationCandidate(index: index)
             )
         case .aiRecommendation:
-            guard let text = viewModel.aiRecommendation.displayText,
+            guard viewModel.aiRecommendation.isSelectableRecommendation,
+                  let text = viewModel.aiRecommendation.displayText,
                   !text.isEmpty else {
                 return nil
             }
@@ -349,7 +350,12 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         }
 
         if targetIndex >= snapshot.candidates.count {
-            let pageResult = pageNavigationResult(.pageDown, rawInput: rawInput, engine: &engine)
+            let pageResult = pageNavigationResult(
+                .pageDown,
+                rawInput: rawInput,
+                engine: &engine,
+                consumeOnlyWhenSnapshotChanges: true
+            )
             guard pageResult.handled else {
                 return InputNativeCandidateNavigationResult(handled: true)
             }
@@ -361,7 +367,12 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
             return InputNativeCandidateNavigationResult(handled: true, effects: effects)
         }
 
-        let pageResult = pageNavigationResult(.pageUp, rawInput: rawInput, engine: &engine)
+        let pageResult = pageNavigationResult(
+            .pageUp,
+            rawInput: rawInput,
+            engine: &engine,
+            consumeOnlyWhenSnapshotChanges: true
+        )
         guard pageResult.handled else {
             return InputNativeCandidateNavigationResult(handled: true)
         }

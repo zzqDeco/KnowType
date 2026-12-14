@@ -117,12 +117,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
            context.selectedCandidateShouldSelectBeforeSpace {
             return numberSelectionPlan(selection: selectedCandidate, context: context)
         }
-        if context.isNativeActive,
-           let selectedCandidate,
-           InputNativeCandidateNavigationRuntime.isNativeSelectablePrefixOrFull(selectedCandidate),
-           !context.selectedCandidateHasNativeIndex {
-            return numberSelectionPlan(selection: selectedCandidate, context: context)
-        }
         if context.isNativeActive {
             return .processNativeSpace
         }

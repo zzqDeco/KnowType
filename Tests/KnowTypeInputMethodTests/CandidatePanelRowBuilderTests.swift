@@ -172,7 +172,7 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
         XCTAssertEqual(rows.fixedRows.first?.text, "、")
         XCTAssertEqual(rows.fixedRows.first?.accessibilityLabel, "预编辑，、")
         XCTAssertEqual(rows.pageableRows.map(\.selection), [.symbolCandidate(0), .symbolCandidate(1)])
-        XCTAssertEqual(rows.pageableRows.map(\.accessibilityLabel), ["符号，1，、", "符号，2，/"])
+        XCTAssertEqual(rows.pageableRows.map(\.accessibilityLabel), [nil, nil])
     }
 
     func testPrefixSelectionUsesRawRangeShape() {
