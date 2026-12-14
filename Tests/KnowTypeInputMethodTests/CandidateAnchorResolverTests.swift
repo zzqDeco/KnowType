@@ -554,6 +554,33 @@ final class CandidateAnchorResolverTests: XCTestCase {
         XCTAssertEqual(result.source, .none)
     }
 
+    func testValidationRejectsNonFiniteMaxXOrMaxYRects() {
+        let screens = screenProvider()
+        let overflowXRect = CGRect(x: 1e308, y: 40, width: 1e308, height: 18)
+        let overflowYRect = CGRect(x: 40, y: 1e308, width: 10, height: 1e308)
+
+        XCTAssertEqual(
+            CandidateAnchorValidation.rejectionReason(for: overflowXRect, screenProvider: screens),
+            .nonFiniteCoordinate
+        )
+        XCTAssertEqual(
+            CandidateAnchorValidation.rejectionReason(for: overflowYRect, screenProvider: screens),
+            .nonFiniteCoordinate
+        )
+        XCTAssertNil(
+            CandidateAnchorCoordinateConverter.appKitRect(
+                fromAccessibilityRect: overflowXRect,
+                screens: screens.screens
+            )
+        )
+        XCTAssertNil(
+            CandidateAnchorCoordinateConverter.appKitRect(
+                fromAccessibilityRect: overflowYRect,
+                screens: screens.screens
+            )
+        )
+    }
+
     func testDelayedAnchorRefreshRequiresSameRawInputAndComposition() {
         XCTAssertTrue(
             CandidateAnchorRefreshPolicy.shouldApplyDelayedAnchor(

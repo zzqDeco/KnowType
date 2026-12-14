@@ -176,6 +176,7 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
                 AIRecommendationRuntime.clearDispatchedRequest(requestID: activeRequestID)
                 transportTask?.cancel()
                 transportTask = nil
+                trailingWork = nil
             }
 
             activeWork = work
@@ -198,7 +199,16 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
                     guard let self, !Task.isCancelled else { return }
                     self.withStateLock {
                         guard self.activeWork?.requestID == work.requestID,
-                              self.generation == work.generation else { return }
+                              self.generation == work.generation else {
+                            if self.activeWork?.requestID == work.requestID {
+                                self.deferredTask = nil
+                                self.activeWork = nil
+                                if self.transportTask == nil {
+                                    self.state = .idle
+                                }
+                            }
+                            return
+                        }
                         self.deferredTask = nil
                         self.beginTransport(work: work, provider: provider)
                     }
@@ -338,6 +348,10 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
                 return
             }
             trailingWork = nil
+            guard next.generation == generation else {
+                state = activeWork == nil ? .idle : state
+                return
+            }
             activeWork = next
             state = .debouncing
             startDeferred(work: next, provider: provider)

@@ -63,6 +63,8 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
     private var panelState = CandidatePanelState()
     private var panelUpdateGeneration = 0
     private var panelUpdateTask: Task<Void, Never>?
+    private var pendingLocalSelectionOverride: CandidatePanelSelection?
+    private var pendingModeStatusCleared = false
     private var delayedReanchorGeneration = 0
     private var didTraceFirstCandidatePanelMaterialization = false
 
@@ -94,6 +96,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         let generation = nextPanelGeneration()
         panelUpdateTask?.cancel()
         panelUpdateTask = nil
+        clearPendingLocalOverrides()
         taskSupervisor.cancel(.panelRender)
         guard canPublish(snapshot: snapshot) else {
             return applyHiddenFrame(
@@ -135,6 +138,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
             let generation = nextPanelGeneration()
             panelUpdateTask?.cancel()
             panelUpdateTask = nil
+            clearPendingLocalOverrides()
             taskSupervisor.cancel(.panelRender)
             let result = publish(
                 request: request,
@@ -146,6 +150,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
 
         let generation = nextPanelGeneration()
         panelUpdateTask?.cancel()
+        clearPendingLocalOverrides()
         taskSupervisor.cancel(.panelRender)
         let task = Task { @MainActor [weak self] in
             await Task.yield()
@@ -154,14 +159,24 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
                   self.panelUpdateGeneration == generation else {
                 return
             }
+            let localSelectionOverride = self.pendingLocalSelectionOverride
+            let modeStatusCleared = self.pendingModeStatusCleared
+            self.panelUpdateTask = nil
+            self.clearPendingLocalOverrides()
             let current = currentSnapshot()
             guard current.rawInput == snapshot.rawInput,
                   current.rawRevision == snapshot.rawRevision,
                   current.compositionID == snapshot.compositionID else {
                 return
             }
-            guard let resolvedRequest = request() else {
+            guard var resolvedRequest = request() else {
                 return
+            }
+            if let localSelectionOverride {
+                resolvedRequest.preferredSelection = localSelectionOverride
+            }
+            if modeStatusCleared {
+                resolvedRequest.modeStatusText = nil
             }
             guard self.canPublish(snapshot: resolvedRequest.snapshot) else {
                 let result = self.applyHiddenFrame(
@@ -215,6 +230,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         let generation = nextPanelGeneration()
         panelUpdateTask?.cancel()
         panelUpdateTask = nil
+        clearPendingLocalOverrides()
         taskSupervisor.cancel(.panelRender)
         let isDisplayable = request.anchorResult.source != .none
         panelState.update(
@@ -264,6 +280,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         if cancelPendingPublication {
             panelUpdateTask?.cancel()
             panelUpdateTask = nil
+            clearPendingLocalOverrides()
             taskSupervisor.cancel(.panelRender)
         }
         panelState.hide()
@@ -283,12 +300,21 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.selectVisibleRow(selection) else {
             return nil
         }
+        recordPendingLocalSelectionOverride()
         return result(reason: .compositionActive, didHide: false)
     }
 
     @discardableResult
     func clearModeStatusText() -> Bool {
-        panelState.clearModeStatusText()
+        guard panelState.clearModeStatusText() else {
+            return false
+        }
+        if !panelState.windowState.isVisible {
+            invalidatePendingScheduledPublication()
+        } else if panelUpdateTask != nil {
+            pendingModeStatusCleared = true
+        }
+        return true
     }
 
     @discardableResult
@@ -296,6 +322,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.selectVisiblePrefixCandidate(shortcutNumber: number) != nil else {
             return nil
         }
+        recordPendingLocalSelectionOverride()
         return result(reason: .compositionActive, didHide: false)
     }
 
@@ -304,6 +331,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.selectVisibleNumberShortcut(number) != nil else {
             return nil
         }
+        recordPendingLocalSelectionOverride()
         return result(reason: .compositionActive, didHide: false)
     }
 
@@ -312,6 +340,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         guard panelState.moveSelection(navigation) else {
             return nil
         }
+        recordPendingLocalSelectionOverride()
         return result(reason: .compositionActive, didHide: false)
     }
 
@@ -334,6 +363,29 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
             ),
             locale: locale
         )
+    }
+
+    private func recordPendingLocalSelectionOverride() {
+        guard panelUpdateTask != nil else {
+            return
+        }
+        pendingLocalSelectionOverride = panelState.windowState.selection
+    }
+
+    private func clearPendingLocalOverrides() {
+        pendingLocalSelectionOverride = nil
+        pendingModeStatusCleared = false
+    }
+
+    private func invalidatePendingScheduledPublication() {
+        clearPendingLocalOverrides()
+        guard panelUpdateTask != nil else {
+            return
+        }
+        panelUpdateTask?.cancel()
+        panelUpdateTask = nil
+        taskSupervisor.cancel(.panelRender)
+        _ = nextPanelGeneration()
     }
 
     func scheduleDelayedReanchor(

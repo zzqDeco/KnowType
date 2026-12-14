@@ -10,8 +10,10 @@ Owns Rime userdb maintenance outside the active input session.
   exported `*.userdb.txt` snapshot only.
 - `syncedUserDBTextSnapshot` is the explicit path that may call
   `sync_user_data`.
-- `RimeMaintenanceService.syncUserDataIfIdle` serializes sync policy and is the
-  future manual/idle maintenance entry point.
+- `RimeMaintenanceService.syncUserDataIfIdle` coalesces concurrent same-schema
+  idle sync calls behind a single-flight in-flight task (returning existing
+  snapshots for different-schema callers while a sync is running) and serializes
+  sync policy as the future manual/idle maintenance entry point.
 - `InputControllerCoordinator` may request existing snapshots for lexical
   profile refresh, but it must not call `sync_user_data` or
   `syncedUserDBTextSnapshot`.

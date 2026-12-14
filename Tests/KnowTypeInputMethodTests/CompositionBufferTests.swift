@@ -68,6 +68,47 @@ final class CompositionBufferTests: XCTestCase {
         XCTAssertEqual(buffer.commitText, "你 API")
     }
 
+    func testRejectsEmptyAndIntraBatchOverlappingSegments() {
+        var buffer = CompositionBuffer(rawInput: "nishishei")
+
+        let emptyCandidate = candidate(text: "", start: 0, length: 0, reading: "")
+        XCTAssertFalse(buffer.apply(emptyCandidate))
+        XCTAssertFalse(buffer.hasResolvedSegments)
+
+        let overlappingBatch = CorrectionCandidate(
+            text: "重叠",
+            source: "test",
+            confidence: 1.0,
+            correctionLevel: .light,
+            rawRange: KnowTypeCore.TextRange(start: 0, length: 5),
+            segments: [
+                CandidateSegment(
+                    rawRange: KnowTypeCore.TextRange(start: 0, length: 3),
+                    tokenRange: KnowTypeCore.TextRange(start: 0, length: 1),
+                    reading: "nis",
+                    text: "你"
+                ),
+                CandidateSegment(
+                    rawRange: KnowTypeCore.TextRange(start: 2, length: 3),
+                    tokenRange: KnowTypeCore.TextRange(start: 1, length: 1),
+                    reading: "shi",
+                    text: "是"
+                )
+            ]
+        )
+        XCTAssertFalse(buffer.apply(overlappingBatch))
+        XCTAssertFalse(buffer.hasResolvedSegments)
+        XCTAssertEqual(buffer.displayText, "nishishei")
+    }
+
+    func testFullyResolvedCommitPreservesTrailingWhitespaceAfterPassthroughSegment() {
+        var buffer = CompositionBuffer(rawInput: "API ")
+        XCTAssertTrue(buffer.apply(candidate(text: "API", start: 0, length: 3, reading: "API", isPassthrough: true)))
+
+        XCTAssertTrue(buffer.isFullyResolved)
+        XCTAssertEqual(buffer.commitText, "API ")
+    }
+
     private func candidate(
         text: String,
         start: Int,

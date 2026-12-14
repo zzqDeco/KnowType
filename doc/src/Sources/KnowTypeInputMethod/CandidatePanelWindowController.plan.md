@@ -13,7 +13,7 @@ Current behavior:
 - creates and drives windows through `CandidatePanelWindowOperating`; the default implementation adapts `NSPanel`
 - measures shortcut/text widths through `CandidatePanelTextMeasuring` using the same font choices as rendering
 - centralizes candidate-panel visual metrics in `CandidatePanelAppearance`
-- caches measured text widths and skips identical panel presentations to avoid repeated AppKit layout work during rapid async state updates
+- caches measured text widths in `CachingCandidatePanelTextMeasurer` using SHA-256 hashed keys bounded to 256 text / 64 shortcut entries (never retaining plaintext candidates) and skips identical panel presentations to avoid repeated AppKit layout work during rapid async state updates
 - includes current screen geometry in the presentation cache key and only uses the fast path while the panel is still ordered visible
 - chooses horizontal layout for complete 4-6 candidate rows when they fit, otherwise switches to vertical layout
 - computes final panel size, per-row text limits, visual-above/visual-below placement, and the screen-edge-avoiding origin before rendering rows
@@ -21,7 +21,7 @@ Current behavior:
 - treats hidden candidate rows as non-selectable so arrow keys and numeric shortcuts do not act on invisible candidates
 - clamps the panel to the visible frame of the caret's validated screen, compressing vertical row height and spacing on constrained screens without dropping selectable rows
 - resizes the panel before asking the content view to lay out fixed measured row constraints; row containers and labels opt into Auto Layout so candidate text remains visible in real windows
-- hides from composition reset, `hidePalettes`, input-controller close lifecycle, and layout-impossible states by clearing both AppKit visibility and cached presentation state
+- hides from composition reset, `hidePalettes`, input-controller close lifecycle, and layout-impossible states by calling `contentView.prepareForHide()` (stopping active `NSProgressIndicator` animations and clearing hover, mouse-down, and scroll-paging state) and clearing both AppKit visibility and cached presentation state; `update` also resets stale `mouseDownSelection` and invalid `hoverSelection`
 - receives candidate-panel changes as ordered `CandidatePanelFrame` values and records the latest applied presentation generation
 - drops stale frames whose presentation generation is older than the latest applied frame, so an old visible frame cannot be replayed after a newer hidden frame
 - emits privacy-safe panel diagnostics through `InputDebugDiagnostics`, including

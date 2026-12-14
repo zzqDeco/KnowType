@@ -328,6 +328,247 @@ final class InputCandidatePanelPublicationRuntimeTests: XCTestCase {
         XCTAssertEqual(selected?.state.windowState.selection, .prefixCandidate(7))
         XCTAssertNil(invisible)
     }
+
+    @MainActor
+    func testLocalSelectionChangePreservesPendingAsyncContentUpdateAndCarriesSelectionForward() async {
+        let host = RecordingCandidatePanelHost()
+        let supervisor = InputTaskSupervisor()
+        let runtime = InputCandidatePanelPublicationRuntime(host: host, taskSupervisor: supervisor)
+        let readyAI = AIRecommendationCandidate(
+            prefixText: "候选1",
+            continuationText: "继续推进",
+            displayText: "候选1继续推进",
+            confidence: 0.9,
+            provider: "test",
+            contextVersion: "v1"
+        )
+
+        // Start with a visible panel showing a pending AI spinner.
+        _ = runtime.publishImmediately(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 12), rawRevision: 2),
+            request: {
+                request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 12),
+                    aiRecommendation: .pending(requestID: UUID()),
+                    effectivePageSize: 6
+                )
+            },
+            locale: .zhCN
+        )
+
+        // Schedule an async publish delivering AI .ready content whose request defaulted to prefixCandidate(0).
+        let applied = expectation(description: "pending async AI content publication still applies")
+        var publishedResult: InputCandidatePanelPublicationResult?
+        _ = runtime.publish(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 12), rawRevision: 2),
+            enablesAsyncRefresh: true,
+            request: {
+                request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 12),
+                    aiRecommendation: .ready(readyAI),
+                    effectivePageSize: 6,
+                    preferredSelection: .prefixCandidate(0)
+                )
+            },
+            currentSnapshot: {
+                snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 12), rawRevision: 2)
+            },
+            locale: .zhCN,
+            onPublication: { result in
+                publishedResult = result
+                applied.fulfill()
+            }
+        )
+
+        // Before the async task resumes, user moves selection locally and replays current frame.
+        let moved = runtime.moveLocalSelection(.down)
+        XCTAssertEqual(moved?.state.windowState.selection, .prefixCandidate(1))
+        runtime.applyCurrentFrame(
+            reason: .compositionActive,
+            compositionID: 1,
+            rawRevision: 2,
+            rawLength: 9,
+            locale: .zhCN
+        )
+
+        await fulfillment(of: [applied], timeout: 1.0)
+
+        XCTAssertEqual(publishedResult?.state.windowState.viewModel.aiRecommendation, .ready(readyAI))
+        XCTAssertEqual(publishedResult?.selection, .prefixCandidate(1))
+        XCTAssertEqual(runtime.state.windowState.viewModel.aiRecommendation, .ready(readyAI))
+        XCTAssertEqual(runtime.state.windowState.selection, .prefixCandidate(1))
+    }
+
+    @MainActor
+    func testHoverOnAlreadySelectedRowDoesNotDropPendingReadyAIUpdate() async {
+        let host = RecordingCandidatePanelHost()
+        let runtime = InputCandidatePanelPublicationRuntime(host: host, taskSupervisor: InputTaskSupervisor())
+        let readyAI = AIRecommendationCandidate(
+            prefixText: "候选1",
+            continuationText: "继续推进",
+            displayText: "候选1继续推进",
+            confidence: 0.9,
+            provider: "test",
+            contextVersion: "v1"
+        )
+
+        _ = runtime.publishImmediately(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 6), rawRevision: 1),
+            request: {
+                request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 6),
+                    aiRecommendation: .pending(requestID: UUID()),
+                    effectivePageSize: 6
+                )
+            },
+            locale: .zhCN
+        )
+
+        let applied = expectation(description: "ready AI publication applies after same-row hover")
+        _ = runtime.publish(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 6), rawRevision: 1),
+            enablesAsyncRefresh: true,
+            request: {
+                request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 6),
+                    aiRecommendation: .ready(readyAI),
+                    effectivePageSize: 6,
+                    preferredSelection: .prefixCandidate(0)
+                )
+            },
+            currentSnapshot: {
+                snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 6), rawRevision: 1)
+            },
+            locale: .zhCN,
+            onPublication: { _ in
+                applied.fulfill()
+            }
+        )
+
+        // Hover the already-highlighted candidate (index 0) and replay the current frame.
+        XCTAssertNotNil(runtime.selectVisibleRow(.prefixCandidate(0)))
+        runtime.applyCurrentFrame(
+            reason: .compositionActive,
+            compositionID: 1,
+            rawRevision: 1,
+            rawLength: 9,
+            locale: .zhCN
+        )
+
+        await fulfillment(of: [applied], timeout: 1.0)
+
+        XCTAssertEqual(runtime.state.windowState.viewModel.aiRecommendation, .ready(readyAI))
+        XCTAssertEqual(runtime.state.windowState.selection, .prefixCandidate(0))
+        XCTAssertEqual(host.panelStates.last?.windowState.viewModel.aiRecommendation, .ready(readyAI))
+    }
+
+    @MainActor
+    func testClearModeStatusTextSuppressesRestoredStatusAndCancelsWhenNoRowsRemain() async {
+        let host = RecordingCandidatePanelHost()
+        let runtime = InputCandidatePanelPublicationRuntime(host: host, taskSupervisor: InputTaskSupervisor())
+        let readyAI = AIRecommendationCandidate(
+            prefixText: "候选1",
+            continuationText: "继续推进",
+            displayText: "候选1继续推进",
+            confidence: 0.9,
+            provider: "test",
+            contextVersion: "v1"
+        )
+
+        // Active composition with mode status: clearing mode status keeps pending AI update without reviving modeStatusText.
+        _ = runtime.publishImmediately(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 4), rawRevision: 1),
+            request: {
+                var req = request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 4),
+                    aiRecommendation: .pending(requestID: UUID()),
+                    effectivePageSize: 6
+                )
+                req.modeStatusText = "中 · 中文标点 · 半角"
+                return req
+            },
+            locale: .zhCN
+        )
+
+        let applied = expectation(description: "AI content updates with modeStatusText kept cleared")
+        _ = runtime.publish(
+            snapshot: snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 4), rawRevision: 1),
+            enablesAsyncRefresh: true,
+            request: {
+                var req = request(
+                    rawInput: "candidate",
+                    suggestion: multiPageSuggestion(count: 4),
+                    aiRecommendation: .ready(readyAI),
+                    effectivePageSize: 6
+                )
+                req.modeStatusText = "中 · 中文标点 · 半角"
+                return req
+            },
+            currentSnapshot: {
+                snapshot(rawInput: "candidate", suggestion: multiPageSuggestion(count: 4), rawRevision: 1)
+            },
+            locale: .zhCN,
+            onPublication: { _ in
+                applied.fulfill()
+            }
+        )
+
+        XCTAssertTrue(runtime.clearModeStatusText())
+        await fulfillment(of: [applied], timeout: 1.0)
+        XCTAssertNil(runtime.state.windowState.viewModel.modeStatusText)
+        XCTAssertEqual(runtime.state.windowState.viewModel.aiRecommendation, .ready(readyAI))
+
+        // Mode-status-only overlay: clearing hides the panel and cancels any pending async publish.
+        let overlayHost = RecordingCandidatePanelHost()
+        let overlaySupervisor = InputTaskSupervisor()
+        let overlayRuntime = InputCandidatePanelPublicationRuntime(host: overlayHost, taskSupervisor: overlaySupervisor)
+        _ = overlayRuntime.publishOverlay(
+            request: InputCandidatePanelOverlayRequest(
+                rawInput: "",
+                compositionID: 2,
+                rawRevision: 1,
+                anchorResult: CandidateAnchorResult(
+                    rect: CGRect(x: 20, y: 400, width: 0, height: 18),
+                    source: .firstRectMarkedEnd,
+                    isFresh: true
+                ),
+                placementPreference: .automatic,
+                preeditDisplayText: nil,
+                modeStatusText: "英 · 英文标点 · 半角",
+                symbolCandidates: [],
+                pageSize: 6,
+                layoutMode: .adaptive,
+                preferredSelection: nil
+            ),
+            locale: .zhCN
+        )
+        var revivedByAsyncPublish = false
+        _ = overlayRuntime.publish(
+            snapshot: snapshot(rawInput: "x", suggestion: nil, rawRevision: 1),
+            enablesAsyncRefresh: true,
+            request: {
+                request(rawInput: "x", suggestion: nil)
+            },
+            currentSnapshot: {
+                snapshot(rawInput: "x", suggestion: nil, rawRevision: 1)
+            },
+            locale: .zhCN,
+            onPublication: { _ in
+                revivedByAsyncPublish = true
+            }
+        )
+
+        XCTAssertTrue(overlayRuntime.clearModeStatusText())
+        XCTAssertFalse(overlayRuntime.state.windowState.isVisible)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(revivedByAsyncPublish)
+        XCTAssertGreaterThanOrEqual(overlaySupervisor.cancellationCount(for: .panelRender), 1)
+    }
 }
 
 private func snapshot(

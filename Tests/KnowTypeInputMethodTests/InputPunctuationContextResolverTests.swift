@@ -154,16 +154,65 @@ final class InputPunctuationContextResolverTests: XCTestCase {
                 .didSelectionOrFocusChange
         )
     }
+
+    func testRecordInsertionUsesMarkedRangeStartAndContextDidChangeTracksActiveCompositionStart() {
+        var resolver = InputPunctuationContextResolver()
+        let client = PunctuationContextClient()
+        // Host reports caret at end of 4-UTF16-unit marked text starting at offset 10.
+        client.selectedRangeValue = NSRange(location: 14, length: 0)
+        client.markedRangeValue = NSRange(location: 10, length: 4)
+        resolver.recordInsertion(
+            "你好",
+            client: client,
+            selectedRangeBeforeInsertion: client.selectedRangeValue,
+            markedRangeBeforeInsertion: client.markedRangeValue
+        )
+
+        // After replacing marked text "niha" (4) with "你好" (2), caret lands at 12.
+        client.markedRangeValue = nil
+        client.selectedRangeValue = NSRange(location: 12, length: 0)
+        let idleResolution = resolver.resolve(client: client, hasActiveComposition: false)
+        XCTAssertFalse(idleResolution.didSelectionOrFocusChange)
+        XCTAssertEqual(idleResolution.previousCharacter.kind, .text)
+        XCTAssertEqual(idleResolution.previousCharacter.source, .recordedInsertion)
+
+        // Starting a new composition at offset 12 moves caret to 15 while markedRange stays {12, 3}.
+        client.markedRangeValue = NSRange(location: 12, length: 3)
+        client.selectedRangeValue = NSRange(location: 15, length: 0)
+        let composingResolution = resolver.resolve(client: client, hasActiveComposition: true)
+        XCTAssertFalse(composingResolution.didSelectionOrFocusChange)
+
+        // Moving caret elsewhere (markedRange {20, 3}) reports focus/selection change.
+        client.markedRangeValue = NSRange(location: 20, length: 3)
+        client.selectedRangeValue = NSRange(location: 23, length: 0)
+        XCTAssertTrue(resolver.resolve(client: client, hasActiveComposition: true).didSelectionOrFocusChange)
+    }
+
+    func testNegativeAndOverflowingRangesDoNotCrashOrMatchRecordedInsertion() {
+        var resolver = InputPunctuationContextResolver()
+        let client = PunctuationContextClient()
+        client.selectedRangeValue = NSRange(location: Int.max - 1, length: 0)
+        resolver.recordInsertion(
+            "你好",
+            client: client,
+            selectedRangeBeforeInsertion: client.selectedRangeValue,
+            markedRangeBeforeInsertion: NSRange(location: -1, length: 3)
+        )
+        client.selectedRangeValue = NSRange(location: -5, length: 0)
+        let resolution = resolver.resolve(client: client, hasActiveComposition: false)
+        XCTAssertEqual(resolution.previousCharacter.source, .unavailable)
+    }
 }
 
 private final class PunctuationContextClient: InputControllerClient, @unchecked Sendable {
     var bundleIdentifier: String? = "com.example.punctuation-context"
     var selectedRangeValue = NSRange(location: 0, length: 0)
+    var markedRangeValue: NSRange?
     var characterBeforeCaretValue: Character?
     private(set) var characterBeforeCaretReadCount = 0
 
     var selectedRange: NSRange { selectedRangeValue }
-    var markedRange: NSRange? { nil }
+    var markedRange: NSRange? { markedRangeValue }
 
     func characterBeforeCaret() -> Character? {
         characterBeforeCaretReadCount += 1

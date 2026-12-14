@@ -500,7 +500,7 @@ rendering:
 - full candidates cover the entire raw buffer and commit as complete Chinese text
 - segment candidates are retired from the production IMK path
 - legacy continuation candidates remain in core/session tests; provider-backed IMK continuation uses the AI slot instead
-- rows are paged through `CandidatePanelPagingState`; adaptive layout uses up to 6 visible rows per page, while vertical-list mode may use up to 9
+- rows are paged through row-aware `CandidatePanelPagingState` helpers; adaptive layout uses up to 6 visible rows per page (expanding page 0 by 1 when an AI slot row is present so no prefix candidate is evicted, and expanding to match native Rime pages up to 9 candidates so native pages never split), while vertical-list mode may use up to 9
 - production IMK key handling first shows raw marked text, then publishes current-page Rime candidates synchronously while the AI slot resolves separately
 - no-provider fallback continuation rows are not added synchronously to the IMK panel
 
@@ -524,7 +524,7 @@ keyboard commits. Disabled/status rows have no press action.
 - `ConversionEngineSnapshot.suggestionResponse` maps only the current Rime page into prefix candidates; full candidate-list iteration is not part of the key path.
 - Numeric shortcuts select the displayed current-page candidate with `select_candidate_on_current_page`.
 - Marked text mirrors `ConversionEngineSnapshot.preedit` while Rime has composition. If Rime commits part of a long input and keeps composition active, KnowType inserts the commit text and keeps showing the remaining Rime preedit instead of reverting to raw pinyin.
-- Ordinary digits `1...9` select Rime current-page candidates whenever native composition is active, even if the custom panel is hidden or the native snapshot currently has candidates without raw/preedit text. Out-of-range digits are consumed by the active composition and do not commit AI or append a literal digit.
+- Ordinary digits `1...9` (including numeric keypad keyCodes) select the visible current-page candidate WYSIWYG when the candidate panel is visible, and select Rime current-page candidates directly whenever native composition is active even if the custom panel is hidden or the native snapshot currently has candidates without raw/preedit text. Out-of-range digits are consumed by the active composition and do not commit AI or append a literal digit.
 - With no active text/native composition, ordinary Space and `0...9` are direct passthrough text insertions at the current cursor. They ignore lingering host `markedRange` values and use `NSNotFound`; stale candidate-panel or AI state must not capture those keys.
 - `InputNativeCandidateNavigationRuntime` is the owner of Rime navigation
   decisions above the engine boundary. It may call highlight, current-page
@@ -560,7 +560,7 @@ Current write contract:
   without logging user text
 - Arrow navigation updates Rime's current-page highlight. Right/down at the current page end moves to the next page and highlights row 1; left/up at the current page start moves to the previous page and highlights its last row.
 - Rime-compatible paging punctuation (`-`/`=`, `,`/`.`) first attempts `.pageUp`/`.pageDown`; when the native snapshot does not change, comma and period fall back to the local punctuator commit path so page shortcuts do not swallow `，`/`。` at page boundaries.
-- Other composing ASCII symbols are offered to Rime before KnowType punctuation fallback so schema keys such as apostrophe, semicolon, and slash can be handled by the engine.
+- Other composing ASCII symbols except `"` are offered to Rime before KnowType punctuation fallback so schema keys such as apostrophe, semicolon, and slash can be handled by the engine; `"` always runs through KnowType's local quote pairing, and when Rime emits a curly single quote for `'` KnowType synchronizes local quote parity.
 - Explicit `PageUp`/`PageDown` are forwarded to the native engine whenever composition is active, even if the custom panel is hidden because anchoring failed.
 - Rime initialization failure produces `engineName: rime-unavailable` and no candidates. The coordinator keeps raw input and raw commit usable instead of falling back to the retired local converter.
 - xctest processes use temporary Rime user/log directories so tests do not lock or mutate the user's live Rime DB.
@@ -646,7 +646,7 @@ reason; they do not include user text or raw geometry.
 - `1...9` select Rime current-page candidates during native composition, independent of candidate-panel visibility.
 - with no active composition, `0...9` are inserted as half-width or full-width digits according to the process width and do not open the candidate panel.
 - `Return` / `Enter` commits the original raw composition.
-- `Tab` commits the AI recommendation only when the AI slot is ready; pending, unavailable, disabled, or ineligible AI keeps the composition.
+- `Tab` (unmodified; `Shift + Tab` / `\u{19}` is ignored and passed through) commits the AI recommendation only when the AI slot is ready; pending, unavailable, disabled, or ineligible AI keeps the composition.
 - `Tab` does not trigger AI continuation while the composition is in a legacy partial-segment state.
 - `0` commits raw composition when correction candidates are visible.
 - visible numeric shortcuts commit rows on the current Rime candidate page only; after the AI slot, native alternatives keep their visible row numbers.
@@ -703,14 +703,11 @@ reason; they do not include user text or raw geometry.
   clears the matching mark and inserts one symbol; cancellation clears without
   insertion. A stale transition or changed client cannot clear a newer or
   different host composition.
-- Command/Control key-down is a host-shortcut intent. If a symbol-candidate
-  session is active, KnowType cancels its session and overlay before returning
-  the key to the host; key-up remains ignored and flags-changed remains a
-  separate non-commit intent.
-- `Option + .` toggles a manual Chinese/English punctuation override only while
+- Command/Control key-down is a host-shortcut intent. When a `.keyDown` event maps to `.hostShortcut` or `.ignored`, KnowType cancels any active text or symbol composition before returning the key to the host; `.keyUp` remains a no-op and `.flagsChanged` remains a separate non-commit intent that never reads `NSEvent.characters`.
+- `Option + .` (exact `[.option]` modifier) toggles a manual Chinese/English punctuation override only while
   process-wide text mode is Chinese. In ASCII mode it is a state no-op that
   republishes the current status.
-- `Option + /` toggles process-wide Chinese/ASCII text mode, synchronizes
+- `Option + /` (exact `[.option]` modifier) commits any active raw composition before toggling process-wide Chinese/ASCII text mode, synchronizes
   punctuation to Chinese/English, clears the manual override, and publishes a
   transient mode-status row shared across apps.
 - `Shift + Space` toggles process-wide half-width/full-width characters without

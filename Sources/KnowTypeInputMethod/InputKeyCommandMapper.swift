@@ -72,14 +72,16 @@ public struct InputKeyCommandMapper: Sendable {
         }
 
         if stroke.modifiers.contains(.option) {
-            if stroke.keyCode == Self.periodKeyCode {
-                return .action(.toggleSymbolMode)
-            }
-            if stroke.keyCode == Self.slashKeyCode {
-                return .action(.toggleTextMode)
-            }
-            if let digit = optionDigit(for: stroke.keyCode) {
-                return .action(.optionNumber(digit))
+            if stroke.modifiers == [.option] {
+                if stroke.keyCode == Self.periodKeyCode {
+                    return .action(.toggleSymbolMode)
+                }
+                if stroke.keyCode == Self.slashKeyCode {
+                    return .action(.toggleTextMode)
+                }
+                if let digit = optionDigit(for: stroke.keyCode) {
+                    return .action(.optionNumber(digit))
+                }
             }
             return .ignored
         }
@@ -95,7 +97,10 @@ public struct InputKeyCommandMapper: Sendable {
         if stroke.keyCode == Self.deleteKeyCode || stroke.text == Self.deleteText {
             return .deleteBackward
         }
-        if stroke.keyCode == Self.tabKeyCode || stroke.text == "\t" {
+        if stroke.keyCode == Self.tabKeyCode || stroke.text == "\t" || stroke.text == Self.backtabText {
+            if stroke.modifiers.contains(.shift) || stroke.text == Self.backtabText {
+                return .ignored
+            }
             return .action(.tab)
         }
         if stroke.keyCode == Self.returnKeyCode || stroke.keyCode == Self.keypadEnterKeyCode
@@ -144,6 +149,7 @@ public struct InputKeyCommandMapper: Sendable {
     }
 
     private static let tabKeyCode = 48
+    private static let backtabText = "\u{19}"
     private static let spaceKeyCode = 49
     private static let returnKeyCode = 36
     private static let keypadEnterKeyCode = 76
@@ -177,7 +183,17 @@ public struct InputKeyCommandMapper: Sendable {
         22: 6,
         26: 7,
         28: 8,
-        25: 9
+        25: 9,
+        82: 0,
+        83: 1,
+        84: 2,
+        85: 3,
+        86: 4,
+        87: 5,
+        88: 6,
+        89: 7,
+        91: 8,
+        92: 9
     ]
 
     private static let navigationByKeyCode: [Int: InputCandidateNavigation] = [

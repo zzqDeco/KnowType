@@ -128,6 +128,7 @@ without exposing provider-specific state to the input method.
 - [InputTaskSupervisor](Sources/KnowTypeInputMethod/InputTaskSupervisor.plan.md)
 - [KnowTypePreferencesWindowController](Sources/KnowTypeInputMethod/KnowTypePreferencesWindowController.plan.md)
 - [LexicalProfileRuntime](Sources/KnowTypeInputMethod/LexicalProfileRuntime.plan.md)
+- [NSRangeSafety](Sources/KnowTypeInputMethod/NSRangeSafety.plan.md)
 - [RimeConversionEngine](Sources/KnowTypeInputMethod/RimeConversionEngine.plan.md)
 - [RimeMaintenanceService](Sources/KnowTypeInputMethod/RimeMaintenanceService.plan.md)
 - [SessionSuggestionPipeline](Sources/KnowTypeInputMethod/SessionSuggestionPipeline.plan.md)

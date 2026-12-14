@@ -221,6 +221,53 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
         )
     }
 
+    func testNonReadyAIRecommendationStatesAreNotSelectable() {
+        let runtime = InputNativeCandidateNavigationRuntime()
+        let nonReadyStates: [AIRecommendationState] = [
+            .idle,
+            .pending(requestID: UUID()),
+            .unavailable(reason: "offline"),
+            .stale
+        ]
+        for state in nonReadyStates {
+            let viewModel = CandidatePanelViewModel(
+                rawInput: "ni",
+                prefixCandidates: [correction("你", source: "local")],
+                continuationCandidates: [],
+                aiRecommendation: state
+            )
+            XCTAssertNil(
+                runtime.inputCandidateSelection(for: .aiRecommendation, in: viewModel),
+                "Expected nil for AI state \(state)"
+            )
+        }
+    }
+
+    func testArrowNavigationDoesNotWrapAtFirstOrLastNativePageBoundary() {
+        let runtime = InputNativeCandidateNavigationRuntime()
+        let recorder = TestNativeNavigationRecorder()
+        var engine: any KnowTypeConversionEngine = TestNativeNavigationEngine(
+            rawInput: "ni",
+            pages: [["你", "呢"]],
+            highlightedIndex: 0,
+            recorder: recorder
+        )
+
+        let upAtStart = runtime.moveNativeCandidateSelection(.up, rawInput: "ni", engine: &engine)
+        XCTAssertTrue(upAtStart.handled)
+        XCTAssertEqual(upAtStart.effects, [])
+        XCTAssertEqual(engine.snapshot.highlightedIndex, 0)
+
+        let downToLast = runtime.moveNativeCandidateSelection(.down, rawInput: "ni", engine: &engine)
+        XCTAssertTrue(downToLast.handled)
+        XCTAssertEqual(engine.snapshot.highlightedIndex, 1)
+
+        let downAtEnd = runtime.moveNativeCandidateSelection(.down, rawInput: "ni", engine: &engine)
+        XCTAssertTrue(downAtEnd.handled)
+        XCTAssertEqual(downAtEnd.effects, [])
+        XCTAssertEqual(engine.snapshot.highlightedIndex, 1)
+    }
+
     private func correction(
         _ text: String,
         source: String,

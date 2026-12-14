@@ -231,10 +231,8 @@ final class InputClientCompositionWriter: @unchecked Sendable {
         return true
     }
 
-    func finishLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: Bool) {
-        if !shouldClearOwnedMarkedTextWhenEndingWithoutCommit || ownedMarkedText == nil {
-            ownedMarkedText = nil
-        }
+    func finishLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit _: Bool) {
+        ownedMarkedText = nil
     }
 
     private func clearMarkedText(

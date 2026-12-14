@@ -224,6 +224,12 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
         return textRuntime.syncRawInputFromNativeSnapshot(snapshot)
     }
 
+    @discardableResult
+    func recordNativeDeleteBackward(snapshot: ConversionEngineSnapshot) -> InputCompositionStateSnapshot {
+        precondition(symbolComposition == nil, "Cannot delete text while a symbol composition is active.")
+        return textRuntime.recordNativeDeleteBackward(snapshot: snapshot)
+    }
+
     func lifecycleCommitText(policy: InputCompositionLifecycleCommitPolicy) -> String? {
         textRuntime.lifecycleCommitText(policy: policy)
     }

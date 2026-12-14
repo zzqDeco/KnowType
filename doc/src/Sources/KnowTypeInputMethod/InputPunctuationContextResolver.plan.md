@@ -20,6 +20,12 @@ exception.
   document start is opening context.
 - A client query has priority. If unavailable, the resolver may use the last
   KnowType insertion only when client identity and expected caret both match.
+  `recordInsertion` accepts `markedRangeBeforeInsertion` (captured only when
+  punctuation context recording clears owned marked text, keeping zero-IPC raw
+  lifecycle commits unchanged) and computes the insertion start via
+  `NSRange.safeInsertionStartLocation`, while `contextDidChange` also resolves
+  active compositions through `safeInsertionStartLocation` so quote pairing
+  stays aligned after marked-text replacements.
 - Client document text is queried only for contextual Chinese half-width quote
   keys. English and full-width quotes skip the query. Period decisions use the
   recorded insertion path so the decimal exception does not add a document read.

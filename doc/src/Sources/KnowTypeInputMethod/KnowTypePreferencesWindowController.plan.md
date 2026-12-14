@@ -12,8 +12,10 @@ inside the InputMethodKit preferences window.
 
 ## Behavior Notes
 
-- The input-method menu opens KnowType settings without relying on a nib-backed
-  default preferences loader.
+- The input-method menu opens KnowType settings through the process-shared
+  `@MainActor static var shared` singleton so multiple IMK controller instances
+  reuse a single preferences window without relying on a nib-backed default
+  preferences loader.
 - The window uses native macOS settings chrome where available, including
   preference toolbar style, autosaved frame placement, a fixed minimum size, and
   disabled tabbing. It centers the first in-memory window before assigning the

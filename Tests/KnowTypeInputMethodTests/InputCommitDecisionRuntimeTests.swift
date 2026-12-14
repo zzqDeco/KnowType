@@ -129,7 +129,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.commitPlan(context: context), .selectNativeCandidateBeforeSpace(selected))
     }
 
-    func testSpaceNativeSelectedPrefixWithoutStableIndexFallsBackToNumberSelection() {
+    func testSpaceNativeSelectedPrefixWithoutStableIndexFallsBackToProcessNativeSpace() {
         let selected = InputCandidateSelection(text: "你", kind: .fullCandidate(index: 0))
         let context = makeContext(
             action: .space,
@@ -141,7 +141,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
             selectedCandidateHasNativeIndex: false
         )
 
-        XCTAssertEqual(runtime.resultPlan(context: context), .selectNativeCandidateForCommit(selected))
+        XCTAssertEqual(runtime.resultPlan(context: context), .processNativeSpace)
     }
 
     func testOptionOneOnlyAcceptsReadyAI() {

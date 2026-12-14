@@ -22,7 +22,14 @@ candidate panel.
   raw-input fallback selection. This includes the current symbol preview while
   a commit-only `SymbolComposition` owns the placeholder marked range.
 - Mode-status rows are fixed disabled rows. They may make the panel visible
-  while no composition is active, but they never become selection targets.
+  while no composition is active, but they never become selection targets;
+  clearing the mode-status text hides the panel when no other rows remain.
+- Row-aware `CandidatePanelPagingState` helpers (`pageCount(in:)`,
+  `visibleRange(in:)`, `pageIndex(forRowIndex:in:)`) expand page 0 by one slot
+  when a leading AI recommendation row is present so prefix candidates are never
+  evicted onto page 1.
+- `selectionAfterUpdate` validates `preferredSelection` against the newly built
+  `CandidatePanelViewModel` rather than the prior window state.
 - Symbol-candidate rows are a render projection of `SymbolComposition`.
   Selection truth, revision, paging, and number-shortcut resolution stay in
   `InputActiveSessionRuntime`; panel state must not become a second owner.
