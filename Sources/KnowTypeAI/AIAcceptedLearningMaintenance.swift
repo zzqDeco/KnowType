@@ -530,8 +530,9 @@ public struct AIAcceptedLearningMaintenance {
         guard let content = try? String(contentsOf: lexicalMarkdownURL, encoding: .utf8) else {
             return false
         }
-        for line in content.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmedCR = line.hasSuffix("\r") ? line.dropLast() : line
+        for rawLine in content.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            let trimmedCR = line.hasSuffix("\r") ? line.dropLast() : Substring(line)
             if trimmedCR.hasPrefix("- accepted-ai-summary:") {
                 return true
             }
@@ -734,8 +735,9 @@ public struct AIAcceptedLearningMaintenance {
             case other
         }
 
-        let hadTrailingNewline = content.hasSuffix("\n")
-        let stripped = hadTrailingNewline ? String(content.dropLast()) : content
+        let normalizedContent = content.replacingOccurrences(of: "\r\n", with: "\n")
+        let hadTrailingNewline = normalizedContent.hasSuffix("\n")
+        let stripped = hadTrailingNewline ? String(normalizedContent.dropLast()) : normalizedContent
         let lines = stripped.isEmpty
             ? []
             : stripped.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)

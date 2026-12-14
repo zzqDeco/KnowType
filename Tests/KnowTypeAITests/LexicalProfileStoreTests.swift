@@ -237,6 +237,30 @@ final class LexicalProfileStoreTests: XCTestCase {
         XCTAssertEqual(terms[2].score, 0.5, accuracy: 0.0001)
     }
 
+    func testRimeUserDBTextParserHandlesCRLFWithCommentHeaderAndLeadingTabRows() {
+        let crlfContent = [
+            "# Rime user dictionary",
+            "#/db_name\tpinyin_simp",
+            "\t前导制表符\tc=12 d=0 t=1700000000",
+            "ce shi\t测试词\tc=10 d=0 t=1700000000",
+            "he lo\thello world\tc=8 d=0 t=1700000000",
+            "方案\tfang an\t6"
+        ].joined(separator: "\r\n") + "\r\n"
+
+        let terms = RimeUserDBTextParser(maxTerms: 10).parse(crlfContent)
+
+        XCTAssertEqual(terms.map(\.text), ["前导制表符", "测试词", "hello world", "方案"])
+        XCTAssertEqual(terms[0].score, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(terms[1].score, 10.0 / 12.0, accuracy: 0.0001)
+        XCTAssertEqual(terms[2].score, 8.0 / 12.0, accuracy: 0.0001)
+        XCTAssertEqual(terms[3].score, 0.5, accuracy: 0.0001)
+
+        // Also verify standalone CR line endings and CRLF without a comment header.
+        let crAndHeaderlessCRLF = "第一\tdi yi\t10\r第二\tdi er\t5\r\n\t第三\tc=20 d=0"
+        let mixedTerms = RimeUserDBTextParser(maxTerms: 10).parse(crAndHeaderlessCRLF)
+        XCTAssertEqual(mixedTerms.map(\.text), ["第三", "第一", "第二"])
+    }
+
     func testLexicalProfileStoreWrites0600AndReadsCleanlyInReadOnlyDirectory() throws {
         let directory = temporaryDirectory()
         defer {

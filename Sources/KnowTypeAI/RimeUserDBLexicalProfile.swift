@@ -36,7 +36,7 @@ public struct RimeUserDBTextParser: Sendable {
 
     public func parse(_ content: String) -> [LexicalContextTerm] {
         var bestFrequencyByText: [String: Double] = [:]
-        for rawLine in content.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        for rawLine in content.unicodeScalars.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
             let line = String(rawLine)
             let stripped = line.trimmingCharacters(in: .whitespaces)
             guard !stripped.isEmpty, !stripped.hasPrefix("#") else {

@@ -1294,6 +1294,16 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         _ = try maintenance.clear(confirm: true)
         let afterSecondClear = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
         XCTAssertEqual(afterSecondClear, afterFirstClear)
+
+        // CRLF markdown files must also be detected by status() and scrubbed cleanly by clear().
+        let crlfMarkdown = initialMarkdown.replacingOccurrences(of: "\n", with: "\r\n")
+        try Data(crlfMarkdown.utf8).write(to: lexicalMarkdownURL)
+        let crlfStatus = maintenance.status()
+        XCTAssertTrue(crlfStatus.lexicalProfile.containsAcceptedAISummary)
+        _ = try maintenance.clear(confirm: true)
+        let afterCRLFClear = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
+        XCTAssertEqual(afterCRLFClear, afterFirstClear)
+        XCTAssertFalse(maintenance.status().lexicalProfile.containsAcceptedAISummary)
     }
 }
 
