@@ -246,19 +246,28 @@ final class PrefixContinuationEngineTests: XCTestCase {
     func testSecretContinuationReturnsEmptyAndDoesNotCallProvider() async {
         let provider = RecordingContinuationProvider()
         let engine = PrefixContinuationEngine(provider: provider)
-        let continuations = await engine.continuations(
-            for: LockedPrefix(
-                text: "API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
-                rawInput: "API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
-                candidateID: "test"
-            ),
-            context: InputContext(rawInput: "API_KEY=sk-abcdefghijklmnopqrstuvwxyz", locale: .mixed),
-            lengthLevel: .medium
-        )
-        let requests = await provider.requests
+        let secretInputs = [
+            "API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            "eyAiYWxnIjogIkhTMjU2IiwgInR5cCI6ICJKV1QiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            "eyAKICJhbGciOiAiUlMyNTYiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12"
+        ]
 
+        for input in secretInputs {
+            let continuations = await engine.continuations(
+                for: LockedPrefix(
+                    text: input,
+                    rawInput: input,
+                    candidateID: "test"
+                ),
+                context: InputContext(rawInput: input, locale: .mixed),
+                lengthLevel: .medium
+            )
+            XCTAssertTrue(continuations.isEmpty, "\(input) must not produce continuations")
+        }
+
+        let requests = await provider.requests
         XCTAssertTrue(requests.isEmpty)
-        XCTAssertTrue(continuations.isEmpty)
     }
 
     func testNilContextSecretLockedPrefixReturnsEmptyAndDoesNotCallProvider() async {
@@ -269,7 +278,11 @@ final class PrefixContinuationEngineTests: XCTestCase {
             "sk-abcdefghijklmnopqrstuvwxyz123456",
             "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
             "API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
-            "https://example.com/callback?token=abcdef123456"
+            "https://example.com/callback?token=abcdef123456",
+            // Whitespace-padded JWT header: { "alg": "HS256", "typ": "JWT" } (starts with eyAi)
+            "eyAiYWxnIjogIkhTMjU2IiwgInR5cCI6ICJKV1QiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            // Multi-line JWT header: {\n  "alg": "RS256"\n} (starts with ewog)
+            "ewogICJhbGciOiAiUlMyNTYiCn0.eyJzdWIiOiIxMjM0NTYifQ.signature12"
         ]
 
         for prefix in secretPrefixes {

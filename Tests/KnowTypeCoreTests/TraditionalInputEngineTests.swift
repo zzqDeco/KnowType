@@ -409,4 +409,31 @@ final class TraditionalInputEngineTests: XCTestCase {
         )
         XCTAssertEqual(candidates.first?.text, "你是谁")
     }
+
+    func testSpacedInputPreservesCapitalizedNamesWithoutCompactSplitting() {
+        let engine = TraditionalInputEngine()
+
+        let shanghaiCandidates = engine.candidates(for: "wo Shanghai", preserveCapitalizedPinyin: true)
+        XCTAssertEqual(shanghaiCandidates.first?.text, "我 Shanghai")
+        XCTAssertFalse(shanghaiCandidates.map(\.text).contains("我 Shang 还"))
+
+        let aliceCandidates = engine.candidates(for: "wo Alice", preserveCapitalizedPinyin: true)
+        XCTAssertEqual(aliceCandidates.first?.text, "我 Alice")
+
+        let ninaCandidates = engine.candidates(for: "wo Nina", preserveCapitalizedPinyin: true)
+        XCTAssertEqual(ninaCandidates.first?.text, "我 Nina")
+
+        let standaloneShanghai = engine.candidates(for: "Shanghai", preserveCapitalizedPinyin: true)
+        XCTAssertTrue(standaloneShanghai.isEmpty)
+
+        // Lowercase compact components in spaced input still segment normally.
+        XCTAssertEqual(engine.candidates(for: "wo nishishei", preserveCapitalizedPinyin: true).first?.text, "我你是谁")
+        XCTAssertEqual(engine.candidates(for: "ni xianz", preserveCapitalizedPinyin: true).first?.text, "你现在")
+
+        // When name preservation is disabled (e.g. zh-CN), capitalized pinyin still decodes.
+        XCTAssertEqual(
+            engine.candidates(for: "Wo nishishei", preserveCapitalizedPinyin: false).first?.text,
+            "我你是谁"
+        )
+    }
 }

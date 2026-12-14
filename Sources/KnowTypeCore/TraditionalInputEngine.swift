@@ -143,6 +143,7 @@ public struct TraditionalInputEngine: Sendable {
         var budget = ParseBudget(remainingSteps: queryOptions.maxParseStates)
         let parsed = tokenizations(
             for: trimmed,
+            preserveCapitalizedPinyin: preserveCapitalizedPinyin,
             maxPaths: queryOptions.maxTokenizationPaths
         ).flatMap { tokens in
             var memo: [Int: [ParseState]] = [:]
@@ -184,6 +185,7 @@ public struct TraditionalInputEngine: Sendable {
         var allCandidates: [TraditionalInputCandidate] = []
         for tokens in tokenizations(
             for: rawInput,
+            preserveCapitalizedPinyin: preserveCapitalizedPinyin,
             maxPaths: queryOptions.maxTokenizationPaths
         ) {
             guard let startIndex = tokens.firstIndex(where: { token in
@@ -294,7 +296,11 @@ public struct TraditionalInputEngine: Sendable {
         }
 
         let queryOptions = options ?? TraditionalInputQueryOptions()
-        let tokenPaths = tokenizations(for: trimmed, maxPaths: queryOptions.maxTokenizationPaths)
+        let tokenPaths = tokenizations(
+            for: trimmed,
+            preserveCapitalizedPinyin: preserveCapitalizedPinyin,
+            maxPaths: queryOptions.maxTokenizationPaths
+        )
         let localCandidates = candidates(
             for: trimmed,
             preserveCapitalizedPinyin: preserveCapitalizedPinyin,
@@ -322,7 +328,11 @@ public struct TraditionalInputEngine: Sendable {
         )
     }
 
-    private func tokenizations(for rawInput: String, maxPaths: Int = 16) -> [[InputToken]] {
+    private func tokenizations(
+        for rawInput: String,
+        preserveCapitalizedPinyin: Bool,
+        maxPaths: Int = 16
+    ) -> [[InputToken]] {
         let separated = rawComponents(in: rawInput)
 
         if separated.count > 1 {
@@ -331,6 +341,7 @@ public struct TraditionalInputEngine: Sendable {
                 let componentPaths = tokenizations(
                     forComponent: component.surface,
                     rawRange: component.rawRange,
+                    preserveCapitalizedPinyin: preserveCapitalizedPinyin,
                     allowCompactSegmentation: true,
                     allowSingleTokenFallback: true,
                     isLastSpacedComponent: index == separated.count - 1,
@@ -361,6 +372,7 @@ public struct TraditionalInputEngine: Sendable {
         return tokenizations(
             forComponent: token.surface,
             rawRange: token.rawRange,
+            preserveCapitalizedPinyin: preserveCapitalizedPinyin,
             allowCompactSegmentation: true,
             allowSingleTokenFallback: false,
             isLastSpacedComponent: true,
@@ -371,6 +383,7 @@ public struct TraditionalInputEngine: Sendable {
     private func tokenizations(
         forComponent token: String,
         rawRange: TextRange,
+        preserveCapitalizedPinyin: Bool,
         allowCompactSegmentation: Bool,
         allowSingleTokenFallback: Bool,
         isLastSpacedComponent: Bool,
@@ -380,6 +393,16 @@ public struct TraditionalInputEngine: Sendable {
             return [[InputToken(
                 surface: token,
                 normalized: token,
+                rawRange: rawRange,
+                isTypoNormalized: false,
+                isPartial: false
+            )]]
+        }
+
+        if preserveCapitalizedPinyin && isCapitalizedASCIIWord(token) {
+            return [[InputToken(
+                surface: token,
+                normalized: token.lowercased(),
                 rawRange: rawRange,
                 isTypoNormalized: false,
                 isPartial: false

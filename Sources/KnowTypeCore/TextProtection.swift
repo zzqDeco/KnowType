@@ -135,7 +135,10 @@ public enum TextProtection {
         TextProtectionRegexPattern(#"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b"#, reason: "secret_github_token"),
         TextProtectionRegexPattern(#"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#, reason: "secret_github_token"),
         TextProtectionRegexPattern(#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, reason: "secret_aws_key"),
-        TextProtectionRegexPattern(#"\beyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b"#, reason: "secret_jwt"),
+        TextProtectionRegexPattern(
+            #"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,}={0,2}\.(?:[A-Za-z0-9_-]*={0,2}\.[A-Za-z0-9_-]{8,}={0,2}\.[A-Za-z0-9_-]{2,}={0,2}\.[A-Za-z0-9_-]{8,}={0,2}|[A-Za-z0-9_-]{2,}={0,2}\.[A-Za-z0-9_-]{8,}={0,2})(?![A-Za-z0-9_-])"#,
+            reason: "secret_jwt"
+        ),
         TextProtectionRegexPattern(
             #"(?i)(?:^|[^A-Za-z0-9_-])['"]?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret)['"]?\s*(?::=|:(?!=)|=(?!=))\s*(?:"(?=[^"\r\n]*\S)(?:[^"\\\r\n]|\\.){4,}"?|'(?=[^'\r\n]*\S)(?:[^'\\\r\n]|\\.){4,}'?|(?!(?:true|false|null|none|nil)(?:$|[\s,;}\])]))[^'"\s]{4,})"#,
             reason: "secret_assignment"
@@ -695,6 +698,44 @@ public enum TextProtection {
         return false
     }
 
+    private static func isLikelyJWT(_ token: String) -> Bool {
+        let segments = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 3 || segments.count == 5 else {
+            return false
+        }
+        guard let headerData = decodeBase64URL(segments[0]),
+              let headerObject = try? JSONSerialization.jsonObject(with: headerData, options: []),
+              let header = headerObject as? [String: Any] else {
+            return false
+        }
+        if let alg = header["alg"] as? String,
+           !alg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        if let typ = header["typ"] as? String,
+           typ.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("JWT") == .orderedSame {
+            return true
+        }
+        return false
+    }
+
+    private static func decodeBase64URL(_ segment: Substring) -> Data? {
+        guard !segment.isEmpty else {
+            return nil
+        }
+        var base64 = segment
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder == 1 {
+            return nil
+        }
+        if remainder > 0 {
+            base64 += String(repeating: "=", count: 4 - remainder)
+        }
+        return Data(base64Encoded: base64)
+    }
+
     private static func ranges(matching pattern: TextProtectionRegexPattern, in text: String) -> [ProtectedRange] {
         let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
         return pattern.regex.matches(in: text, options: [], range: nsRange).compactMap { match in
@@ -706,6 +747,10 @@ public enum TextProtection {
                 String(text[range]),
                 followingText: text[range.upperBound...]
                ) {
+                return nil
+            }
+            if pattern.reason == "secret_jwt",
+               !isLikelyJWT(String(text[range])) {
                 return nil
             }
             let start = text.distance(from: text.startIndex, to: range.lowerBound)

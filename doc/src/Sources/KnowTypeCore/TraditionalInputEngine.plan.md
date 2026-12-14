@@ -7,7 +7,7 @@
 - It supports standalone syllable candidates such as `ni -> 你/尼/呢/...` and trailing partial syllables such as `nih -> 你好` while still keeping `ni` character alternatives in the candidate pool.
 - Complete syllables are not split into initial-only partial paths during compact segmentation; `fang` stays a current syllable candidate instead of becoming unrelated phrase fragments.
 - It preserves technical and code-like tokens through `TextProtection` instead of forcing them into Chinese.
-- Its capitalized-pinyin passthrough is configurable so English-name preservation can remain on for English contexts while `zh-CN` composition can decode sentence-initial pinyin such as `Wo`.
+- Its capitalized-pinyin passthrough is configurable so English-name preservation can remain on for English and mixed contexts while `zh-CN` composition can decode sentence-initial pinyin such as `Wo`. When `preserveCapitalizedPinyin` is enabled, capitalized ASCII words (such as `Shanghai`, `Alice`, `Nina`, or `Xiang`) stay unsplit as whole passthrough tokens rather than being compact-segmented into partial pinyin fragments.
 - It exposes a table-driven scheme hook; v1 includes a minimal Xiaohe double-pinyin mapping for the supported smoke tests.
 - It returns multiple prefix candidates for ambiguous entries such as `fangan`, so the candidate panel can behave like a traditional input method before AI continuation appears.
 - It attaches raw input ranges and candidate segments to outputs, allowing the input-method frontend to apply only `ni -> 你` inside `nishishei` while keeping the rest of the raw buffer composing.

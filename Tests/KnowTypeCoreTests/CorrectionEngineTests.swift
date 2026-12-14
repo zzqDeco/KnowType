@@ -589,7 +589,17 @@ final class CorrectionEngineTests: XCTestCase {
             "password='unclosed single quoted secret",
             "postgres://admin:supersecret@db.internal:5432/app",
             "redis://:secretpass@127.0.0.1:6379",
-            "https://example.com/callback?openai_api_key=abcd1234"
+            "https://example.com/callback?openai_api_key=abcd1234",
+            // Compact JWT header: {"alg":"HS256"}
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            // Whitespace-padded JWT header: { "alg": "HS256", "typ": "JWT" } (starts with eyAi)
+            "eyAiYWxnIjogIkhTMjU2IiwgInR5cCI6ICJKV1QiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature-12",
+            // Multi-line JWT header: {\n  "alg": "RS256"\n} (starts with ewog)
+            "ewogICJhbGciOiAiUlMyNTYiCn0.e30.signature12",
+            // Space-newline JWT header: { \n "alg": "RS256" } (starts with eyAK)
+            "eyAKICJhbGciOiAiUlMyNTYiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            // Leading-space JWT header:   { "alg": "ES256", "kid": "k1" } (starts with ICB7)
+            "ICB7ICJhbGciOiAiRVMyNTYiLCAia2lkIjogImsxIiB9.eyJzdWIiOiIxIn0.signature12"
         ]
 
         for secret in secretInputs {
@@ -616,6 +626,10 @@ final class CorrectionEngineTests: XCTestCase {
     func testSecretDetectionAvoidsJWTQueryAndLiteralFalsePositives() {
         let nonSecretInputs = [
             "controller.configuration.defaultValue",
+            "com.mycompanyapp.application",
+            "production.microservices.internalhost",
+            // Base64url JSON without JOSE header fields ("alg"/"typ"): { "hello": "world" }
+            "eyAiaGVsbG8iOiAid29ybGQiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12",
             "com.knowtype.inputmethod.KnowType",
             "service-prod.internal-net.example-host",
             "ssh://git@github.com/zzqDeco/KnowType",

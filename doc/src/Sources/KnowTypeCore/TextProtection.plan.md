@@ -65,8 +65,11 @@ credential detection for cloud AI hard blocks.
   app contexts do not directly produce `AI 已禁用`.
 - Secret-like detection covers credential-shaped tokens, `Bearer`/`Basic`/`Token`
   authorization headers, URL userinfo credentials (`scheme://user:pass@host`,
-  allowing passwordless `ssh://git@host` and `@` in paths), `eyJ`-anchored JWTs
-  (avoiding dotted code/bundle ID false positives), PEM/OpenSSH/PGP/SSH2 private
+  allowing passwordless `ssh://git@host` and `@` in paths), compact 3-segment
+  JWS and 5-segment JWE tokens verified by base64url-decoding the JOSE header
+  into a JSON object with a non-empty `alg` or `typ: "JWT"` (handling
+  whitespace-padded JSON headers such as `eyAi...` and `ewog...` while avoiding
+  dotted code/bundle ID false positives), PEM/OpenSSH/PGP/SSH2 private
   keys, prefixed env/camelCase credential assignments (including quoted values
   with spaces and unclosed quotes while typing, excluding unquoted literals
   `true`/`false`/`null`/`none`/`nil`), and sensitive URL query parameters
