@@ -134,10 +134,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             draft.timeoutSeconds = existingProfile.timeoutSeconds
             draft.headers = existingProfile.headers
             draft.secretName = existingProfile.secretName
-            if !ProviderProfileEditingPolicy.requiresSecret(existingProfile)
-                && !ProviderProfileEditingPolicy.acceptsOptionalSecret(existingProfile) {
-                draft.apiKey = ""
-            }
+            draft.apiKey = ""
             draft.customBodyTemplate = existingProfile.customBodyTemplate ?? ""
             draft.customResponsePath = existingProfile.customResponsePath ?? ""
         } else {
@@ -148,9 +145,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             draft.timeoutSeconds = template.timeoutSeconds
             draft.headers = template.headers
             draft.secretName = nil
-            if template.secretName == nil {
-                draft.apiKey = ""
-            }
+            draft.apiKey = ""
             draft.customBodyTemplate = template.customBodyTemplate ?? ""
             draft.customResponsePath = template.customResponsePath ?? ""
         }

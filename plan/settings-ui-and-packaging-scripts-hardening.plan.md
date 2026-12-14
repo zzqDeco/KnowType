@@ -18,12 +18,13 @@ Part of Issue #239 (tracks Issue #244).
     `inputModeViewModel.resetToDefaults()` only so it never resets AI
     continuation or candidate preferences.
   - Hardened provider draft editing: `createProfile` leaves `secretName` `nil`,
-    `changeDraftKind` restores saved transport fields and `secretName` when
-    toggling back to `existingProfile.kind` (clearing `secretName` for other
-    kinds), `ProviderProfileEditingPolicy.canReuseExistingSecret` requires a
-    non-nil saved `existingProfile.secretName`, `testSavedProfileConnection` no
-    longer mutates draft `validationErrors`, and the `Edit Profile` picker
-    renders a localized unsaved-draft tag while creating a new profile.
+    `changeDraftKind` always clears transient `draft.apiKey`, restores saved
+    transport fields and `secretName` when toggling back to
+    `existingProfile.kind` (clearing `secretName` for other kinds),
+    `ProviderProfileEditingPolicy.canReuseExistingSecret` requires a non-nil
+    saved `existingProfile.secretName`, `testSavedProfileConnection` no longer
+    mutates draft `validationErrors`, and the `Edit Profile` picker renders a
+    localized unsaved-draft tag while creating a new profile.
   - Removed `minWidth: 840` from `KnowTypePreferencePane` (now `668×560` initial
     frame with `.frame(minHeight: 480)`) and dropped redundant `.frame(minWidth: 220)`
     from `SettingsSidebarView`.
@@ -71,6 +72,9 @@ Part of Issue #239 (tracks Issue #244).
 
 ## Docs Absorbed By
 
+- [architecture.plan.md](../doc/architecture.plan.md)
+- [interfaces.plan.md](../doc/interfaces.plan.md)
+- [README.md](../README.md) & [README_CN.md](../README_CN.md)
 - [KnowTypeSettingsRootView.plan.md](../doc/src/Sources/KnowTypeSettingsUI/KnowTypeSettingsRootView.plan.md)
 - [ProviderProfilesView.plan.md](../doc/src/Sources/KnowTypeSettingsUI/ProviderProfilesView.plan.md)
 - [ProviderProfilesViewModel.plan.md](../doc/src/Sources/KnowTypeSettingsUI/ProviderProfilesViewModel.plan.md)

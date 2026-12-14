@@ -313,11 +313,11 @@ Settings connection tests:
 
 - build a transient `ProviderConfiguration` from the current draft
 - use a non-blank draft API key for the test request only
-- reuse an existing saved `secretName` value only when the draft key is blank and the saved secret still belongs to the same provider kind and endpoint credential scope
+- reuse an existing saved `secretName` value only when the draft key is blank and the saved secret still belongs to the same provider kind and endpoint credential scope (and `existingProfile.secretName != nil`)
 - fail before sending a request when a required key is missing
-- publish current field validation errors before failing an invalid test request while preserving save-only validation errors
+- publish current field validation errors before failing an invalid draft test request while preserving save-only validation errors; saved-service connection tests report errors only to `savedConnectionStatus` without mutating draft `validationErrors`
 - do not write provider JSON or mutate `SecretStore`
-- clear stale status when draft fields change
+- clear stale status when draft fields change, and clear transient `draft.apiKey` whenever `changeDraftKind` switches provider kinds (restoring saved transport fields and `secretName` when switching back to `existingProfile.kind`) so a key typed for another provider never leaks to or overwrites the saved profile's credential
 - ignore in-flight results for superseded draft/profile snapshots
 - keep transient diagnostic failures out of the persistent save/load error slot
 - preserve existing save/load errors after diagnostic success
@@ -1074,7 +1074,15 @@ the input-method menu as the primary user entry point. The localized settings
 menu item maps to `showPreferences(_:)`, which creates or reuses
 `KnowTypePreferencesWindowController` and hosts the shared SwiftUI settings root.
 The opened window uses a macOS-native sidebar/detail layout with grouped form
-rows. Settings resources resolve through `SettingsLocalization`: default UI
+rows. Settings ViewModels are constructed lazily via `@StateObject(wrappedValue:)`
+autoclosures, with `ProviderProfilesViewModel` and `RuntimePreferencesViewModel`
+owned by `KnowTypeSettingsRootView` and shared via `@ObservedObject`. Overview
+and Advanced Diagnostics share one `InstallationDiagnosticsViewModel` that loads
+`InstallationDiagnosticsStatus` off the main thread (`Task.detached` with a
+generation guard). The Input Experience page's Restore Defaults action resets
+only `InputModePreferences` (punctuation and character-width preferences) and
+leaves `InputMethodRuntimePreferences` (AI continuation and candidate settings)
+unchanged. Settings resources resolve through `SettingsLocalization`: default UI
 lookup checks `zh-Hans.lproj` first, then preferred languages, then `en.lproj`.
 Explicit English locale queries still return the English resource path. The
 input-method menu also exposes localized AI continuation, log/support folder

@@ -359,6 +359,73 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, secretName)
     }
 
+    func testTogglingKindBackClearsTransientAPIKeyEnteredForAnotherKind() async throws {
+        let cases: [(ProviderProfile, String, String)] = [
+            (
+                ProviderProfile(
+                    id: "local-chat",
+                    displayName: "Local Proxy",
+                    kind: .openAIChat,
+                    baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+                    model: "local-spark",
+                    secretName: "knowtype.provider.local-chat.credential.00000000-0000-0000-0000-000000000020",
+                    isDefault: true
+                ),
+                "sk-local-original",
+                "openai_chat"
+            ),
+            (
+                ProviderProfile(
+                    id: "custom-proxy",
+                    displayName: "Custom Proxy",
+                    kind: .customHTTP,
+                    baseURL: URL(string: "https://proxy.example.com/complete")!,
+                    model: "custom-1",
+                    secretName: "knowtype.provider.custom-proxy.credential.00000000-0000-0000-0000-000000000021",
+                    customBodyTemplate: #"{"req":{{request_json}}}"#,
+                    customResponsePath: "data.candidates",
+                    isDefault: true
+                ),
+                "sk-custom-original",
+                "custom_http"
+            )
+        ]
+
+        for (existingProfile, originalKey, providerName) in cases {
+            let secretName = try XCTUnwrap(existingProfile.secretName)
+            let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [existingProfile]))
+            let secrets = RecordingSecretStore(values: [secretName: originalKey])
+            let capture = ConfigurationRecorder()
+            let viewModel = ProviderProfilesViewModel(
+                profileStore: store,
+                secretStore: secrets,
+                connectionTester: { configuration in
+                    await capture.append(configuration)
+                    return ProviderConnectionDiagnosticResult(providerName: providerName, candidateCount: 1)
+                }
+            )
+
+            viewModel.changeDraftKind(.geminiNative)
+            viewModel.draft.apiKey = "gemini-secret"
+
+            viewModel.changeDraftKind(existingProfile.kind)
+            XCTAssertEqual(viewModel.draft.apiKey, "")
+            XCTAssertEqual(viewModel.draft.secretName, secretName)
+
+            let connected = await viewModel.testDraftConnection()
+            XCTAssertTrue(connected)
+            let testedConfigurations = await capture.configurations
+            XCTAssertEqual(testedConfigurations.count, 1)
+            XCTAssertEqual(testedConfigurations.first?.apiKey, originalKey)
+
+            XCTAssertTrue(viewModel.saveDraft())
+            XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+            XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+            XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, secretName)
+            XCTAssertEqual(try secrets.secret(named: secretName), originalKey)
+        }
+    }
+
     func testChangingCloudKindWithBlankAPIKeyRequiresNewSecret() throws {
         let existing = [
             ProviderProfile(
