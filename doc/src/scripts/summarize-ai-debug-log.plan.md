@@ -24,7 +24,8 @@
   `cooldown_active` as separate indicators. Localized unavailable reasons such
   as `AI_暂不可用` also count as unavailable without requiring English text.
 - Transport samples are drawn from diagnostic metadata fields only and never
-  echo the original log line.
+  echo the original log line. Passing `--sample-limit 0` selects no samples and
+  renders `none`.
 
 ## Tests
 

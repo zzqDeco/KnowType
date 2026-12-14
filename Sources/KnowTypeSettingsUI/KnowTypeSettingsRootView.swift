@@ -7,10 +7,12 @@ public struct KnowTypeSettingsRootView: View {
 
     public init(
         viewModel: ProviderProfilesViewModel? = nil,
-        runtimePreferencesViewModel: RuntimePreferencesViewModel = RuntimePreferencesViewModel()
+        runtimePreferencesViewModel: RuntimePreferencesViewModel? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel ?? Self.makeProviderProfilesViewModel())
-        _runtimePreferencesViewModel = StateObject(wrappedValue: runtimePreferencesViewModel)
+        _runtimePreferencesViewModel = StateObject(
+            wrappedValue: runtimePreferencesViewModel ?? RuntimePreferencesViewModel()
+        )
     }
 
     public var body: some View {

@@ -13,6 +13,20 @@ FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 PLIST_BUDDY="/usr/libexec/PlistBuddy"
 RIME_VENDOR_DIR="${KNOWTYPE_RIME_VENDOR_DIR:-$ROOT_DIR/Vendor/Rime}"
 
+copy_swiftpm_resource_bundle() {
+  local bundle_name="$1"
+  local source_path="$BIN_DIR/$bundle_name"
+  local destination_path="$CONTENTS_DIR/Resources/$bundle_name"
+
+  if [[ ! -d "$source_path" ]]; then
+    echo "error: required SwiftPM resource bundle is missing: $source_path" >&2
+    exit 1
+  fi
+
+  rm -rf "$destination_path"
+  cp -R "$source_path" "$CONTENTS_DIR/Resources/"
+}
+
 usage() {
   cat <<'EOF'
 Usage: scripts/build-inputmethod-bundle.sh [--configuration debug|release] [--version X.Y.Z] [--build N]
@@ -96,10 +110,8 @@ for resource_path in "$ROOT_DIR"/Resources/InputMethod/*; do
     cp "$resource_path" "$CONTENTS_DIR/Resources/"
   fi
 done
-for resource_bundle in "$BIN_DIR"/KnowType_*.bundle; do
-  [[ -d "$resource_bundle" ]] || continue
-  cp -R "$resource_bundle" "$CONTENTS_DIR/Resources/"
-done
+copy_swiftpm_resource_bundle "KnowType_KnowTypeCore.bundle"
+copy_swiftpm_resource_bundle "KnowType_KnowTypeSettingsUI.bundle"
 if [[ -d "$RIME_VENDOR_DIR/dist/lib" ]]; then
   mkdir -p "$FRAMEWORKS_DIR"
   if [[ -f "$RIME_VENDOR_DIR/dist/lib/librime.1.16.1.dylib" ]]; then
@@ -127,7 +139,7 @@ fi
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F '"' '/Apple Development/ { print $2; exit }')"
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F '"' '/Apple Development/ { print $2; exit }' || true)"
 fi
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 codesign --force --deep --sign "$SIGN_IDENTITY" "$BUNDLE_DIR" >/dev/null

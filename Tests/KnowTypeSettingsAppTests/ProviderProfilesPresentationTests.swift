@@ -486,6 +486,84 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             "最近错误"
         )
     }
+
+    func testOverviewPresentationShowsCheckingStateWhenDiagnosticsStatusIsNil() {
+        let presentation = SettingsOverviewPresentation(
+            profiles: [],
+            selectedProfileID: nil,
+            runtimePreferences: .standard,
+            totalLoadedEntryCount: 0,
+            diagnosticsStatus: nil,
+            preferredLanguages: ["zh-Hans-CN"]
+        )
+
+        XCTAssertEqual(
+            presentation.statusRows.first { $0.label == "输入法" }?.value,
+            "正在检查..."
+        )
+        XCTAssertEqual(
+            SettingsLocalization.string("settings.overview.input.checking", localeIdentifier: "en"),
+            "Checking..."
+        )
+    }
+
+    func testUnsavedDraftListItemPresentationIncludesLocalizedUnsavedLabel() {
+        var draft = ProviderProfileDraft(profile: ProviderProfileTemplates.defaultProfile(kind: .openAIResponses))
+        draft.displayName = "Draft Responses"
+
+        let presentation = ProviderProfileListItemPresentation(
+            unsavedDraft: draft,
+            preferredLanguages: ["zh-Hans-CN"]
+        )
+        XCTAssertEqual(presentation.id, draft.id)
+        XCTAssertEqual(presentation.title, "Draft Responses (未保存)")
+        XCTAssertEqual(presentation.subtitle, "openai_responses")
+
+        draft.displayName = "   "
+        let fallbackPresentation = ProviderProfileListItemPresentation(
+            unsavedDraft: draft,
+            preferredLanguages: ["zh-Hans-CN"]
+        )
+        XCTAssertEqual(fallbackPresentation.title, "openai_responses (未保存)")
+        XCTAssertEqual(
+            SettingsLocalization.string("settings.provider.unsavedDraft", localeIdentifier: "en"),
+            "Unsaved"
+        )
+    }
+
+    func testSettingsViewsAvoidEagerInitSyncDiagnosticsAndCrossSectionResets() throws {
+        let rootURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let rootViewSource = try String(
+            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/KnowTypeSettingsRootView.swift"),
+            encoding: .utf8
+        )
+        let profilesViewSource = try String(
+            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/ProviderProfilesView.swift"),
+            encoding: .utf8
+        )
+        let preferencePaneSource = try String(
+            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypePreferencePane/KnowTypePreferencePane.swift"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(rootViewSource.contains("runtimePreferencesViewModel: RuntimePreferencesViewModel? = nil"))
+        XCTAssertFalse(rootViewSource.contains("runtimePreferencesViewModel: RuntimePreferencesViewModel = RuntimePreferencesViewModel()"))
+
+        XCTAssertTrue(profilesViewSource.contains("lexiconViewModel: LexiconSettingsViewModel? = nil"))
+        XCTAssertTrue(profilesViewSource.contains("inputModeViewModel: InputModePreferencesViewModel? = nil"))
+        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel"))
+        XCTAssertFalse(profilesViewSource.contains("@State private var status = InstallationDiagnosticsStatus()"))
+        XCTAssertFalse(profilesViewSource.contains("runtimePreferencesViewModel.resetToDefaults()"))
+        XCTAssertFalse(profilesViewSource.contains(".frame(minWidth: 220)"))
+        XCTAssertTrue(profilesViewSource.contains("ProviderProfileListItemPresentation(unsavedDraft: viewModel.draft)"))
+
+        XCTAssertFalse(preferencePaneSource.contains("minWidth: 840"))
+        XCTAssertTrue(preferencePaneSource.contains("width: 668, height: 560"))
+        XCTAssertTrue(preferencePaneSource.contains(".frame(minHeight: 480)"))
+    }
 }
 
 private func makeLocalizationBundle(

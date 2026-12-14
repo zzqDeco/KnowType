@@ -230,9 +230,200 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.draft.baseURL, "https://generativelanguage.googleapis.com")
         XCTAssertEqual(viewModel.draft.model, "gemini-3.5-flash")
         XCTAssertTrue(viewModel.draft.headers.isEmpty)
-        XCTAssertEqual(viewModel.draft.secretName, "knowtype.openai_chat.apiKey")
+        XCTAssertNil(viewModel.draft.secretName)
         XCTAssertEqual(viewModel.draft.customBodyTemplate, "")
         XCTAssertEqual(viewModel.draft.customResponsePath, "")
+    }
+
+    func testCreateProfileLeavesSecretNameNilForAllProviderKinds() {
+        let store = CapturingProfileStore(file: ProviderProfilesFile())
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+
+        for kind in ProviderKind.allCases {
+            viewModel.createProfile(kind: kind)
+            XCTAssertNil(viewModel.draft.secretName, "New unsaved \(kind.rawValue) draft must not invent a secretName")
+        }
+    }
+
+    func testTogglingKindBackToExistingLocalOpenAIChatPreservesTransportFieldsAndKeychainSecret() throws {
+        let secretName = "knowtype.provider.local-chat.credential.00000000-0000-0000-0000-000000000010"
+        let existing = [
+            ProviderProfile(
+                id: "local-chat",
+                displayName: "Local Proxy",
+                kind: .openAIChat,
+                baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+                model: "local-spark",
+                timeoutSeconds: 42,
+                headers: ["X-Proxy-Mode": "fast"],
+                secretName: secretName,
+                isDefault: true
+            )
+        ]
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
+        let secrets = RecordingSecretStore(values: [secretName: "sk-local-proxy"])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
+
+        viewModel.changeDraftKind(.ollamaNative)
+        XCTAssertNil(viewModel.draft.secretName)
+        XCTAssertEqual(viewModel.draft.apiKey, "")
+
+        viewModel.changeDraftKind(.openAIChat)
+        XCTAssertEqual(viewModel.draft.baseURL, "http://127.0.0.1:8317/v1")
+        XCTAssertEqual(viewModel.draft.model, "local-spark")
+        XCTAssertEqual(viewModel.draft.timeoutSeconds, 42)
+        XCTAssertEqual(viewModel.draft.headers, ["X-Proxy-Mode": "fast"])
+        XCTAssertEqual(viewModel.draft.secretName, secretName)
+
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, secretName)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-local-proxy")
+    }
+
+    func testTogglingKindBackToExistingCustomHTTPPreservesTemplateAndKeychainSecret() throws {
+        let secretName = "knowtype.provider.proxy.credential.00000000-0000-0000-0000-000000000011"
+        let existing = [
+            ProviderProfile(
+                id: "proxy",
+                displayName: "Custom Proxy",
+                kind: .customHTTP,
+                baseURL: URL(string: "https://proxy.example.com/complete")!,
+                model: "custom-1",
+                timeoutSeconds: 33,
+                headers: ["X-Tenant": "knowtype"],
+                secretName: secretName,
+                customBodyTemplate: #"{"req":{{request_json}}}"#,
+                customResponsePath: "data.candidates",
+                isDefault: true
+            )
+        ]
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
+        let secrets = RecordingSecretStore(values: [secretName: "sk-custom-proxy"])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
+
+        viewModel.changeDraftKind(.geminiNative)
+        XCTAssertNil(viewModel.draft.secretName)
+
+        viewModel.changeDraftKind(.customHTTP)
+        XCTAssertEqual(viewModel.draft.baseURL, "https://proxy.example.com/complete")
+        XCTAssertEqual(viewModel.draft.model, "custom-1")
+        XCTAssertEqual(viewModel.draft.timeoutSeconds, 33)
+        XCTAssertEqual(viewModel.draft.headers, ["X-Tenant": "knowtype"])
+        XCTAssertEqual(viewModel.draft.secretName, secretName)
+        XCTAssertEqual(viewModel.draft.customBodyTemplate, #"{"req":{{request_json}}}"#)
+        XCTAssertEqual(viewModel.draft.customResponsePath, "data.candidates")
+
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, secretName)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-custom-proxy")
+    }
+
+    func testTogglingKindBackToExistingRemoteOpenAIChatPreservesSecretAndSavesWithoutReentry() throws {
+        let secretName = "knowtype.provider.remote.credential.00000000-0000-0000-0000-000000000012"
+        let existing = [
+            ProviderProfile(
+                id: "remote",
+                displayName: "Remote Chat",
+                kind: .openAIChat,
+                baseURL: URL(string: "https://openrouter.ai/api/v1")!,
+                model: "openai/gpt-4.1-mini",
+                timeoutSeconds: 25,
+                headers: ["HTTP-Referer": "https://knowtype.local"],
+                secretName: secretName,
+                isDefault: true
+            )
+        ]
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
+        let secrets = RecordingSecretStore(values: [secretName: "sk-remote"])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
+
+        viewModel.changeDraftKind(.anthropicMessages)
+        XCTAssertNil(viewModel.draft.secretName)
+
+        viewModel.changeDraftKind(.openAIChat)
+        XCTAssertEqual(viewModel.draft.baseURL, "https://openrouter.ai/api/v1")
+        XCTAssertEqual(viewModel.draft.model, "openai/gpt-4.1-mini")
+        XCTAssertEqual(viewModel.draft.timeoutSeconds, 25)
+        XCTAssertEqual(viewModel.draft.headers, ["HTTP-Referer": "https://knowtype.local"])
+        XCTAssertEqual(viewModel.draft.secretName, secretName)
+
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, secretName)
+    }
+
+    func testTogglingKindBackClearsTransientAPIKeyEnteredForAnotherKind() async throws {
+        let cases: [(ProviderProfile, String, String)] = [
+            (
+                ProviderProfile(
+                    id: "local-chat",
+                    displayName: "Local Proxy",
+                    kind: .openAIChat,
+                    baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+                    model: "local-spark",
+                    secretName: "knowtype.provider.local-chat.credential.00000000-0000-0000-0000-000000000020",
+                    isDefault: true
+                ),
+                "sk-local-original",
+                "openai_chat"
+            ),
+            (
+                ProviderProfile(
+                    id: "custom-proxy",
+                    displayName: "Custom Proxy",
+                    kind: .customHTTP,
+                    baseURL: URL(string: "https://proxy.example.com/complete")!,
+                    model: "custom-1",
+                    secretName: "knowtype.provider.custom-proxy.credential.00000000-0000-0000-0000-000000000021",
+                    customBodyTemplate: #"{"req":{{request_json}}}"#,
+                    customResponsePath: "data.candidates",
+                    isDefault: true
+                ),
+                "sk-custom-original",
+                "custom_http"
+            )
+        ]
+
+        for (existingProfile, originalKey, providerName) in cases {
+            let secretName = try XCTUnwrap(existingProfile.secretName)
+            let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [existingProfile]))
+            let secrets = RecordingSecretStore(values: [secretName: originalKey])
+            let capture = ConfigurationRecorder()
+            let viewModel = ProviderProfilesViewModel(
+                profileStore: store,
+                secretStore: secrets,
+                connectionTester: { configuration in
+                    await capture.append(configuration)
+                    return ProviderConnectionDiagnosticResult(providerName: providerName, candidateCount: 1)
+                }
+            )
+
+            viewModel.changeDraftKind(.geminiNative)
+            viewModel.draft.apiKey = "gemini-secret"
+
+            viewModel.changeDraftKind(existingProfile.kind)
+            XCTAssertEqual(viewModel.draft.apiKey, "")
+            XCTAssertEqual(viewModel.draft.secretName, secretName)
+
+            let connected = await viewModel.testDraftConnection()
+            XCTAssertTrue(connected)
+            let testedConfigurations = await capture.configurations
+            XCTAssertEqual(testedConfigurations.count, 1)
+            XCTAssertEqual(testedConfigurations.first?.apiKey, originalKey)
+
+            XCTAssertTrue(viewModel.saveDraft())
+            XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+            XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+            XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, secretName)
+            XCTAssertEqual(try secrets.secret(named: secretName), originalKey)
+        }
     }
 
     func testChangingCloudKindWithBlankAPIKeyRequiresNewSecret() throws {
@@ -1386,6 +1577,49 @@ final class ProviderProfilesViewModelTests: XCTestCase {
 
         XCTAssertEqual(viewModel.savedConnectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
         XCTAssertEqual(viewModel.draftConnectionStatus, .failure("请先修复校验错误再测试连接。"))
+    }
+
+    func testSavedProfileConnectionDoesNotMutateDraftValidationErrors() async throws {
+        let validDefault = ProviderProfile(
+            id: "default",
+            displayName: "Default",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "spark",
+            isDefault: true
+        )
+        let invalidSaved = ProviderProfile(
+            id: "invalid-saved",
+            displayName: " ",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8318/v1")!,
+            model: "spark"
+        )
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: CapturingProfileStore(file: ProviderProfilesFile(profiles: [validDefault, invalidSaved])),
+            secretStore: RecordingSecretStore(),
+            connectionTester: { _ in
+                ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
+            }
+        )
+
+        // 1. Failing saved profile validation must not pollute a clean draft's validationErrors.
+        XCTAssertTrue(viewModel.validationErrors.isEmpty)
+        let invalidSavedResult = await viewModel.testSavedProfileConnection(id: invalidSaved.id)
+        XCTAssertFalse(invalidSavedResult)
+        XCTAssertEqual(viewModel.savedConnectionStatus, .failure("显示名称不能为空。"))
+        XCTAssertTrue(viewModel.validationErrors.isEmpty)
+
+        // 2. Passing saved profile test must not wipe out existing draft validationErrors.
+        viewModel.draft.baseURL = "not a url"
+        let draftResult = await viewModel.testDraftConnection()
+        XCTAssertFalse(draftResult)
+        let expectedDraftErrors = viewModel.validationErrors
+        XCTAssertFalse(expectedDraftErrors.isEmpty)
+
+        let validSavedResult = await viewModel.testSavedProfileConnection(id: validDefault.id)
+        XCTAssertTrue(validSavedResult)
+        XCTAssertEqual(viewModel.validationErrors, expectedDraftErrors)
     }
 
     func testConnectionTestUsesTransientDraftAPIKeyWithoutPersistingIt() async throws {

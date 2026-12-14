@@ -9,6 +9,7 @@ source "$SCRIPTS_DIR/lib/inputmethod-installation.sh"
 DRY_RUN=0
 BACKUP_ENABLED=1
 PURGE_BACKUPS=0
+INPUTSOURCE_TOOL=""
 
 usage() {
   cat <<'EOF'
@@ -67,6 +68,8 @@ if (( DRY_RUN == 0 )); then
   "$INPUTSOURCE_TOOL" switch-away \
     --prefix "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
     --fallback-id "$KNOWTYPE_FALLBACK_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
+  "$INPUTSOURCE_TOOL" disable \
+    --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
   killall KnowTypeInputMethodApp 2>/dev/null || true
 fi
 
@@ -110,12 +113,17 @@ elif [[ -d "$BACKUP_ROOT" ]]; then
 fi
 
 if (( DRY_RUN == 0 )); then
-  INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+  if [[ -z "$INPUTSOURCE_TOOL" ]]; then
+    INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+  fi
   "$INPUTSOURCE_TOOL" repair-preferences \
     --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
     --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
     --include-history \
     --remove-parent-anchor >/dev/null 2>&1 || true
+  killall cfprefsd 2>/dev/null || true
+  killall TextInputMenuAgent 2>/dev/null || true
+  killall TextInputSwitcher 2>/dev/null || true
 fi
 
 if (( bundle_count == 0 )); then

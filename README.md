@@ -166,6 +166,9 @@ path). It opens a macOS-native sidebar and grouped settings window that defaults
 to a user-facing Overview for input-method, AI continuation, lexicon, and
 privacy status. Provider details, Base URL, Custom HTTP, logs, and local paths
 live under AI advanced configuration or the Advanced troubleshooting page.
+In the Input Experience page, **Restore Defaults** resets only punctuation and
+character-width preferences without changing AI continuation or candidate
+settings.
 Simplified Chinese is the default copy; English resources remain available for
 explicit English locale queries and missing-key fallback. The local install does not
 install a standalone settings app. The default install removes any stale local compatibility

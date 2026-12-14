@@ -82,13 +82,17 @@ current_app_staging_dir=""
 restore_prefpane_staging_dir=""
 backup_materialized_dir=""
 provider_storage_downgraded=0
+inputsource_tool=""
 provider_profile_tool=""
 
-provider_profile_tool_path() {
-  if [[ -z "$provider_profile_tool" ]]; then
-    provider_profile_tool="$(knowtype_inputsource_tool "$ROOT_DIR")"
+ensure_provider_profile_tool() {
+  if [[ -z "$provider_profile_tool" && -n "$inputsource_tool" && -x "$inputsource_tool" ]]; then
+    provider_profile_tool="$inputsource_tool"
   fi
-  printf '%s\n' "$provider_profile_tool"
+  if [[ -z "$provider_profile_tool" ]]; then
+    provider_profile_tool="$(knowtype_inputsource_tool "$ROOT_DIR")" || return 1
+  fi
+  [[ -x "$provider_profile_tool" ]]
 }
 
 cleanup_restore_staging() {
@@ -172,11 +176,11 @@ prepare_provider_storage_for_restored_app() {
 
   current_generation="$(provider_storage_generation_for_bundle "$target_path" || true)"
   if [[ "$current_generation" =~ ^[0-9]+$ ]] && (( current_generation >= 2 )); then
-    provider_tool="$(provider_profile_tool_path)"
-    if [[ ! -x "$provider_tool" ]]; then
+    if ! ensure_provider_profile_tool; then
       echo "error: provider profile helper is unavailable for storage downgrade" >&2
       return 1
     fi
+    provider_tool="$provider_profile_tool"
     output=""
     if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
       [[ -n "$output" ]] && printf '%s\n' "$output" >&2
@@ -212,7 +216,11 @@ migrate_provider_storage_for_restored_app() {
   if [[ ! "$restored_generation" =~ ^[0-9]+$ ]] || (( restored_generation < 2 )); then
     return 0
   fi
-  if ! knowtype_migrate_provider_storage_for_bundle "$target_path" "$(provider_profile_tool_path)"; then
+  if ! ensure_provider_profile_tool; then
+    echo "error: provider profile helper is unavailable for migration" >&2
+    return 1
+  fi
+  if ! knowtype_migrate_provider_storage_for_bundle "$target_path" "$provider_profile_tool"; then
     echo "error: provider profile migration failed; refusing to finalize the generation-2 rollback" >&2
     return 1
   fi
@@ -228,7 +236,9 @@ restore_current_app_after_failed_provider_migration() {
   [[ -d "$previous_app" ]] || return 1
   previous_generation="$(provider_storage_generation_for_bundle "$previous_app" || true)"
   if [[ ! "$previous_generation" =~ ^[0-9]+$ ]] || (( previous_generation < 2 )); then
-    provider_tool="$(provider_profile_tool_path)"
+    if ensure_provider_profile_tool; then
+      provider_tool="$provider_profile_tool"
+    fi
     if [[ ! -x "$provider_tool" ]] ||
        ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
       [[ -n "$output" ]] && printf '%s\n' "$output" >&2
@@ -259,7 +269,9 @@ reapply_provider_migration_after_abandoned_rollback() {
   if (( provider_storage_downgraded != 1 )); then
     return 0
   fi
-  provider_tool="$(provider_profile_tool_path)"
+  if ensure_provider_profile_tool; then
+    provider_tool="$provider_profile_tool"
+  fi
   if [[ -x "$provider_tool" ]] && "$provider_tool" migrate-provider-profiles >/dev/null 2>&1; then
     provider_storage_downgraded=0
     return 0
@@ -393,6 +405,7 @@ require_input_method_host_stopped
 
 inputsource_tool=""
 if inputsource_tool="$(knowtype_inputsource_tool "$ROOT_DIR" 2>/dev/null)"; then
+  provider_profile_tool="$inputsource_tool"
   switch_args=(
     switch-away
     --prefix "$KNOWTYPE_PARENT_INPUT_SOURCE_ID"

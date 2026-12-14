@@ -52,7 +52,9 @@ uninstall scripts.
   `install-state.json`. The running-host check matches the full process command
   basename rather than a truncated process name.
 - Rollback never executes the restored bundle's main IMK executable directly;
-  provider compatibility and TIS bootstrap both stay in the standalone helper.
+  provider compatibility and TIS bootstrap both stay in the standalone helper,
+  cached once in the parent shell via `ensure_provider_profile_tool` and reused
+  across switch-away, provider storage downgrade/migration, and bootstrap.
 - Rollback does not start the restored input-method host or initialize Rime user
   data; the user still verifies real typing after selecting KnowType manually.
 

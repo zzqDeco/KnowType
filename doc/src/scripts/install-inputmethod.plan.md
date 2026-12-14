@@ -101,7 +101,14 @@ Installs the locally built KnowType input method bundle into
   fails after quiescing, the failure trap re-registers/re-enables the existing
   canonical install, unregisters non-canonical LaunchServices records, and
   repairs scoped preferences. A failed local build or bad release archive must
-  not leave the previously working input source disabled.
+  not leave the previously working input source disabled. Once `TARGET_REPLACED=1`
+  is set without a verified backup, failed-install recovery refuses to register
+  the unverified replacement bundle.
+- Non-dry-run `--from-bundle` installs stage the source bundle into
+  `SOURCE_TEMP_DIR` before removing existing or duplicate bundles under
+  `~/Library/Input Methods/`.
+- `ensure_inputsource_tool` resolves and caches `INPUTSOURCE_TOOL` in the parent
+  shell so `knowtype-inputsource-tool` is resolved at most once per install.
 - Local installs inject a timestamp `CFBundleVersion` by default so
   LaunchServices and TIS do not keep reusing stale metadata from a previous
   development build with the same source-controlled version. The installer

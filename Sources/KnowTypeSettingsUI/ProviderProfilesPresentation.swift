@@ -107,7 +107,7 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
         selectedProfileID: String?,
         runtimePreferences: InputMethodRuntimePreferences,
         totalLoadedEntryCount: Int,
-        diagnosticsStatus: InstallationDiagnosticsStatus,
+        diagnosticsStatus: InstallationDiagnosticsStatus?,
         preferredLanguages: [String] = Locale.preferredLanguages
     ) {
         self.title = SettingsLocalization.string("settings.overview.title", preferredLanguages: preferredLanguages)
@@ -133,15 +133,19 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
             "settings.diagnostics.status.missing",
             preferredLanguages: preferredLanguages
         )
-        let version = diagnosticsStatus.installRows.first?.value
         let inputStatus: String
-        if let version, version != missing {
-            inputStatus = String(
-                format: SettingsLocalization.string("settings.overview.input.installed", preferredLanguages: preferredLanguages),
-                version
-            )
+        if let diagnosticsStatus {
+            let version = diagnosticsStatus.installRows.first?.value
+            if let version, version != missing {
+                inputStatus = String(
+                    format: SettingsLocalization.string("settings.overview.input.installed", preferredLanguages: preferredLanguages),
+                    version
+                )
+            } else {
+                inputStatus = SettingsLocalization.string("settings.overview.input.needsCheck", preferredLanguages: preferredLanguages)
+            }
         } else {
-            inputStatus = SettingsLocalization.string("settings.overview.input.needsCheck", preferredLanguages: preferredLanguages)
+            inputStatus = SettingsLocalization.string("settings.overview.input.checking", preferredLanguages: preferredLanguages)
         }
 
         let activeProfile = profiles.first(where: \.isDefault)
@@ -209,6 +213,18 @@ struct ProviderProfileListItemPresentation: Equatable, Identifiable, Sendable {
         self.id = profile.id
         self.title = profile.displayName
         self.subtitle = profile.kind.rawValue
+    }
+
+    init(unsavedDraft draft: ProviderProfileDraft, preferredLanguages: [String] = Locale.preferredLanguages) {
+        self.id = draft.id
+        let trimmedName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseTitle = trimmedName.isEmpty ? draft.kind.rawValue : trimmedName
+        let unsavedLabel = SettingsLocalization.string(
+            "settings.provider.unsavedDraft",
+            preferredLanguages: preferredLanguages
+        )
+        self.title = "\(baseTitle) (\(unsavedLabel))"
+        self.subtitle = draft.kind.rawValue
     }
 }
 

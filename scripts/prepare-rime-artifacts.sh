@@ -67,6 +67,10 @@ while (($# > 0)); do
   esac
 done
 
+while [[ "$VENDOR_DIR" != "/" && "$VENDOR_DIR" == */ ]]; do
+  VENDOR_DIR="${VENDOR_DIR%/}"
+done
+
 die() {
   echo "error: $*" >&2
   exit 1
@@ -94,13 +98,19 @@ canonical_recipe_package() {
 
 recipe_ref_for() {
   local package="$1"
+  local refs=()
   local entry
-  for entry in $RIME_DATA_RECIPE_REFS; do
-    if [[ "${entry%%=*}" == "$package" ]]; then
-      echo "${entry#*=}"
-      return 0
-    fi
-  done
+  if [[ -n "$RIME_DATA_RECIPE_REFS" ]]; then
+    IFS=$' \t\n' read -r -d '' -a refs < <(printf '%s\0' "$RIME_DATA_RECIPE_REFS") || true
+  fi
+  if ((${#refs[@]} > 0)); then
+    for entry in "${refs[@]}"; do
+      if [[ "${entry%%=*}" == "$package" ]]; then
+        echo "${entry#*=}"
+        return 0
+      fi
+    done
+  fi
   return 1
 }
 
@@ -123,23 +133,9 @@ copy_pinned_recipe_files() {
 }
 
 install_pinned_recipe() {
-  local recipe="$1"
-  local output_dir="$2"
-  local package
-  package="$(canonical_recipe_package "$recipe")"
-  local ref
-  ref="$(recipe_ref_for "$package")" || {
-    if [[ "$RIME_ALLOW_UNPINNED_DATA_RECIPES" == "1" ]]; then
-      return 1
-    fi
-    die "missing pinned ref for Rime recipe '$recipe' (canonical package '$package')"
-  }
-  if [[ "$recipe" == *:* ]]; then
-    if [[ "$RIME_ALLOW_UNPINNED_DATA_RECIPES" == "1" ]]; then
-      return 1
-    fi
-    die "pinned recipe options are not supported for '$recipe'; use a package-level recipe or set RIME_ALLOW_UNPINNED_DATA_RECIPES=1"
-  fi
+  local package="$1"
+  local ref="$2"
+  local output_dir="$3"
 
   local package_dir="$tmp_dir/pinned-recipes/${package//\//-}-$ref"
   mkdir -p "$package_dir"
@@ -182,9 +178,23 @@ install_data_recipes() {
   shift
   local unpinned=()
   local recipe
+  local package
+  local ref
   for recipe in "$@"; do
-    if ! install_pinned_recipe "$recipe" "$output_dir"; then
+    package="$(canonical_recipe_package "$recipe")"
+    if [[ "$recipe" == *:* ]]; then
+      if [[ "$RIME_ALLOW_UNPINNED_DATA_RECIPES" == "1" ]]; then
+        unpinned+=("$recipe")
+        continue
+      fi
+      die "pinned recipe options are not supported for '$recipe'; use a package-level recipe or set RIME_ALLOW_UNPINNED_DATA_RECIPES=1"
+    fi
+    if ref="$(recipe_ref_for "$package")" && [[ -n "$ref" ]]; then
+      install_pinned_recipe "$package" "$ref" "$output_dir"
+    elif [[ "$RIME_ALLOW_UNPINNED_DATA_RECIPES" == "1" ]]; then
       unpinned+=("$recipe")
+    else
+      die "missing pinned ref for Rime recipe '$recipe' (canonical package '$package')"
     fi
   done
   if ((${#unpinned[@]} > 0)); then
@@ -214,40 +224,50 @@ verify_sha256 "$RIME_ARCHIVE_SHA256" "$DOWNLOAD_DIR/$rime_archive"
 verify_sha256 "$RIME_DEPS_ARCHIVE_SHA256" "$DOWNLOAD_DIR/$rime_deps_archive"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-rime.XXXXXX")"
-trap 'rm -rf "$tmp_dir"' EXIT
+swap_stage_dir=""
+backup_vendor_dir=""
+cleanup_prepare_rime() {
+  rm -rf "$tmp_dir"
+  if [[ -n "$swap_stage_dir" && ( -e "$swap_stage_dir" || -L "$swap_stage_dir" ) ]]; then
+    rm -rf "$swap_stage_dir"
+  fi
+  if [[ -n "$backup_vendor_dir" && ( -e "$backup_vendor_dir" || -L "$backup_vendor_dir" ) ]]; then
+    rm -rf "$backup_vendor_dir"
+  fi
+  return 0
+}
+trap cleanup_prepare_rime EXIT
 mkdir -p "$tmp_dir/deps"
 tar --bzip2 -xf "$DOWNLOAD_DIR/$rime_archive" -C "$tmp_dir"
 tar --bzip2 -xf "$DOWNLOAD_DIR/$rime_deps_archive" -C "$tmp_dir/deps"
 
-rm -rf "$VENDOR_DIR"
-mkdir -p "$VENDOR_DIR"
-cp -R "$tmp_dir/dist" "$VENDOR_DIR/"
-mkdir -p "$VENDOR_DIR/share"
+staged_vendor_dir="$tmp_dir/vendor"
+mkdir -p "$staged_vendor_dir/share"
+cp -R "$tmp_dir/dist" "$staged_vendor_dir/"
 if [[ -d "$tmp_dir/deps/share/opencc" ]]; then
-  cp -R "$tmp_dir/deps/share/opencc" "$VENDOR_DIR/share/"
+  cp -R "$tmp_dir/deps/share/opencc" "$staged_vendor_dir/share/"
 fi
 
 recipes=()
 if [[ -n "$RIME_DATA_RECIPES" ]]; then
-  # Intentional word splitting: plum recipes are a space-separated list.
-  recipes=( $RIME_DATA_RECIPES )
+  IFS=$' \t\n' read -r -d '' -a recipes < <(printf '%s\0' "$RIME_DATA_RECIPES") || true
 fi
 if ((${#recipes[@]} > 0)); then
   recipe_output="$tmp_dir/recipe-output"
   mkdir -p "$recipe_output"
   install_data_recipes "$recipe_output" "${recipes[@]}"
-  cp -R "$recipe_output/." "$VENDOR_DIR/share/"
+  cp -R "$recipe_output/." "$staged_vendor_dir/share/"
 fi
 
 if [[ -n "$RIME_DEFAULT_SCHEMA" ]]; then
-  cat >"$VENDOR_DIR/share/default.custom.yaml" <<EOF
+  cat >"$staged_vendor_dir/share/default.custom.yaml" <<EOF
 patch:
   schema_list:
     - schema: $RIME_DEFAULT_SCHEMA
 EOF
 fi
 
-cat >"$VENDOR_DIR/VERSION" <<EOF
+cat >"$staged_vendor_dir/VERSION" <<EOF
 librime=${RIME_VERSION}
 git=${RIME_GIT_HASH}
 plum=${RIME_PLUM_REF}
@@ -257,5 +277,27 @@ default_schema=${RIME_DEFAULT_SCHEMA}
 rime_archive_sha256=${RIME_ARCHIVE_SHA256}
 rime_deps_archive_sha256=${RIME_DEPS_ARCHIVE_SHA256}
 EOF
+
+vendor_parent="$(dirname "$VENDOR_DIR")"
+mkdir -p "$vendor_parent"
+swap_stage_dir="$(mktemp -d "$vendor_parent/.rime-vendor-stage.XXXXXX")"
+cp -R "$staged_vendor_dir/." "$swap_stage_dir/"
+if [[ -e "$VENDOR_DIR" || -L "$VENDOR_DIR" ]]; then
+  backup_vendor_dir="$(mktemp -d "$vendor_parent/.rime-vendor-old.XXXXXX")"
+  rmdir "$backup_vendor_dir"
+  mv "$VENDOR_DIR" "$backup_vendor_dir"
+fi
+if ! mv "$swap_stage_dir" "$VENDOR_DIR"; then
+  if [[ -n "$backup_vendor_dir" && -e "$backup_vendor_dir" && ! -e "$VENDOR_DIR" ]]; then
+    mv "$backup_vendor_dir" "$VENDOR_DIR" 2>/dev/null || true
+    backup_vendor_dir=""
+  fi
+  die "failed to install staged Rime vendor directory to $VENDOR_DIR"
+fi
+swap_stage_dir=""
+if [[ -n "$backup_vendor_dir" ]]; then
+  rm -rf "$backup_vendor_dir"
+  backup_vendor_dir=""
+fi
 
 echo "$VENDOR_DIR"

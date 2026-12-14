@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import KnowTypeInputSourceSupport
 import XCTest
@@ -14,11 +15,13 @@ final class InputMethodBundleInfoTests: XCTestCase {
         )
         let package = try String(contentsOf: rootURL.appendingPathComponent("Package.swift"), encoding: .utf8)
 
-        XCTAssertTrue(script.contains(#""$BIN_DIR"/KnowType_*.bundle"#))
-        XCTAssertTrue(script.contains(#"cp -R "$resource_bundle" "$CONTENTS_DIR/Resources/""#))
+        XCTAssertFalse(script.contains(#""$BIN_DIR"/KnowType_*.bundle"#))
+        XCTAssertTrue(script.contains(#"copy_swiftpm_resource_bundle "KnowType_KnowTypeCore.bundle""#))
+        XCTAssertTrue(script.contains(#"copy_swiftpm_resource_bundle "KnowType_KnowTypeSettingsUI.bundle""#))
         XCTAssertTrue(script.contains(#"cp -R "$resource_path" "$CONTENTS_DIR/Resources/""#))
         XCTAssertTrue(smokeScriptContainsSettingsUIBundle(rootURL: rootURL))
         XCTAssertTrue(script.contains("security find-identity -v -p codesigning"))
+        XCTAssertTrue(script.contains("|| true"))
         XCTAssertTrue(script.contains("/Apple Development/"))
         XCTAssertFalse(script.contains("install_name_tool"))
         XCTAssertTrue(script.contains("Required Rime rpath is missing"))
@@ -87,6 +90,11 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(script.contains("missing pinned ref for Rime recipe"))
         XCTAssertTrue(script.contains(#"git -C "$package_dir" fetch --depth 1 origin "$ref""#))
         XCTAssertTrue(script.contains("recipe_refs=${RIME_DATA_RECIPE_REFS}"))
+        XCTAssertFalse(script.contains("if ! install_pinned_recipe"))
+        XCTAssertFalse(script.contains("recipes=( $RIME_DATA_RECIPES )"))
+        XCTAssertFalse(script.contains("for entry in $RIME_DATA_RECIPE_REFS"))
+        XCTAssertTrue(script.contains("staged_vendor_dir="))
+        XCTAssertTrue(script.contains("swap_stage_dir="))
     }
 
     func testCIWorkflowPreparesRimeArtifactsBeforeBuildTestAndSmoke() throws {
@@ -186,7 +194,13 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(script.contains(#"copy_swiftpm_resource_bundle "KnowType_KnowTypeSettingsUI.bundle""#))
         XCTAssertTrue(script.contains(#"copy_swiftpm_resource_bundle "KnowType_KnowTypeCore.bundle""#))
         XCTAssertTrue(script.contains("xcrun clang -bundle"))
+        XCTAssertTrue(script.contains("-mmacosx-version-min=13.0"))
+        XCTAssertTrue(script.contains("|| true"))
         XCTAssertTrue(script.contains(#"-Wl,-rpath,@loader_path/../Frameworks"#))
+        XCTAssertTrue(smokeScript.contains("minos 13.0"))
+        XCTAssertFalse(source.contains("minWidth: 840"))
+        XCTAssertTrue(source.contains("width: 668, height: 560"))
+        XCTAssertTrue(source.contains(".frame(minHeight: 480)"))
         XCTAssertTrue(smokeScript.contains("Contents/Frameworks/libKnowTypePreferencePane.dylib"))
         XCTAssertTrue(smokeScript.contains("Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"))
         XCTAssertTrue(smokeScript.contains("assert_file_any \"zh-Hans settings localization\""))
@@ -1067,7 +1081,7 @@ final class InputMethodBundleInfoTests: XCTestCase {
         let helperURL = rootURL.appendingPathComponent("scripts/lib/provider_endpoint_summary.py")
         let fixtureProcess = Process()
         fixtureProcess.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        fixtureProcess.arguments = [helperURL.path, "--verify-fixtures", fixtureURL.path]
+        fixtureProcess.arguments = ["-B", helperURL.path, "--verify-fixtures", fixtureURL.path]
         try fixtureProcess.run()
         fixtureProcess.waitUntilExit()
         XCTAssertEqual(fixtureProcess.terminationStatus, 0)
@@ -1109,6 +1123,208 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertFalse(textOutput.contains("api_key"))
     }
 
+    func testInstallRollbackUninstallAndHelperScriptsHardenCachingStagingAndCleanup() throws {
+        let rootURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let installScript = try String(
+            contentsOf: rootURL.appendingPathComponent("scripts/install-inputmethod.sh"),
+            encoding: .utf8
+        )
+        let rollbackScript = try String(
+            contentsOf: rootURL.appendingPathComponent("scripts/rollback-inputmethod.sh"),
+            encoding: .utf8
+        )
+        let uninstallScript = try String(
+            contentsOf: rootURL.appendingPathComponent("scripts/uninstall-inputmethod.sh"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(installScript.contains("TARGET_REPLACED=0"))
+        XCTAssertTrue(installScript.contains("TARGET_REPLACED=1"))
+        XCTAssertTrue(installScript.contains("refusing to register the unverified new input method"))
+        XCTAssertTrue(installScript.contains("ensure_inputsource_tool"))
+        XCTAssertFalse(installScript.contains("inputsource_tool_path"))
+        XCTAssertTrue(installScript.contains("knowtype-bundle-install.XXXXXX"))
+
+        XCTAssertTrue(rollbackScript.contains("ensure_provider_profile_tool"))
+        XCTAssertFalse(rollbackScript.contains("provider_profile_tool_path"))
+
+        XCTAssertTrue(uninstallScript.contains(#""$INPUTSOURCE_TOOL" disable"#))
+        XCTAssertTrue(uninstallScript.contains("killall cfprefsd"))
+        XCTAssertTrue(uninstallScript.contains("killall TextInputMenuAgent"))
+        XCTAssertTrue(uninstallScript.contains("killall TextInputSwitcher"))
+
+        // Prebuilt KNOWTYPE_INPUTSOURCE_TOOL in a read-only directory must never be re-signed.
+        let readonlyRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-readonly-tool-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: readonlyRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readonlyRoot.path)
+            try? FileManager.default.removeItem(at: readonlyRoot)
+        }
+        let fakeToolURL = readonlyRoot.appendingPathComponent("knowtype-inputsource-tool")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeToolURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fakeToolURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readonlyRoot.path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [
+            "-euo", "pipefail", "-c",
+            #"source "$1" && knowtype_inputsource_tool "$2""#,
+            "--",
+            rootURL.appendingPathComponent("scripts/lib/inputsource-tool.sh").path,
+            rootURL.path
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["KNOWTYPE_INPUTSOURCE_TOOL"] = fakeToolURL.path
+        env["CODESIGN_IDENTITY"] = "-"
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        process.environment = env
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+        try process.run()
+        process.waitUntilExit()
+        let stdout = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(process.terminationStatus, 0, "prebuilt helper must not be codesigned: \(stderr)")
+        XCTAssertEqual(stdout.trimmingCharacters(in: .whitespacesAndNewlines), fakeToolURL.path)
+    }
+
+    func testDiagnoseHandlesAppSupportOverrideNullReplacementTextMalformedJSONAndDanglingBackupSymlink() throws {
+        let rootURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let testRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnose-hardening-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: testRoot) }
+
+        let home = testRoot.appendingPathComponent("Home", isDirectory: true)
+        let customSupport = testRoot.appendingPathComponent("CustomSupport", isDirectory: true)
+        let aiDirectory = customSupport.appendingPathComponent("AI", isDirectory: true)
+        let backupsDirectory = customSupport.appendingPathComponent("Backups", isDirectory: true)
+        let bundle = testRoot.appendingPathComponent("KnowType.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: aiDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+        try makeMinimalBundle(at: bundle)
+
+        // Malformed non-dict install-state.json must not crash JSON diagnostics.
+        try Data("[]\n".utf8).write(to: customSupport.appendingPathComponent("install-state.json"))
+
+        // Provider file inside custom KNOWTYPE_APP_SUPPORT_DIR containing a null profile element.
+        try Data(
+            """
+            {"schemaVersion":2,"revision":1,"profiles":[null,{"id":"custom","displayName":"CustomSupportProvider","kind":"openAIChat","baseURL":"https://example.com/v1","model":"gpt-test","timeoutSeconds":20,"headers":{},"isDefault":true}]}
+            """.utf8
+        ).write(to: customSupport.appendingPathComponent("providers.v2.json"))
+
+        // Accepted learning JSONL with non-dict rows + summary with null fields.
+        try Data(
+            """
+            null
+            123
+            {"textHash":"abc"}
+
+            """.utf8
+        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-learning.jsonl"))
+        try Data(
+            """
+            {"acceptedCount":1,"historyHash":null,"termProfile":null,"recentAcceptedCommits":null}
+            """.utf8
+        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-summary.json"))
+
+        // Accepted feedback JSONL with replacementText: null matching Swift's empty-string hash + malformed rows.
+        let expectedFeedbackFragment = "11111111-1111-1111-1111-111111111111|abc|1:2|xx||0.5000|strong"
+        let expectedFeedbackHash = SHA256.hash(data: Data(expectedFeedbackFragment.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        try Data(
+            """
+            null
+            ["not-a-dict"]
+            {"deletedRanges":[],"deletedTexts":[],"deletedRatio":true}
+            {"deletedRanges":null,"deletedTexts":[],"deletedRatio":0.5}
+            {"acceptID":"11111111-1111-1111-1111-111111111111","acceptedTextHash":"abc","deletedRanges":[{"location":1,"length":2}],"deletedTexts":["xx"],"deletedVisibleCharacterCount":2,"deletedRatio":0.5,"strength":"strong","replacementText":null,"reason":"delete_idle"}
+
+            """.utf8
+        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl"))
+        try Data(
+            """
+            {"feedbackCount":1,"strongCount":1,"historyHash":"\(expectedFeedbackHash)","avoidTerms":null}
+            """.utf8
+        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback-summary.json"))
+
+        // Valid backup archive + invalid backup containing a dangling KnowType.app.zip symlink alongside KnowType.app.
+        let validBackupID = "20260524T000000Z-0000-0.1.0-1"
+        let validBackupDir = backupsDirectory.appendingPathComponent(validBackupID, isDirectory: true)
+        try FileManager.default.createDirectory(at: validBackupDir, withIntermediateDirectories: true)
+        try Data("zip".utf8).write(to: validBackupDir.appendingPathComponent("KnowType.app.zip"))
+        try Data(#"{"schemaVersion":2,"backupID":"\#(validBackupID)"}"#.utf8)
+            .write(to: validBackupDir.appendingPathComponent("manifest.json"))
+
+        let danglingBackupID = "20260525T000000Z-0000-0.2.0-1"
+        let danglingBackupDir = backupsDirectory.appendingPathComponent(danglingBackupID, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: danglingBackupDir.appendingPathComponent("KnowType.app", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: danglingBackupDir.appendingPathComponent("KnowType.app.zip").path,
+            withDestinationPath: "/nonexistent/knowtype-dangling-backup.zip"
+        )
+        try Data(#"{"schemaVersion":2,"backupID":"\#(danglingBackupID)"}"#.utf8)
+            .write(to: danglingBackupDir.appendingPathComponent("manifest.json"))
+
+        let scriptURL = rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh")
+        let envOverride = ["KNOWTYPE_APP_SUPPORT_DIR": customSupport.path]
+
+        let jsonOutput = try runDiagnoseJSON(
+            scriptURL: scriptURL,
+            homeURL: home,
+            bundleURL: bundle,
+            extraEnvironment: envOverride
+        )
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonOutput) as? [String: Any])
+        let backups = try XCTUnwrap(snapshot["backups"] as? [String: Any])
+        XCTAssertEqual(backups["count"] as? Int, 1)
+        let latestBackup = try XCTUnwrap(backups["latest"] as? [String: Any])
+        XCTAssertEqual(latestBackup["backupID"] as? String, validBackupID)
+
+        let userData = try XCTUnwrap(snapshot["userData"] as? [String: Any])
+        let acceptedLearning = try XCTUnwrap(userData["acceptedLearning"] as? [String: Any])
+        let feedback = try XCTUnwrap(acceptedLearning["feedback"] as? [String: Any])
+        let feedbackHistory = try XCTUnwrap(feedback["history"] as? [String: Any])
+        let feedbackSummary = try XCTUnwrap(feedback["summary"] as? [String: Any])
+        let warnings = try XCTUnwrap(acceptedLearning["warnings"] as? [String])
+
+        XCTAssertEqual(feedbackHistory["recordCount"] as? Int, 1)
+        XCTAssertEqual(feedbackHistory["historyHash"] as? String, expectedFeedbackHash)
+        XCTAssertEqual(feedbackSummary["isCurrentWithHistory"] as? Bool, true)
+        XCTAssertEqual(feedbackSummary["avoidTermCount"] as? Int, 0)
+        XCTAssertTrue(warnings.contains("invalid_history_lines:2"))
+        XCTAssertTrue(warnings.contains("invalid_feedback_history_lines:4"))
+        XCTAssertFalse(warnings.contains("feedback_summary_stale"))
+
+        let textOutput = try runDiagnoseText(
+            scriptURL: scriptURL,
+            homeURL: home,
+            bundleURL: bundle,
+            extraEnvironment: envOverride
+        )
+        XCTAssertTrue(textOutput.contains("default AI provider: CustomSupportProvider"))
+        XCTAssertTrue(textOutput.contains("accepted AI feedback: records=1"))
+        XCTAssertTrue(textOutput.contains("accepted AI feedback history has 4 invalid line(s)"))
+        XCTAssertFalse(textOutput.contains("accepted AI feedback summary is stale or missing"))
+        XCTAssertFalse(textOutput.contains("Traceback"))
+    }
+
     private func makeMinimalBundle(at bundle: URL) throws {
         let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
         let executable = contents.appendingPathComponent("MacOS/KnowTypeInputMethodApp", isDirectory: false)
@@ -1138,7 +1354,8 @@ final class InputMethodBundleInfoTests: XCTestCase {
     private func runDiagnoseJSON(
         scriptURL: URL,
         homeURL: URL,
-        bundleURL: URL
+        bundleURL: URL,
+        extraEnvironment: [String: String] = [:]
     ) throws -> Data {
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-diagnose-stdout-\(UUID().uuidString).json")
@@ -1161,6 +1378,9 @@ final class InputMethodBundleInfoTests: XCTestCase {
             .deletingLastPathComponent()
             .appendingPathComponent("knowtype-inputsource-tool")
             .path
+        for (key, value) in extraEnvironment {
+            environment[key] = value
+        }
         process.environment = environment
         let output = try FileHandle(forWritingTo: outputURL)
         let error = try FileHandle(forWritingTo: errorURL)
@@ -1181,7 +1401,8 @@ final class InputMethodBundleInfoTests: XCTestCase {
     private func runDiagnoseText(
         scriptURL: URL,
         homeURL: URL,
-        bundleURL: URL
+        bundleURL: URL,
+        extraEnvironment: [String: String] = [:]
     ) throws -> String {
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-diagnose-stdout-\(UUID().uuidString).txt")
@@ -1204,6 +1425,9 @@ final class InputMethodBundleInfoTests: XCTestCase {
             .deletingLastPathComponent()
             .appendingPathComponent("knowtype-inputsource-tool")
             .path
+        for (key, value) in extraEnvironment {
+            environment[key] = value
+        }
         process.environment = environment
         let output = try FileHandle(forWritingTo: outputURL)
         let error = try FileHandle(forWritingTo: errorURL)

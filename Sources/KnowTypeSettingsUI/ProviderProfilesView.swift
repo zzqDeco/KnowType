@@ -14,20 +14,22 @@ public struct ProviderProfilesView: View {
     @ObservedObject private var viewModel: ProviderProfilesViewModel
     @StateObject private var lexiconViewModel: LexiconSettingsViewModel
     @StateObject private var inputModeViewModel: InputModePreferencesViewModel
-    @StateObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel
+    @ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel
+    @StateObject private var diagnosticsViewModel: InstallationDiagnosticsViewModel
     @State private var selectedSection: SettingsSection = .overview
     @State private var searchText = ""
 
     public init(
         viewModel: ProviderProfilesViewModel,
-        lexiconViewModel: LexiconSettingsViewModel = LexiconSettingsViewModel(),
-        inputModeViewModel: InputModePreferencesViewModel = InputModePreferencesViewModel(),
-        runtimePreferencesViewModel: RuntimePreferencesViewModel = RuntimePreferencesViewModel()
+        lexiconViewModel: LexiconSettingsViewModel? = nil,
+        inputModeViewModel: InputModePreferencesViewModel? = nil,
+        runtimePreferencesViewModel: RuntimePreferencesViewModel
     ) {
         self.viewModel = viewModel
-        _lexiconViewModel = StateObject(wrappedValue: lexiconViewModel)
-        _inputModeViewModel = StateObject(wrappedValue: inputModeViewModel)
-        _runtimePreferencesViewModel = StateObject(wrappedValue: runtimePreferencesViewModel)
+        _lexiconViewModel = StateObject(wrappedValue: lexiconViewModel ?? LexiconSettingsViewModel())
+        _inputModeViewModel = StateObject(wrappedValue: inputModeViewModel ?? InputModePreferencesViewModel())
+        self.runtimePreferencesViewModel = runtimePreferencesViewModel
+        _diagnosticsViewModel = StateObject(wrappedValue: InstallationDiagnosticsViewModel())
     }
 
     public var body: some View {
@@ -46,6 +48,7 @@ public struct ProviderProfilesView: View {
                 viewModel: viewModel,
                 lexiconViewModel: lexiconViewModel,
                 runtimePreferencesViewModel: runtimePreferencesViewModel,
+                diagnosticsViewModel: diagnosticsViewModel,
                 selectedSection: $selectedSection
             )
         case .aiProvider:
@@ -55,8 +58,7 @@ public struct ProviderProfilesView: View {
             )
         case .input:
             InputSettingsView(
-                inputModeViewModel: inputModeViewModel,
-                runtimePreferencesViewModel: runtimePreferencesViewModel
+                inputModeViewModel: inputModeViewModel
             )
         case .candidates:
             CandidateSettingsView(viewModel: runtimePreferencesViewModel)
@@ -65,7 +67,7 @@ public struct ProviderProfilesView: View {
         case .privacy:
             PrivacySettingsView(runtimePreferencesViewModel: runtimePreferencesViewModel)
         case .advanced:
-            DiagnosticsSettingsView()
+            DiagnosticsSettingsView(diagnosticsViewModel: diagnosticsViewModel)
         }
     }
 }
@@ -89,7 +91,6 @@ private struct SettingsSidebarView: View {
             }
         }
         .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
-        .frame(minWidth: 220)
         .searchable(text: $searchText, prompt: SettingsLocalization.string("settings.search.prompt"))
     }
 }
@@ -98,8 +99,8 @@ private struct SettingsOverviewView: View {
     @ObservedObject var viewModel: ProviderProfilesViewModel
     @ObservedObject var lexiconViewModel: LexiconSettingsViewModel
     @ObservedObject var runtimePreferencesViewModel: RuntimePreferencesViewModel
+    @ObservedObject var diagnosticsViewModel: InstallationDiagnosticsViewModel
     @Binding var selectedSection: SettingsSection
-    @State private var status = InstallationDiagnosticsStatus()
 
     var body: some View {
         let presentation = SettingsOverviewPresentation(
@@ -107,7 +108,7 @@ private struct SettingsOverviewView: View {
             selectedProfileID: viewModel.selectedProfileID,
             runtimePreferences: runtimePreferencesViewModel.preferences,
             totalLoadedEntryCount: lexiconViewModel.totalLoadedEntryCount,
-            diagnosticsStatus: status
+            diagnosticsStatus: diagnosticsViewModel.status
         )
 
         SettingsForm(title: presentation.title, subtitle: presentation.subtitle) {
@@ -119,7 +120,7 @@ private struct SettingsOverviewView: View {
 
             Section(settingsString("settings.overview.section.actions")) {
                 Button {
-                    status = InstallationDiagnosticsStatus()
+                    diagnosticsViewModel.triggerRefresh()
                     selectedSection = .advanced
                 } label: {
                     Label(presentation.checkInstallActionLabel, systemImage: "stethoscope")
@@ -141,12 +142,14 @@ private struct SettingsOverviewView: View {
                 )
             }
         }
+        .task {
+            await diagnosticsViewModel.refreshIfNeeded()
+        }
     }
 }
 
 private struct InputSettingsView: View {
     @ObservedObject var inputModeViewModel: InputModePreferencesViewModel
-    @ObservedObject var runtimePreferencesViewModel: RuntimePreferencesViewModel
 
     var body: some View {
         SettingsForm(title: SettingsSection.input.title) {
@@ -163,11 +166,10 @@ private struct InputSettingsView: View {
                 LabeledContent(settingsString("settings.input.widthShortcut"), value: "Shift + Space")
                 Button {
                     inputModeViewModel.resetToDefaults()
-                    runtimePreferencesViewModel.resetToDefaults()
                 } label: {
                     Label(SettingsLocalization.string("settings.action.restoreDefaults"), systemImage: "arrow.counterclockwise")
                 }
-                if let message = inputModeViewModel.lastErrorMessage ?? runtimePreferencesViewModel.lastErrorMessage {
+                if let message = inputModeViewModel.lastErrorMessage {
                     Text(message)
                         .foregroundStyle(.red)
                 }
@@ -424,6 +426,12 @@ private struct AIProviderSettingsView: View {
 
                     if !viewModel.profiles.isEmpty {
                         Picker(settingsString("settings.provider.editProfile"), selection: editProfileSelectionBinding) {
+                            if isEditingUnsavedDraft {
+                                let unsavedItem = ProviderProfileListItemPresentation(unsavedDraft: viewModel.draft)
+
+                                Text("\(unsavedItem.title) · \(unsavedItem.subtitle)")
+                                    .tag(Optional(unsavedItem.id))
+                            }
                             ForEach(viewModel.profiles) { profile in
                                 let item = ProviderProfileListItemPresentation(profile: profile)
 
@@ -563,6 +571,14 @@ private struct AIProviderSettingsView: View {
         viewModel.profiles.first(where: \.isDefault)?.id
     }
 
+    private var isEditingUnsavedDraft: Bool {
+        guard let selectedProfileID = viewModel.selectedProfileID,
+              selectedProfileID == viewModel.draft.id else {
+            return false
+        }
+        return !viewModel.profiles.contains { $0.id == selectedProfileID }
+    }
+
     private var cloudContinuationEnabledBinding: Binding<Bool> {
         Binding(
             get: { runtimePreferencesViewModel.preferences.cloudContinuationEnabled },
@@ -640,7 +656,7 @@ private struct PrivacySettingsView: View {
 }
 
 private struct DiagnosticsSettingsView: View {
-    @State private var status = InstallationDiagnosticsStatus()
+    @ObservedObject var diagnosticsViewModel: InstallationDiagnosticsViewModel
 
     var body: some View {
         SettingsForm(title: SettingsSection.advanced.title, subtitle: settingsString("settings.advanced.subtitle")) {
@@ -662,62 +678,80 @@ private struct DiagnosticsSettingsView: View {
                 )
             }
 
-            Section(settingsString("settings.diagnostics.section.install")) {
-                ForEach(status.installRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
+            if let status = diagnosticsViewModel.status {
+                Section(settingsString("settings.diagnostics.section.install")) {
+                    ForEach(status.installRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
+                    }
+                    Button {
+                        diagnosticsViewModel.triggerRefresh()
+                    } label: {
+                        Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
+                    }
+                    .disabled(diagnosticsViewModel.isLoading)
                 }
-                Button {
-                    status = InstallationDiagnosticsStatus()
-                } label: {
-                    Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
-                }
-            }
 
-            Section(settingsString("settings.diagnostics.section.runtime")) {
-                ForEach(status.runtimeRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
-                }
-            }
-
-            Section(settingsString("settings.diagnostics.section.ai")) {
-                ForEach(status.aiRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
-                }
-            }
-
-            Section(settingsString("settings.diagnostics.section.userData")) {
-                ForEach(status.userDataRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
-                }
-            }
-
-            Section(settingsString("settings.diagnostics.section.acceptedLearning")) {
-                ForEach(status.acceptedLearningRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
-                }
-                DisclosureGroup(settingsString("settings.diagnostics.acceptedLearning.commands")) {
-                    ForEach(status.acceptedLearningCommands, id: \.self) { command in
-                        MonospacedText(command)
+                Section(settingsString("settings.diagnostics.section.runtime")) {
+                    ForEach(status.runtimeRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
                     }
                 }
-            }
 
-            Section(settingsString("settings.diagnostics.section.acceptedFeedback")) {
-                ForEach(status.acceptedFeedbackRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
+                Section(settingsString("settings.diagnostics.section.ai")) {
+                    ForEach(status.aiRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
+                    }
                 }
-            }
 
-            Section(settingsString("settings.diagnostics.section.backup")) {
-                ForEach(status.backupRows, id: \.label) { row in
-                    LabeledContent(row.label, value: row.value)
+                Section(settingsString("settings.diagnostics.section.userData")) {
+                    ForEach(status.userDataRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
+                    }
                 }
-                if let rollbackCommand = status.rollbackCommand {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(settingsString("settings.diagnostics.backup.rollbackCommand"))
+
+                Section(settingsString("settings.diagnostics.section.acceptedLearning")) {
+                    ForEach(status.acceptedLearningRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
+                    }
+                    DisclosureGroup(settingsString("settings.diagnostics.acceptedLearning.commands")) {
+                        ForEach(status.acceptedLearningCommands, id: \.self) { command in
+                            MonospacedText(command)
+                        }
+                    }
+                }
+
+                Section(settingsString("settings.diagnostics.section.acceptedFeedback")) {
+                    ForEach(status.acceptedFeedbackRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
+                    }
+                }
+
+                Section(settingsString("settings.diagnostics.section.backup")) {
+                    ForEach(status.backupRows, id: \.label) { row in
+                        LabeledContent(row.label, value: row.value)
+                    }
+                    if let rollbackCommand = status.rollbackCommand {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(settingsString("settings.diagnostics.backup.rollbackCommand"))
+                                .foregroundStyle(.secondary)
+                            MonospacedText(rollbackCommand)
+                        }
+                    }
+                }
+            } else {
+                Section(settingsString("settings.diagnostics.section.install")) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(settingsString("settings.overview.input.checking"))
                             .foregroundStyle(.secondary)
-                        MonospacedText(rollbackCommand)
                     }
+                    Button {
+                        diagnosticsViewModel.triggerRefresh()
+                    } label: {
+                        Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
+                    }
+                    .disabled(diagnosticsViewModel.isLoading)
                 }
             }
 
@@ -734,6 +768,9 @@ private struct DiagnosticsSettingsView: View {
                     }
                 }
             }
+        }
+        .task {
+            await diagnosticsViewModel.refreshIfNeeded()
         }
     }
 }

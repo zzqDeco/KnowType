@@ -370,6 +370,8 @@ assert_file "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp"
   die "input-method executable is not executable"
 assert_dir "$bundle_path/Contents/Resources/KnowType_KnowTypeCore.bundle"
 assert_dir "$bundle_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
+[[ ! -e "$bundle_path/Contents/Resources/KnowType_KnowTypeInputMethodTests.bundle" ]] ||
+  die "unexpected SwiftPM test resource bundle packaged in KnowType.app: KnowType_KnowTypeInputMethodTests.bundle"
 assert_file "$bundle_path/Contents/Resources/KnowTypeInputMethodIcon.tiff"
 assert_file "$bundle_path/Contents/Frameworks/librime.1.dylib"
 assert_dir "$bundle_path/Contents/Resources/rime-data"
@@ -603,6 +605,21 @@ knowtype_is_valid_backup_id "20260524T100000Z-0.2.0-123.ABCdef" ||
 if knowtype_is_valid_backup_id "../../outside"; then
   die "traversal backup ID unexpectedly validated"
 fi
+
+broken_backup_app="$install_state_tmp/BrokenSignature.app"
+cp -R "$fake_input_dir/KnowType.app" "$broken_backup_app"
+printf '\n# break signature before backup preflight\n' >>"$broken_backup_app/Contents/Resources/rime-data/pinyin_simp.schema.yaml"
+KNOWTYPE_CREATED_BACKUP_ID="stale-backup-id"
+KNOWTYPE_CREATED_BACKUP_DIR="/tmp/stale-backup-dir"
+if KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+   KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
+   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+     knowtype_create_install_backup "$broken_backup_app" "$fake_prefpane_dir/KnowType.prefPane" 0 5 >/dev/null 2>&1; then
+  die "install backup helper accepted a bundle with a broken signature"
+fi
+assert_equals "" "$KNOWTYPE_CREATED_BACKUP_ID" "failed backup preflight cleared KNOWTYPE_CREATED_BACKUP_ID"
+assert_equals "" "$KNOWTYPE_CREATED_BACKUP_DIR" "failed backup preflight cleared KNOWTYPE_CREATED_BACKUP_DIR"
+rm -rf "$broken_backup_app"
 
 KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
 KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
@@ -978,6 +995,8 @@ if (( WITH_PREFPANE == 1 )); then
       die "PreferencePane executable is not an MH_BUNDLE"
     otool -L "$prefpane_path/Contents/MacOS/KnowTypePreferencePane" | grep -q "@rpath/libKnowTypePreferencePane.dylib" ||
       die "PreferencePane executable does not load the SwiftPM preference pane library"
+    otool -l "$prefpane_path/Contents/MacOS/KnowTypePreferencePane" | grep -Fq "minos 13.0" ||
+      die "PreferencePane executable does not target macOS 13.0 (minos 13.0)"
   fi
   principal_class="$(
     PREFPANE_PATH="$prefpane_path" swift -e 'import Foundation; let path = ProcessInfo.processInfo.environment["PREFPANE_PATH"]!; guard let bundle = Bundle(url: URL(fileURLWithPath: path)), bundle.load() else { fatalError("PreferencePane bundle did not load") }; print(String(describing: bundle.principalClass))'

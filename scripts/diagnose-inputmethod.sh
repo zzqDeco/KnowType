@@ -128,16 +128,25 @@ print_json_snapshot() {
   KNOWTYPE_DIAG_BACKUP_ROOT="$(knowtype_backup_root_dir)" \
   KNOWTYPE_DIAG_APP_SUPPORT="$(knowtype_app_support_dir)" \
   KNOWTYPE_DIAG_RIME_USER_DATA="${KNOWTYPE_RIME_USER_DATA_DIR:-$(knowtype_app_support_dir)/Rime}" \
+  PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="$SCRIPTS_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" \
   "$KNOWTYPE_PYTHON3" - <<'PY'
 import json
 import hashlib
+import math
 import os
 import plistlib
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from provider_endpoint_summary import privacy_safe_endpoint_summary
+
+def as_str(value):
+    return "" if value is None else str(value)
+
+def list_len(mapping, key):
+    value = mapping.get(key) if isinstance(mapping, dict) else None
+    return len(value) if isinstance(value, list) else 0
 
 def file_mtime(path):
     try:
@@ -173,9 +182,10 @@ def bundle_info(bundle_path):
         try:
             with info_path.open("rb") as handle:
                 plist = plistlib.load(handle)
-            payload["version"] = plist.get("CFBundleShortVersionString")
-            payload["build"] = plist.get("CFBundleVersion")
-            payload["bundleIdentifier"] = plist.get("CFBundleIdentifier")
+            if isinstance(plist, dict):
+                payload["version"] = plist.get("CFBundleShortVersionString")
+                payload["build"] = plist.get("CFBundleVersion")
+                payload["bundleIdentifier"] = plist.get("CFBundleIdentifier")
         except Exception as error:
             payload["plistError"] = type(error).__name__
     return payload
@@ -222,9 +232,9 @@ def default_provider(app_support):
         "defaultProfile": None,
     }
     profiles = []
-    if isinstance(provider_file, dict):
-        profiles = provider_file.get("profiles") or []
-    default = next((profile for profile in profiles if profile.get("isDefault")), None)
+    if isinstance(provider_file, dict) and isinstance(provider_file.get("profiles"), list):
+        profiles = provider_file["profiles"]
+    default = next((profile for profile in profiles if isinstance(profile, dict) and profile.get("isDefault")), None)
     if default:
         result["defaultProfile"] = {
             "displayName": default.get("displayName"),
@@ -239,8 +249,10 @@ def backup_summary(root):
     backups = []
     managed_id_pattern = re.compile(r"^\d{8}T\d{6}Z-\d{4}-")
     if root_path.is_dir():
-        for directory in sorted([p for p in root_path.iterdir() if p.is_dir()], reverse=True):
-            manifest = load_json(directory / "manifest.json") or {}
+        for directory in sorted([p for p in root_path.iterdir() if p.is_dir() and not p.is_symlink()], reverse=True):
+            manifest = load_json(directory / "manifest.json")
+            if not isinstance(manifest, dict):
+                continue
             if not managed_id_pattern.match(directory.name):
                 continue
             if manifest.get("backupID") != directory.name:
@@ -249,7 +261,13 @@ def backup_summary(root):
             legacy_app_dir = directory / "KnowType.app"
             has_app_archive = app_archive.is_file() and not app_archive.is_symlink()
             has_legacy_app_dir = legacy_app_dir.is_dir() and not legacy_app_dir.is_symlink()
-            if has_app_archive == has_legacy_app_dir or (app_archive.exists() and not has_app_archive) or (legacy_app_dir.exists() and not has_legacy_app_dir):
+            app_archive_present = app_archive.exists() or app_archive.is_symlink()
+            legacy_app_present = legacy_app_dir.exists() or legacy_app_dir.is_symlink()
+            if (
+                has_app_archive == has_legacy_app_dir
+                or (app_archive_present and not has_app_archive)
+                or (legacy_app_present and not has_legacy_app_dir)
+            ):
                 continue
             backups.append({
                 "backupID": directory.name,
@@ -294,6 +312,13 @@ def accepted_learning_status(app_support, home):
         return rows, invalid
 
     records, invalid_lines = load_jsonl(history_path)
+    valid_records = []
+    for record in records:
+        if isinstance(record, dict):
+            valid_records.append(record)
+        else:
+            invalid_lines += 1
+    records = valid_records
     feedback_records, invalid_feedback_lines = load_jsonl(feedback_history_path)
 
     def valid_feedback_record(record):
@@ -307,9 +332,14 @@ def accepted_learning_status(app_support, home):
         texts = record.get("deletedTexts", [])
         if not isinstance(texts, list):
             return False
+        ratio = record.get("deletedRatio", 0)
+        if isinstance(ratio, bool):
+            return False
         try:
-            float(record.get("deletedRatio", 0))
+            ratio_value = float(ratio)
         except (TypeError, ValueError):
+            return False
+        if not math.isfinite(ratio_value):
             return False
         return True
 
@@ -322,19 +352,25 @@ def accepted_learning_status(app_support, home):
     feedback_records = valid_feedback_records
 
     def feedback_hash_fragment(record):
+        ranges = record.get("deletedRanges")
+        if not isinstance(ranges, list):
+            ranges = []
+        texts = record.get("deletedTexts")
+        if not isinstance(texts, list):
+            texts = []
         return "|".join([
-            str(record.get("acceptID", "")),
-            str(record.get("acceptedTextHash", "")),
-            ",".join(f"{item.get('location', '')}:{item.get('length', '')}" for item in record.get("deletedRanges", [])),
-            "\u001f".join(str(item) for item in record.get("deletedTexts", [])),
-            str(record.get("replacementText", "")),
+            as_str(record.get("acceptID")),
+            as_str(record.get("acceptedTextHash")),
+            ",".join(f"{as_str(item.get('location'))}:{as_str(item.get('length'))}" for item in ranges),
+            "\u001f".join(as_str(item) for item in texts),
+            as_str(record.get("replacementText")),
             f"{float(record.get('deletedRatio', 0)):.4f}",
-            str(record.get("strength", "")),
+            as_str(record.get("strength")),
         ])
 
     history_hash = None
     if records:
-        joined = "\n".join(str(record.get("textHash", "")) for record in records)
+        joined = "\n".join(as_str(record.get("textHash")) for record in records)
         history_hash = hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
     summary = load_json(summary_path)
@@ -397,8 +433,8 @@ def accepted_learning_status(app_support, home):
             "exists": summary_path.is_file(),
             "acceptedCount": summary.get("acceptedCount", 0) if isinstance(summary, dict) else 0,
             "historyHash": summary.get("historyHash") if isinstance(summary, dict) else None,
-            "termCount": len(summary.get("termProfile", [])) if isinstance(summary, dict) else 0,
-            "recentCommitCount": len(summary.get("recentAcceptedCommits", [])) if isinstance(summary, dict) else 0,
+            "termCount": list_len(summary, "termProfile"),
+            "recentCommitCount": list_len(summary, "recentAcceptedCommits"),
             "generatedAt": summary.get("generatedAt") if isinstance(summary, dict) else None,
             "mtime": file_mtime_iso(summary_path),
             "isCurrentWithHistory": is_current,
@@ -421,7 +457,7 @@ def accepted_learning_status(app_support, home):
                 "exists": feedback_summary_path.is_file(),
                 "feedbackCount": feedback_summary.get("feedbackCount", 0) if isinstance(feedback_summary, dict) else 0,
                 "strongCount": feedback_summary.get("strongCount", 0) if isinstance(feedback_summary, dict) else 0,
-                "avoidTermCount": len(feedback_summary.get("avoidTerms", [])) if isinstance(feedback_summary, dict) else 0,
+                "avoidTermCount": list_len(feedback_summary, "avoidTerms"),
                 "historyHash": feedback_summary.get("historyHash") if isinstance(feedback_summary, dict) else None,
                 "generatedAt": feedback_summary.get("generatedAt") if isinstance(feedback_summary, dict) else None,
                 "mtime": file_mtime_iso(feedback_summary_path),
@@ -460,6 +496,8 @@ if not bundle["executableExists"]:
     failures.append("executable_missing")
 
 install_state = load_json(install_state_path)
+if not isinstance(install_state, dict):
+    install_state = None
 if install_state is None:
     warnings.append("install_state_missing")
 elif bundle.get("version") and install_state.get("version") and bundle["version"] != install_state["version"]:
@@ -1209,7 +1247,7 @@ fi
 echo
 echo "KnowType user data paths"
 
-APP_SUPPORT="$HOME/Library/Application Support/KnowType"
+APP_SUPPORT="$(knowtype_app_support_dir)"
 PROVIDER_JSON_CANONICAL="$APP_SUPPORT/providers.v2.json"
 PROVIDER_JSON_LEGACY="$APP_SUPPORT/providers.json"
 PROVIDER_JSON_SNAPSHOT="$APP_SUPPORT/providers.legacy.json"
@@ -1311,6 +1349,7 @@ fi
 if [[ -f "$PROVIDER_JSON" ]]; then
   default_provider_summary="$(
     KNOWTYPE_PROVIDER_JSON="$PROVIDER_JSON" \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH="$SCRIPTS_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" \
     "$KNOWTYPE_PYTHON3" - <<'PY'
 import json
@@ -1318,11 +1357,14 @@ import os
 from provider_endpoint_summary import privacy_safe_endpoint_summary
 try:
     with open(os.environ["KNOWTYPE_PROVIDER_JSON"], encoding="utf-8") as handle:
-        profiles = json.load(handle).get("profiles", [])
-    profile = next((item for item in profiles if item.get("isDefault")), None)
+        payload = json.load(handle)
+    profiles = payload.get("profiles") if isinstance(payload, dict) else None
+    if not isinstance(profiles, list):
+        profiles = []
+    profile = next((item for item in profiles if isinstance(item, dict) and item.get("isDefault")), None)
     if profile:
         endpoint = privacy_safe_endpoint_summary(profile.get("baseURL"))
-        print(f"{profile.get('displayName', '<unnamed>')} · {profile.get('kind', '<kind>')} · {profile.get('model', '<model>')} · {endpoint}")
+        print(f"{profile.get('displayName') or '<unnamed>'} · {profile.get('kind') or '<kind>'} · {profile.get('model') or '<model>'} · {endpoint}")
 except Exception:
     pass
 PY
@@ -1353,6 +1395,7 @@ accepted_learning_summary="$(
   "$KNOWTYPE_PYTHON3" - <<'PY'
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -1363,6 +1406,13 @@ feedback_history = Path(os.environ["KNOWTYPE_ACCEPTED_FEEDBACK"])
 feedback_summary_path = Path(os.environ["KNOWTYPE_ACCEPTED_FEEDBACK_SUMMARY"])
 feedback_mirror = Path(os.environ["KNOWTYPE_ACCEPTED_FEEDBACK_MIRROR"])
 lexical = Path(os.environ["KNOWTYPE_LEXICAL_PROFILE"])
+
+def as_str(value):
+    return "" if value is None else str(value)
+
+def list_len(mapping, key):
+    value = mapping.get(key) if isinstance(mapping, dict) else None
+    return len(value) if isinstance(value, list) else 0
 
 def load_jsonl(path):
     rows = []
@@ -1385,22 +1435,68 @@ def load_jsonl(path):
     return rows, invalid, read_failed
 
 records, invalid, history_read_failed = load_jsonl(history)
+valid_records = []
+for record in records:
+    if isinstance(record, dict):
+        valid_records.append(record)
+    else:
+        invalid += 1
+records = valid_records
+
 feedback_records, feedback_invalid, feedback_read_failed = load_jsonl(feedback_history)
 
+def valid_feedback_record(record):
+    if not isinstance(record, dict):
+        return False
+    ranges = record.get("deletedRanges", [])
+    if not isinstance(ranges, list):
+        return False
+    if any(not isinstance(item, dict) for item in ranges):
+        return False
+    texts = record.get("deletedTexts", [])
+    if not isinstance(texts, list):
+        return False
+    ratio = record.get("deletedRatio", 0)
+    if isinstance(ratio, bool):
+        return False
+    try:
+        ratio_value = float(ratio)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(ratio_value):
+        return False
+    return True
+
+valid_feedback_records = []
+for record in feedback_records:
+    if valid_feedback_record(record):
+        valid_feedback_records.append(record)
+    else:
+        feedback_invalid += 1
+feedback_records = valid_feedback_records
+
 def feedback_hash_fragment(record):
+    ranges = record.get("deletedRanges")
+    if not isinstance(ranges, list):
+        ranges = []
+    texts = record.get("deletedTexts")
+    if not isinstance(texts, list):
+        texts = []
     return "|".join([
-        str(record.get("acceptID", "")),
-        str(record.get("acceptedTextHash", "")),
-        ",".join(f"{item.get('location', '')}:{item.get('length', '')}" for item in record.get("deletedRanges", [])),
-        "\u001f".join(str(item) for item in record.get("deletedTexts", [])),
-        str(record.get("replacementText", "")),
+        as_str(record.get("acceptID")),
+        as_str(record.get("acceptedTextHash")),
+        ",".join(f"{as_str(item.get('location'))}:{as_str(item.get('length'))}" for item in ranges),
+        "\u001f".join(as_str(item) for item in texts),
+        as_str(record.get("replacementText")),
         f"{float(record.get('deletedRatio', 0)):.4f}",
-        str(record.get("strength", "")),
+        as_str(record.get("strength")),
     ])
 
+full_history_hash = ""
 history_hash = ""
 if records:
-    history_hash = hashlib.sha256("\n".join(str(record.get("textHash", "")) for record in records).encode("utf-8")).hexdigest()[:8]
+    full_history_hash = hashlib.sha256("\n".join(as_str(record.get("textHash")) for record in records).encode("utf-8")).hexdigest()
+    history_hash = full_history_hash[:8]
 
 summary = None
 summary_exists = summary_path.is_file()
@@ -1413,14 +1509,16 @@ if not isinstance(summary, dict):
     summary = None
 
 if records:
-    current = bool(summary) and summary.get("acceptedCount") == len(records) and summary.get("historyHash", "").startswith(history_hash)
+    current = bool(summary) and summary.get("acceptedCount") == len(records) and summary.get("historyHash") == full_history_hash
 else:
     current = summary is None and not summary_exists
 
+full_feedback_hash = ""
 feedback_hash = ""
 if feedback_records:
     joined = "\n".join(feedback_hash_fragment(record) for record in feedback_records)
-    feedback_hash = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:8]
+    full_feedback_hash = hashlib.sha256(joined.encode("utf-8")).hexdigest()
+    feedback_hash = full_feedback_hash[:8]
 
 feedback_summary = None
 feedback_summary_exists = feedback_summary_path.is_file()
@@ -1433,7 +1531,7 @@ if not isinstance(feedback_summary, dict):
     feedback_summary = None
 
 if feedback_records:
-    feedback_current = bool(feedback_summary) and feedback_summary.get("feedbackCount") == len(feedback_records) and feedback_summary.get("historyHash", "").startswith(feedback_hash)
+    feedback_current = bool(feedback_summary) and feedback_summary.get("feedbackCount") == len(feedback_records) and feedback_summary.get("historyHash") == full_feedback_hash
 else:
     feedback_current = feedback_summary is None and not feedback_summary_exists
 
@@ -1447,8 +1545,8 @@ print(f"historyHash={history_hash or 'none'}")
 print(f"summaryExists={'yes' if summary_exists else 'no'}")
 print(f"summaryCurrent={'yes' if current else 'no'}")
 print(f"acceptedCount={summary.get('acceptedCount', 0) if summary else 0}")
-print(f"termCount={len(summary.get('termProfile', [])) if summary else 0}")
-print(f"recentCommitCount={len(summary.get('recentAcceptedCommits', [])) if summary else 0}")
+print(f"termCount={list_len(summary, 'termProfile')}")
+print(f"recentCommitCount={list_len(summary, 'recentAcceptedCommits')}")
 print(f"lexicalInjected={'yes' if lexical_has_accepted else 'no'}")
 print(f"mirrorExists={'yes' if mirror.is_file() else 'no'}")
 print(f"invalidLines={invalid}")
@@ -1458,7 +1556,7 @@ print(f"feedbackHash={feedback_hash or 'none'}")
 print(f"feedbackSummaryExists={'yes' if feedback_summary_exists else 'no'}")
 print(f"feedbackSummaryCurrent={'yes' if feedback_current else 'no'}")
 print(f"feedbackStrongCount={feedback_summary.get('strongCount', 0) if feedback_summary else 0}")
-print(f"feedbackAvoidTermCount={len(feedback_summary.get('avoidTerms', [])) if feedback_summary else 0}")
+print(f"feedbackAvoidTermCount={list_len(feedback_summary, 'avoidTerms')}")
 print(f"feedbackMirrorExists={'yes' if feedback_mirror.is_file() else 'no'}")
 print(f"feedbackInvalidLines={feedback_invalid}")
 print(f"feedbackReadFailed={'yes' if feedback_read_failed else 'no'}")

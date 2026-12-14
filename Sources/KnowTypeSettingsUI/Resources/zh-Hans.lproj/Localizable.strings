@@ -20,6 +20,7 @@
 "settings.overview.input" = "输入法";
 "settings.overview.input.installed" = "已安装 %@";
 "settings.overview.input.needsCheck" = "需要检查安装状态";
+"settings.overview.input.checking" = "正在检查...";
 "settings.overview.ai" = "AI 续写";
 "settings.overview.ai.enabled" = "已启用：%@";
 "settings.overview.ai.needsService" = "已启用，尚未配置服务";
@@ -158,6 +159,7 @@
 "settings.provider.noProfiles.userFacing" = "尚未配置 AI 服务。可以先使用默认模板保存，或在高级服务配置中添加自定义接口。";
 "settings.provider.currentProfile" = "当前服务";
 "settings.provider.editProfile" = "编辑配置";
+"settings.provider.unsavedDraft" = "未保存";
 "settings.provider.add" = "添加 Provider";
 "settings.provider.serviceSummary" = "服务摘要";
 "settings.provider.serviceSummary.empty" = "未配置服务";

@@ -37,11 +37,15 @@ Runs CI-safe smoke checks for local input-method scripts and bundle packaging.
   not access the user's real Keychain or Application Support files.
   Nested installer and rollback fixtures reuse that exact helper through
   `KNOWTYPE_INPUTSOURCE_TOOL` instead of rebuilding or re-signing it mid-smoke.
-- The default run validates the primary `KnowType.app` install path. Passing
-  `--with-prefpane` additionally builds and load-checks the compatibility
-  `KnowType.prefPane`; CI and release workflows run that explicit compatibility
-  smoke so release fallback assets stay covered without making prefPane part of
-  the default local install path.
+- The default run validates the primary `KnowType.app` install path (including
+  verifying that test resource bundles such as
+  `KnowType_KnowTypeInputMethodTests.bundle` are absent from
+  `Contents/Resources/` and that failed backup preflight leaves
+  `KNOWTYPE_CREATED_BACKUP_*` empty). Passing `--with-prefpane` additionally
+  builds, verifies `minos 13.0` via `otool -l`, and load-checks the
+  compatibility `KnowType.prefPane`; CI and release workflows run that explicit
+  compatibility smoke so release fallback assets stay covered without making
+  prefPane part of the default local install path.
 - Passing CI smoke supports packaging confidence but not host-app behavior
   claims.
 
