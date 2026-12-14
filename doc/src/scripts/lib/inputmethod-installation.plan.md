@@ -61,8 +61,12 @@ Backup discovery and restore materialization accept either archived
 while rejecting symlinks or ambiguous dual entries. `knowtype_archive_legacy_unpacked_backups`
 converts existing unpacked managed backups into verified `.zip` archives and
 unregisters their stale `.app` paths from LaunchServices during installs.
-Unrelated folders under the backup root are ignored by `--latest`, retention
-pruning, and diagnostic backup summaries.
+- Unrelated folders under the backup root are ignored by `--latest`, retention
+  pruning, and diagnostic backup summaries.
+- `knowtype_create_install_backup` assigns `KNOWTYPE_CREATED_BACKUP_ID` and
+  `KNOWTYPE_CREATED_BACKUP_DIR` only after backup creation, verification, and
+  `manifest.json` persistence all succeed; preflight or write failures leave
+  both globals empty.
 
 Rollback derives the active input mode from the restored bundle's
 `ComponentInputModeDict` before repairing TIS preferences. Backups that only

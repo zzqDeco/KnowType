@@ -43,4 +43,6 @@ failures remain separate from the persistent save/load error slot.
 
 When a saved profile is edited to another provider protocol, another remote endpoint, or a local endpoint, a blank draft API key does not reuse the saved remote secret for the connection test. This mirrors save behavior for remote-to-local optional-secret transitions and prevents old cloud keys from being sent to a different provider.
 
+`createProfile(kind:)` leaves `draft.secretName` as `nil` until a real credential is saved. `changeDraftKind(_:)` restores the existing saved profile's transport fields and `secretName` when toggling back to `existingProfile.kind` (preventing accidental Keychain deletion on optional-secret local OpenAI-compatible or Custom HTTP profiles), and clears `draft.secretName` to `nil` when switching to any other provider kind or editing a new draft. `testSavedProfileConnection` validates the saved profile through `validatedCurrentServiceProfile` and reports errors only to `savedConnectionStatus` without mutating draft `validationErrors`.
+
 `ProviderProfilesViewModel` remains the `@MainActor` UI state owner. It should not grow new provider credential policy helpers; add those rules to `ProviderProfileEditingPolicy` and keep the ViewModel limited to selection, persistence sequencing, connection-test generation, and result publication.

@@ -12,6 +12,9 @@ diagnostics.
 ## Boundaries
 
 - UI state and persistence sequencing belong to `ProviderProfilesViewModel`.
+- `runtimePreferencesViewModel` is owned by `KnowTypeSettingsRootView` and
+  observed via `@ObservedObject`; view-local ViewModel defaults use `= nil` with
+  lazy `@StateObject(wrappedValue:)` autoclosures.
 - Draft validation, credential reuse, save-plan, and connection-test
   configuration rules belong to `ProviderProfileEditingPolicy`.
 - Provider adapter behavior belongs to `KnowTypeProviders`.
@@ -35,6 +38,10 @@ diagnostics.
 - Diagnostics includes dynamic read-only install status: app version/build,
   install source, Rime runtime files, AI provider summary, user-data file
   timestamps, backup count, latest backup, and rollback command.
+- Diagnostics snapshots load asynchronously off the main thread through
+  `InstallationDiagnosticsViewModel` (`Task.detached` with a generation guard
+  that drops stale results), avoiding synchronous filesystem and SHA-256 I/O
+  during SwiftUI body evaluation.
 - Provider endpoint diagnostics remove userinfo, query, and fragment while
   retaining scheme, host, port, and path.
 - Diagnostics must not execute rollback or overwrite the running input-method
@@ -48,7 +55,9 @@ diagnostics.
   Unsaved draft edits are tested from the advanced service configuration
   disclosure.
 - The current-service picker persists the runtime default. The advanced edit
-  selector loads a profile into the draft without switching the active provider.
+  selector loads a profile into the draft without switching the active provider
+  and renders a tagged unsaved-draft option while editing a newly created,
+  unsaved profile.
 - Switching the current service first validates that the saved profile can build
   a runtime provider configuration, including required Keychain secret
   availability. Invalid remote templates are rejected before they can become the
@@ -74,7 +83,12 @@ diagnostics.
   is the clearest mixed Chinese copy.
 - Input behavior copy lists process-wide linked `Option + /`, Chinese-only
   manual punctuation `Option + .`, and independent `Shift + Space` width. The
-  page exposes one global default width instead of normal/code-app mode groups.
+  page exposes one global default width instead of normal/code-app mode groups,
+  and its Restore Defaults action resets only `InputModePreferencesViewModel`
+  without modifying AI continuation or candidate preferences.
+- `SettingsSidebarView` relies on `.navigationSplitViewColumnWidth(min: 190,
+  ideal: 220, max: 280)` without a hardcoded `minWidth: 220` frame so the layout
+  fits narrow hosts such as System Settings.
 
 ## Tests
 

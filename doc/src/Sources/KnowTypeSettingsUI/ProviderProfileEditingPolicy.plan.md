@@ -33,7 +33,8 @@ SwiftUI state:
   API key or reuse an existing secret for the same provider kind and endpoint
   credential scope.
 - Blank draft API keys never cross provider kind or endpoint boundaries during
-  save or connection test.
+  save or connection test. `canReuseExistingSecret` requires a non-nil saved
+  `existingProfile.secretName` matching `profile.secretName`.
 - A non-blank API key always receives a fresh
   `knowtype.provider.<profileID>.credential.<UUID>` reference. Legacy references
   remain reusable for unchanged profiles until their next secret change.
