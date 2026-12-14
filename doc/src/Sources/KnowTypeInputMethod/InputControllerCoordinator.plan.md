@@ -16,9 +16,9 @@ Current behavior:
   every list position, including clamped boundaries; changed selection updates
   the same symbol marked range, while an unchanged revision performs no
   duplicate marked-text write and never moves the host caret or selection
-- cancels an active symbol session before returning `false` for a
-  Command/Control host shortcut, preventing the next Space from committing a
-  stale symbol while preserving host handling
+- cancels an active text or symbol session before returning `false` for a
+  `.keyDown` `.hostShortcut` or `.ignored` event, preventing stale compositions
+  from surviving host shortcuts while keeping `.keyUp` as a pure no-op
 - delegates mutually exclusive text/symbol ownership, monotonic ids, symbol
   selection, and value-only symbol transitions to
   `InputActiveSessionRuntime`; text storage remains in
@@ -105,7 +105,7 @@ Current behavior:
 - passes idle printable ASCII back to compatibility hosts when no composition is
   active; native candidate-only snapshots still count as active composition for
   number selection
-- maps Option+/ to the shared Chinese/ASCII transition, which also restores
+- maps Option+/ to commit any active raw composition before the shared Chinese/ASCII transition, which also restores
   linked Chinese/English punctuation; app bundle changes do not reload mode
 - maps Option+. to a Chinese-mode-only manual punctuation override; ASCII mode
   keeps English punctuation and only republishes status
@@ -123,7 +123,7 @@ Current behavior:
 - when native Rime is active, arrow navigation moves inside the current page first, then maps right/down at the page edge to Rime `.pageDown` plus row 1 highlight and left/up at the page edge to Rime `.pageUp` plus previous-page last-row highlight
 - if native highlight is unavailable, arrow navigation falls back to local panel selection and Space explicitly selects that Rime current-page index before generic native Space
 - handles Rime's default paging punctuation (`-`/`=`, `,`/`.`) before symbol commit fallback, but falls back to punctuation when the native snapshot does not change so page-boundary punctuation is not swallowed
-- offers composing ASCII symbols to Rime before punctuation fallback so schema keys such as apostrophe, semicolon, and slash stay available to the engine
+- offers composing ASCII symbols except `"` to Rime before punctuation fallback so schema keys such as apostrophe, semicolon, and slash stay available to the engine; `"` always uses local quote pairing, and Rime-emitted curly single quotes synchronize local single-quote parity; symbol commits finalize active native compositions via `.commitComposition` (deduplicating partial prefix overlaps) instead of falling back to raw text
 - requests the character before a collapsed caret only for Chinese half-width
   quote keys; English and full-width quote output skips document context;
   the recorded prior insertion keeps ASCII-origin digits followed by `.`
@@ -253,7 +253,7 @@ Current behavior:
 - emits privacy-safe IMK write diagnostics with
   `KNOWTYPE_CLIENT_WRITE_DEBUG=1`; logs include bundle id, write mode,
   handled/pass-through state, write kind, and reasons, never user text
-- explicitly hides and invalidates the candidate panel on deactivate, close, reset, and native composition end because the panel uses `hidesOnDeactivate = false`
+- explicitly hides and invalidates the candidate panel (and cancels pending `.modeStatusClear` tasks with zero reverse-XPC queries when idle) on deactivate, close, reset, and native composition end because the panel uses `hidesOnDeactivate = false`; `cancelComposition` cancels active text compositions as well as active symbol sessions, and IMK candidate callbacks (`candidates`, `candidateSelectionChanged`, `candidateSelected`) handle active symbol sessions without trapping
 - keeps Rime/native candidate navigation authoritative through
   `InputNativeCandidateNavigationRuntime`; panel publication helpers live in
   `InputCandidatePanelPublicationRuntime`, while commit decisions and native

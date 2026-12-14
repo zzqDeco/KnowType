@@ -21,10 +21,14 @@ Current seams:
 - `InputControllerUserSelectionHistoryPersisting` lets lifecycle tests assert flush behavior without depending on the file-backed persistence queue.
 - `IMKInputControllerClientAdapter` is the production adapter from
   `IMKTextInput` to `InputControllerClient`; it forwards attributed marked
-  payloads as attributed objects instead of flattening them to plain strings.
-  For a collapsed known caret, it can request exactly one preceding UTF-16 unit
-  through `attributedSubstring(from:)`. The coordinator invokes this only for
-  quote keys; period and ordinary keys never read document context.
+  payloads as attributed objects instead of flattening them to plain strings and
+  validates `markedRange` via `NSRange.safeEndLocation`.
+  For a collapsed known caret, `characterBeforeCaret()` keeps the single-call
+  1-UTF16-unit read for BMP characters, performs a 2-unit read when the trailing
+  UTF-16 code unit is a low surrogate (`0xDC00...0xDFFF`) so emoji and CJK
+  Extension B characters decode intact, and rejects unpaired lead surrogates
+  (`0xD800...0xDBFF`). The coordinator invokes this only for quote keys; period
+  and ordinary keys never read document context.
 
 The context seam returns only a `Character?`; diagnostics retain only its
 privacy-safe classification and source. Raw surrounding text must not cross

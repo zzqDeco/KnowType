@@ -43,16 +43,21 @@ input.
   raw length, and handled state. It never logs the actual typed character,
   preedit text, candidate text, or commit text.
 - Native session creation serializes entry into the C bridge because librime
-  setup and the cached API handle are process-global. The background prewarm
-  uses a speculative creation slot, skips prewarm when foreground creation is
-  already in progress, and stores the created `(NativeRimeConfiguration, NativeRimeSession)`
-  in a thread-safe static prewarm cache. Foreground lazy creation claims a cached
-  prewarmed session when configurations match without calling `ktb_rime_session_create`
-  again, and does not wait behind an active speculative prewarm for text/delete
-  keys; if a first text key collides with prewarm it records `prewarm_busy` and
-  falls back to raw input for that key. Commit and navigation keys with existing
-  raw input block for a native retry, claim the newly prewarmed session when
-  configurations match, and replay the mirrored printable ASCII raw input.
+  setup and the cached API handle are process-global, and `KnowTypeRimeBridge.c`
+  protects initialization/global publication (`ktb_rime_init_mutex`) and
+  `sync_user_data` (`ktb_rime_sync_mutex`) with separate non-nested POSIX
+  mutexes. The background prewarm returns `Bool`, uses a speculative creation
+  slot, skips prewarm when foreground creation is already in progress, and
+  stores the created session pointer in a single-owner `PrewarmedSessionBox`
+  accessed only under the creation condition lock so every native session
+  pointer (`private let session: OpaquePointer`) is destroyed at most once.
+  Foreground lazy creation claims a cached prewarmed session when configurations
+  match without calling `ktb_rime_session_create` again, and does not wait
+  behind an active speculative prewarm for text/delete keys; if a first text key
+  collides with prewarm it records `prewarm_busy` and falls back to raw input
+  for that key. Commit and navigation keys with existing raw input block for a
+  native retry, claim the newly prewarmed session when configurations match, and
+  replay the mirrored printable ASCII raw input.
 - Native sessions initially select the configured schema, but
   `activeSchemaID` is read back from the live Rime session through
   `get_current_schema`/status so runtime schema switches feed the correct
@@ -75,10 +80,11 @@ input.
 - Native snapshots copy only the current Rime menu page on the synchronous key path; full candidate-list iteration is intentionally absent from the bridge.
 - Default unsynced `RimeUserDBTextSnapshotProvider.userDBTextSnapshot(schemaID:)`
   reads resolve the user data/sync directories and schema dictionary name directly
-  from disk (`installation.yaml` and `<schemaID>.schema.yaml`) without creating or
-  destroying a `NativeRimeSession`; they scan deterministically for that
-  dictionary's existing `*.userdb.txt` export, never parse `.ldb` files, and are
-  not called from the synchronous key path. Only
+  from disk (`installation.yaml` and `<schemaID>.schema.yaml`, matching only
+  direct child `dictionary:`/`user_dict:` keys under `translator:` via tracked
+  indentation) without creating or destroying a `NativeRimeSession`; they scan
+  deterministically for that dictionary's existing `*.userdb.txt` export, never
+  parse `.ldb` files, and are not called from the synchronous key path. Only
   `syncedUserDBTextSnapshot(schemaID:)` (or injected test session factories)
   creates a session to invoke `sync_user_data`.
 - `sync_user_data` is no longer part of the default snapshot read. It is exposed

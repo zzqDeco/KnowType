@@ -41,8 +41,13 @@ generation, visibility decisions, and privacy-safe panel diagnostics.
 - Hidden frames cancel pending panel-render work and delayed re-anchor work, so
   old visible frames cannot revive the panel after commit, reset, deactivate, or
   close.
-- Selection helpers mutate visible panel rows but leave Rime/native commit and
-  highlight semantics in `InputControllerCoordinator`.
+- Selection helpers and local mutations (`selectVisibleRow`,
+  `selectVisiblePrefixCandidate`, `selectVisibleNumberShortcut`,
+  `moveLocalSelection`, `clearModeStatusText`, and `applyCurrentFrame`) cancel
+  any pending asynchronous `panelUpdateTask` before returning so stale async
+  publishes cannot clobber local selection or mode-status state (without bumping
+  presentation generation when no task is pending), while leaving Rime/native
+  commit and highlight semantics in `InputControllerCoordinator`.
 
 ## Tests
 
