@@ -320,4 +320,93 @@ final class TraditionalInputEngineTests: XCTestCase {
 
         XCTAssertFalse(engine.candidates(for: "ce").map(\.text).contains("空"))
     }
+
+    func testPinyinTablesSupportLueAndNueCompactSegmentation() {
+        let engine = TraditionalInputEngine(additionalLexiconEntries: [
+            TraditionalInputLexiconEntry(
+                pinyin: ["lue", "duo"],
+                outputs: [TraditionalInputLexiconOutput(text: "掠夺", confidence: 0.99)]
+            ),
+            TraditionalInputLexiconEntry(
+                pinyin: ["nue", "dai"],
+                outputs: [TraditionalInputLexiconOutput(text: "虐待", confidence: 0.99)]
+            )
+        ])
+
+        XCTAssertEqual(engine.candidates(for: "lueduo").first?.text, "掠夺")
+        XCTAssertEqual(engine.candidates(for: "nuedai").first?.text, "虐待")
+    }
+
+    func testSpacedInputSegmentsMultiSyllableComponentsWithSingleTokenFallback() {
+        let engine = TraditionalInputEngine()
+
+        XCTAssertEqual(engine.candidates(for: "wo nishishei").first?.text, "我你是谁")
+        XCTAssertEqual(engine.candidates(for: "zhege API latency youdian gao").first?.text, "这个 API latency 有点高")
+    }
+
+    func testPartialLookupRanksHighConfidenceBeforeAlphabeticalNoise() {
+        var entries: [TraditionalInputLexiconEntry] = (0..<80).map { index in
+            TraditionalInputLexiconEntry(
+                pinyin: ["za\(index)"],
+                outputs: [TraditionalInputLexiconOutput(text: "杂\(index)", confidence: 0.51)]
+            )
+        }
+        entries.append(
+            TraditionalInputLexiconEntry(
+                pinyin: ["zuo", "ye"],
+                outputs: [TraditionalInputLexiconOutput(text: "作业", confidence: 0.99)]
+            )
+        )
+        entries.append(
+            TraditionalInputLexiconEntry(
+                pinyin: ["zuo"],
+                outputs: [TraditionalInputLexiconOutput(text: "最优先", confidence: 0.999)]
+            )
+        )
+        let engine = TraditionalInputEngine(additionalLexiconEntries: entries)
+
+        let singlePartial = engine.candidates(for: "z", options: TraditionalInputQueryOptions(maxPartialMatches: 12))
+        XCTAssertEqual(singlePartial.first?.text, "最优先")
+    }
+
+    func testSegmentCandidatesPreserveLeadingWhitespaceOffsetsAndEnforceActiveRangeUpperBound() {
+        let engine = TraditionalInputEngine()
+
+        let leadingSpaceCandidates = engine.segmentCandidates(
+            for: "  nishishei",
+            activeRange: TextRange(start: 2, length: 5)
+        )
+        XCTAssertTrue(
+            leadingSpaceCandidates.contains {
+                $0.text == "你是" && $0.rawRange == TextRange(start: 2, length: 5)
+            }
+        )
+        XCTAssertTrue(
+            leadingSpaceCandidates.contains {
+                $0.text == "你" && $0.rawRange == TextRange(start: 2, length: 2)
+            }
+        )
+        XCTAssertFalse(
+            leadingSpaceCandidates.contains { $0.text == "你是谁" },
+            "Candidates exceeding activeRange end must be excluded"
+        )
+
+        let boundedCandidates = engine.segmentCandidates(
+            for: "nishishei",
+            activeRange: TextRange(start: 0, length: 5)
+        )
+        XCTAssertTrue(boundedCandidates.contains { $0.text == "你是" && $0.rawRange == TextRange(start: 0, length: 5) })
+        XCTAssertFalse(boundedCandidates.contains { $0.text == "你是谁" })
+    }
+
+    func testTightParseBudgetBenefitsFromHoistedTailsAndMemoization() {
+        let engine = TraditionalInputEngine()
+        // Without hoisted tails and memo-before-budget, a multi-syllable phrase with many outputs
+        // exhausts a small parse state budget immediately.
+        let candidates = engine.candidates(
+            for: "nishishei",
+            options: TraditionalInputQueryOptions(maxParseStates: 16)
+        )
+        XCTAssertEqual(candidates.first?.text, "你是谁")
+    }
 }

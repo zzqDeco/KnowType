@@ -45,6 +45,10 @@ public enum TextProtection {
     private static let executableCommandNames: Set<String> = [
         "node", "python", "python3", "sudo", "zsh"
     ]
+    private static let shellFilterCommandNames: Set<String> = [
+        "awk", "cat", "cut", "echo", "find", "grep", "head", "jq", "ls",
+        "printf", "ps", "rg", "sed", "sort", "tail", "tee", "tr", "uniq", "wc", "xargs"
+    ]
     private static let scriptFileExtensions: Set<String> = [
         "js", "mjs", "py", "rb", "sh", "swift", "ts"
     ]
@@ -64,15 +68,15 @@ public enum TextProtection {
     ]
     private static let unambiguousBareDomainTLDs: Set<String> = [
         "com", "cn", "org", "net", "edu", "gov", "mil", "int", "arpa",
-        "io", "co", "ai", "dev", "app", "me", "tv", "cc", "gg", "sh", "fm", "ly",
+        "io", "co", "ai", "dev", "me", "tv", "gg", "fm", "ly",
         "to", "gl", "xyz", "top", "tech", "online", "site", "store", "cloud",
         "eu", "uk", "de", "jp", "fr", "ru", "br", "au", "ca",
         "hk", "tw", "mo", "sg", "kr", "us", "nz", "it", "es", "nl", "ch", "se",
         "no", "dk", "fi", "pl", "be", "at", "cz", "gr", "pt", "ie", "hu", "ro",
         "tr", "il", "za", "mx", "ar", "cl", "my", "ph", "th", "vn",
-        "aero", "asia", "biz", "cat", "coop", "info", "jobs", "mobi", "museum",
+        "aero", "asia", "biz", "cat", "coop", "jobs", "mobi", "museum",
         "post", "pro", "tel", "travel", "xxx",
-        "local", "lan", "internal", "test", "example", "invalid", "localhost", "onion"
+        "lan", "internal", "example", "invalid", "localhost", "onion"
     ]
     private static let likelyCodeIdentifierPrefixes: Set<String> = [
         "self", "this", "super", "user", "users", "item", "items", "elem", "element",
@@ -94,12 +98,13 @@ public enum TextProtection {
         "state", "status", "result", "error", "code", "path", "url", "uri",
         "json", "yaml", "yml", "toml", "xml", "csv", "md", "txt", "log", "lock",
         "conf", "ini", "swift", "py", "js", "ts", "jsx", "tsx", "rs", "go", "rb",
-        "php", "java", "kt", "c", "cpp", "h", "hpp", "cs", "m", "mm", "zsh",
+        "php", "java", "kt", "c", "cc", "cpp", "h", "hpp", "cs", "m", "mm", "sh", "zsh",
         "bash", "fish", "html", "htm", "css", "scss", "less", "sql", "wasm", "proto",
+        "app", "info",
         "xcode", "textedit", "iterm2", "terminal", "vscode"
     ]
     private static let bareDomainURLPattern =
-        #"(?<![a-z0-9_-]|\.[a-z0-9_-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63})\b(?![a-z0-9_-]|\.[a-z0-9_-])(?::\d+)?(?:/[^\s]*)?"#
+        #"(?<![a-z0-9_@/-]|\.[a-z0-9_-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63})\b(?![a-z0-9_-]|\.[a-z0-9_-])(?::\d+)?(?:/[^\s]*)?"#
     private static let protectedRangePatterns: [TextProtectionRegexPattern] = [
         TextProtectionRegexPattern(#"(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s]+"#, reason: "url"),
         TextProtectionRegexPattern(#"(?i)"# + bareDomainURLPattern, reason: "url"),
@@ -114,15 +119,31 @@ public enum TextProtection {
         TextProtectionRegexPattern(#"\b(?:FastAPI|InputMethodKit|macOS|iOS)\b"#, reason: "technical_term")
     ]
     private static let secretLikePatterns: [TextProtectionRegexPattern] = [
-        TextProtectionRegexPattern(#"-----BEGIN [A-Z ]*PRIVATE KEY-----"#, reason: "secret_private_key"),
-        TextProtectionRegexPattern(#"(?i)(?:^|[^A-Za-z0-9_])['"]?Authorization['"]?\s*:\s*['"]?\s*(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"#, reason: "secret_authorization_header"),
+        TextProtectionRegexPattern(
+            #"(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----)"#,
+            reason: "secret_private_key"
+        ),
+        TextProtectionRegexPattern(
+            #"(?i)(?:^|[^A-Za-z0-9_])['"]?Authorization['"]?\s*:\s*['"]?\s*(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}"#,
+            reason: "secret_authorization_header"
+        ),
+        TextProtectionRegexPattern(
+            #"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]{1,}@[^\s/]+"#,
+            reason: "secret_url_userinfo"
+        ),
         TextProtectionRegexPattern(#"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b"#, reason: "secret_openai_key"),
         TextProtectionRegexPattern(#"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b"#, reason: "secret_github_token"),
         TextProtectionRegexPattern(#"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#, reason: "secret_github_token"),
         TextProtectionRegexPattern(#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, reason: "secret_aws_key"),
-        TextProtectionRegexPattern(#"\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"#, reason: "secret_jwt"),
-        TextProtectionRegexPattern(#"(?i)(?:^|[^A-Za-z0-9_])['"]?(?:api[_-]?key|token|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|secret|client[_-]?secret|private[_-]?key)['"]?\s*[:=]\s*['"]?[^'"\s]{4,}"#, reason: "secret_assignment"),
-        TextProtectionRegexPattern(#"(?i)[?&](?:api[_-]?key|key|token|access[_-]?token|password|secret|client[_-]?secret)=[^&#\s]{4,}"#, reason: "secret_url_query")
+        TextProtectionRegexPattern(#"\beyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b"#, reason: "secret_jwt"),
+        TextProtectionRegexPattern(
+            #"(?i)(?:^|[^A-Za-z0-9_-])['"]?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret)['"]?\s*(?::=|:(?!=)|=(?!=))\s*(?:"(?=[^"\r\n]*\S)(?:[^"\\\r\n]|\\.){4,}"?|'(?=[^'\r\n]*\S)(?:[^'\\\r\n]|\\.){4,}'?|(?!(?:true|false|null|none|nil)(?:$|[\s,;}\])]))[^'"\s]{4,})"#,
+            reason: "secret_assignment"
+        ),
+        TextProtectionRegexPattern(
+            #"(?i)[?&](?:key|[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret))=(?!(?:true|false|null|none|nil)(?:$|[&#\s]))[^&#\s]{4,}"#,
+            reason: "secret_url_query"
+        )
     ]
 
     public static func canonicalTechnicalToken(_ token: String) -> String? {
@@ -135,6 +156,9 @@ public enum TextProtection {
             return true
         }
         if isProtectedAppBundleID(appBundleID) {
+            return true
+        }
+        if containsSecretLikeContent(trimmed) {
             return true
         }
         if containsLevelZeroProtectedRange(in: trimmed) {
@@ -159,9 +183,50 @@ public enum TextProtection {
     }
 
     public static func detectProtectedRanges(in text: String) -> [ProtectedRange] {
-        protectedRangePatterns.flatMap { pattern in
+        struct RangeKey: Hashable {
+            let start: Int
+            let length: Int
+            let reason: String
+        }
+
+        let rawRanges = protectedRangePatterns.flatMap { pattern in
             ranges(matching: pattern, in: text)
-        }.sorted { $0.start < $1.start }
+        }
+        var seen = Set<RangeKey>()
+        let uniqueRanges = rawRanges.filter { range in
+            seen.insert(RangeKey(start: range.start, length: range.length, reason: range.reason)).inserted
+        }
+        let filtered = uniqueRanges.filter { candidate in
+            guard candidate.reason == "url" else {
+                return true
+            }
+            let candidateEnd = candidate.start + candidate.length
+            return !uniqueRanges.contains { container in
+                guard container != candidate else {
+                    return false
+                }
+                let containerEnd = container.start + container.length
+                guard container.start <= candidate.start && containerEnd >= candidateEnd else {
+                    return false
+                }
+                if container.reason == "email" || container.reason == "file_path" {
+                    return true
+                }
+                if container.reason == "url" {
+                    return container.length > candidate.length
+                }
+                return false
+            }
+        }
+        return filtered.sorted { lhs, rhs in
+            if lhs.start == rhs.start {
+                if lhs.length == rhs.length {
+                    return lhs.reason < rhs.reason
+                }
+                return lhs.length > rhs.length
+            }
+            return lhs.start < rhs.start
+        }
     }
 
     public static func containsSecretLikeContent(_ text: String) -> Bool {
@@ -296,14 +361,101 @@ public enum TextProtection {
 
     private static func hasCommandOperator(in text: String) -> Bool {
         guard let operatorRange = text.range(
-            of: #"(?:&&|\|\||\||[0-9]?>|>>|<|<<|&>)"#,
+            of: #"(?:&&|\|\||&>>|&>|[0-9]?>>|[0-9]?>|<<|<|\|)"#,
             options: .regularExpression
         ) else {
             return false
         }
 
-        let commandPrefix = String(text[..<operatorRange.lowerBound])
-        return isCommandShape(commandPrefix.trimmingCharacters(in: .whitespacesAndNewlines))
+        let op = String(text[operatorRange])
+        let lhs = text[..<operatorRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = text[operatorRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lhs.isEmpty, !rhs.isEmpty else {
+            return false
+        }
+
+        if op == "|" {
+            return isOperatorCommandSegment(lhs)
+                && (isOperatorCommandSegment(rhs) || hasCommandOperator(in: rhs))
+        }
+
+        if op == "&&" || op == "||" {
+            if isCommandShape(lhs) {
+                return true
+            }
+            return isOperatorCommandSegment(lhs)
+                && (isOperatorCommandSegment(rhs) || hasCommandOperator(in: rhs))
+        }
+
+        guard isOperatorCommandSegment(lhs) else {
+            return false
+        }
+        let targetToken = firstRedirectionTargetToken(from: rhs)
+        return isRedirectionTarget(targetToken, isHereDoc: op == "<<")
+    }
+
+    private static func isOperatorCommandSegment(_ segment: String) -> Bool {
+        let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return false
+        }
+        let tokens = commandTokens(from: trimmed)
+        guard let firstToken = tokens.first else {
+            return false
+        }
+        if isCommandInvocation(firstToken: firstToken, tokens: tokens) {
+            return true
+        }
+        let stripped = firstToken.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+        if stripped == "sudo" {
+            let sudoArguments = argumentsAfterSudoOptions(Array(tokens.dropFirst()))
+            guard let wrapped = sudoArguments.first else {
+                return false
+            }
+            let wrappedName = wrapped.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+            return shellFilterCommandNames.contains(wrappedName)
+        }
+        return shellFilterCommandNames.contains(stripped)
+    }
+
+    private static func firstRedirectionTargetToken(from rhs: String) -> String {
+        let trimmed = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let fdMatch = trimmed.range(of: #"^&(?:[0-9]+|-)(?=$|[\s|&<>;])"#, options: .regularExpression) {
+            return String(trimmed[fdMatch])
+        }
+        var end = trimmed.startIndex
+        while end < trimmed.endIndex {
+            let character = trimmed[end]
+            if character.isWhitespace || character == "|" || character == "<" || character == ">" || character == ";" || character == "&" {
+                break
+            }
+            end = trimmed.index(after: end)
+        }
+        return String(trimmed[..<end])
+    }
+
+    private static func isRedirectionTarget(_ argument: String, isHereDoc: Bool) -> Bool {
+        let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+        guard !trimmed.isEmpty else {
+            return false
+        }
+        if isHereDoc {
+            return trimmed.range(of: #"^-?[A-Za-z_][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil
+        }
+        if trimmed.range(of: #"^&(?:[0-9]+|-)$"#, options: .regularExpression) != nil {
+            return true
+        }
+        if trimmed.hasPrefix("$") {
+            return true
+        }
+        if isCommandPathArgument(trimmed) || isDotfileArgument(trimmed) {
+            return true
+        }
+        if isBasenameFileArgument(trimmed),
+           trimmed.range(of: #"[A-Za-z]"#, options: .regularExpression) != nil {
+            return true
+        }
+        return false
     }
 
     private static func isCommandInvocation(firstToken: String, tokens: [String]) -> Bool {
@@ -474,6 +626,9 @@ public enum TextProtection {
         let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
         if isDotfileArgument(trimmed) {
             return true
+        }
+        guard trimmed.range(of: #"[A-Za-z]"#, options: .regularExpression) != nil else {
+            return false
         }
         return trimmed.range(
             of: #"^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$"#,

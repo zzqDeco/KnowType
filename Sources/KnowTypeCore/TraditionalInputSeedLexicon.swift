@@ -43,22 +43,70 @@ public enum TraditionalInputSeedLexicon {
         return nil
     }
 
+    private final class BundleToken {}
+
     private static func packagedSeedResourceURL() -> URL? {
-        candidateBundleURLs().lazy
-            .map { $0.appendingPathComponent("seed.tsv") }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
+        let hostBundles = [Bundle(for: BundleToken.self), Bundle.main]
+            + Bundle.allBundles
+            + Bundle.allFrameworks
+        return packagedSeedResourceURL(
+            bundleURLs: hostBundles.map(\.bundleURL),
+            resourceURLs: hostBundles.compactMap(\.resourceURL)
+        )
     }
 
-    private static func candidateBundleURLs() -> [URL] {
+    static func packagedSeedResourceURL(
+        bundleURLs: [URL],
+        resourceURLs: [URL] = [],
+        fileManager: FileManager = .default
+    ) -> URL? {
+        for candidateBundleURL in candidateBundleURLs(bundleURLs: bundleURLs, resourceURLs: resourceURLs) {
+            if let direct = existingSeedFileURL(in: candidateBundleURL, fileManager: fileManager) {
+                return direct
+            }
+            if let bundle = Bundle(url: candidateBundleURL),
+               let resourceURL = bundle.url(forResource: "seed", withExtension: "tsv"),
+               isRegularFile(at: resourceURL, fileManager: fileManager) {
+                return resourceURL
+            }
+        }
+        return nil
+    }
+
+    private static func existingSeedFileURL(
+        in bundleURL: URL,
+        fileManager: FileManager
+    ) -> URL? {
+        let candidates = [
+            bundleURL.appendingPathComponent("Contents/Resources/seed.tsv"),
+            bundleURL.appendingPathComponent("seed.tsv")
+        ]
+        return candidates.first { isRegularFile(at: $0, fileManager: fileManager) }
+    }
+
+    private static func isRegularFile(at url: URL, fileManager: FileManager) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
+
+    private static func candidateBundleURLs(
+        bundleURLs: [URL],
+        resourceURLs: [URL]
+    ) -> [URL] {
         let bundleName = "KnowType_KnowTypeCore.bundle"
         var candidates: [URL] = []
 
-        if let resourceURL = Bundle.main.resourceURL {
+        for resourceURL in resourceURLs {
             candidates.append(resourceURL.appendingPathComponent(bundleName))
         }
-        for baseURL in ancestorURLs(from: Bundle.main.bundleURL, limit: 6) {
-            candidates.append(baseURL.appendingPathComponent("Contents/Resources/\(bundleName)"))
-            candidates.append(baseURL.appendingPathComponent(bundleName))
+        for bundleURL in bundleURLs {
+            if bundleURL.lastPathComponent == bundleName {
+                candidates.append(bundleURL)
+            }
+            for baseURL in ancestorURLs(from: bundleURL, limit: 6) {
+                candidates.append(baseURL.appendingPathComponent("Contents/Resources/\(bundleName)"))
+                candidates.append(baseURL.appendingPathComponent(bundleName))
+            }
         }
 
         var seen = Set<String>()

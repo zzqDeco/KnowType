@@ -183,11 +183,11 @@ public struct TraditionalInputEngine: Sendable {
         let queryOptions = options ?? TraditionalInputQueryOptions()
         var allCandidates: [TraditionalInputCandidate] = []
         for tokens in tokenizations(
-            for: trimmed,
+            for: rawInput,
             maxPaths: queryOptions.maxTokenizationPaths
         ) {
             guard let startIndex = tokens.firstIndex(where: { token in
-                token.rawRange.intersects(activeRange) || token.rawRange.start == activeRange.start
+                activeRange.contains(token.rawRange)
             }) else {
                 continue
             }
@@ -197,7 +197,7 @@ public struct TraditionalInputEngine: Sendable {
             for length in stride(from: maxLength, through: 1, by: -1) {
                 let tokenSlice = tokens[startIndex..<(startIndex + length)]
                 guard let rawRange = TextRange.covering(tokenSlice.map(\.rawRange)),
-                      activeRange.contains(rawRange) || rawRange.start == activeRange.start else {
+                      activeRange.contains(rawRange) else {
                     continue
                 }
                 if preserveCapitalizedPinyin {
@@ -327,11 +327,13 @@ public struct TraditionalInputEngine: Sendable {
 
         if separated.count > 1 {
             var paths: [[InputToken]] = [[]]
-            for component in separated {
+            for (index, component) in separated.enumerated() {
                 let componentPaths = tokenizations(
                     forComponent: component.surface,
                     rawRange: component.rawRange,
-                    allowCompactSegmentation: false,
+                    allowCompactSegmentation: true,
+                    allowSingleTokenFallback: true,
+                    isLastSpacedComponent: index == separated.count - 1,
                     maxPaths: maxPaths
                 )
                 guard !componentPaths.isEmpty else {
@@ -360,6 +362,8 @@ public struct TraditionalInputEngine: Sendable {
             forComponent: token.surface,
             rawRange: token.rawRange,
             allowCompactSegmentation: true,
+            allowSingleTokenFallback: false,
+            isLastSpacedComponent: true,
             maxPaths: maxPaths
         )
     }
@@ -368,6 +372,8 @@ public struct TraditionalInputEngine: Sendable {
         forComponent token: String,
         rawRange: TextRange,
         allowCompactSegmentation: Bool,
+        allowSingleTokenFallback: Bool,
+        isLastSpacedComponent: Bool,
         maxPaths: Int
     ) -> [[InputToken]] {
         if isPassthroughToken(token) {
@@ -380,18 +386,54 @@ public struct TraditionalInputEngine: Sendable {
             )]]
         }
 
+        let normalized = normalize(token)
+        let singleToken = InputToken(
+            surface: token,
+            normalized: normalized,
+            rawRange: rawRange,
+            isTypoNormalized: isTypo(token),
+            isPartial: isPartialPinyinComponent(normalized)
+        )
         if !allowCompactSegmentation {
-            let normalized = normalize(token)
-            return [[InputToken(
-                surface: token,
-                normalized: normalized,
-                rawRange: rawRange,
-                isTypoNormalized: isTypo(token),
-                isPartial: isPartialPinyinComponent(normalized)
-            )]]
+            return [[singleToken]]
         }
 
-        return segmentCompact(token, baseOffset: rawRange.start, maxPaths: maxPaths)
+        let compactPaths = segmentCompact(token, baseOffset: rawRange.start, maxPaths: maxPaths)
+        if allowSingleTokenFallback {
+            let usablePaths = compactPaths.filter { path in
+                isUsableSpacedCompactPath(path, isLastComponent: isLastSpacedComponent)
+            }
+            if !usablePaths.isEmpty {
+                return usablePaths
+            }
+            return [[singleToken]]
+        }
+        return compactPaths
+    }
+
+    private func isUsableSpacedCompactPath(
+        _ path: [InputToken],
+        isLastComponent: Bool
+    ) -> Bool {
+        guard !path.isEmpty else {
+            return false
+        }
+        if path.count == 1 {
+            return true
+        }
+        if path.allSatisfy({ !$0.isPartial }) {
+            return true
+        }
+        if isLastComponent,
+           path.dropLast().allSatisfy({ !$0.isPartial }),
+           path.last?.isPartial == true {
+            return true
+        }
+        if path.allSatisfy(isInitialToken),
+           !lexiconIndex.matchingEntries(for: path[...]).isEmpty {
+            return true
+        }
+        return false
     }
 
     private func segmentCompact(_ token: String, baseOffset: Int, maxPaths: Int) -> [[InputToken]] {
@@ -460,7 +502,9 @@ public struct TraditionalInputEngine: Sendable {
                 }
             }
 
-            if isPinyinPrefix(remaining), !isKnownCompleteInputToken(remaining) {
+            if isPinyinPrefix(remaining),
+               !isKnownCompleteInputToken(remaining),
+               !pinyinInitialTokens.contains(remaining) {
                 let surface = originalSurface(
                     in: token,
                     lowercasedToken: lower,
@@ -492,19 +536,22 @@ public struct TraditionalInputEngine: Sendable {
         budget: inout ParseBudget,
         memo: inout [Int: [ParseState]]
     ) -> [ParseState] {
-        guard budget.consume(), !Task.isCancelled else {
-            return []
-        }
         if index >= tokens.count {
             return [ParseState(segments: [], confidence: 1.0, translatedCount: 0)]
         }
         if let cached = memo[index] {
             return cached
         }
+        guard !Task.isCancelled, budget.consume() else {
+            return []
+        }
 
         var states: [ParseState] = []
 
         for length in stride(from: min(lexiconIndex.maxEntryLength, tokens.count - index), through: 1, by: -1) {
+            if budget.isExhausted || Task.isCancelled {
+                break
+            }
             let tokenSlice = tokens[index..<(index + length)]
             if skipsSingleInitialBeforeAllInitialTail(
                 tokenSlice,
@@ -524,32 +571,42 @@ public struct TraditionalInputEngine: Sendable {
                 for: tokenSlice,
                 maxPartialMatches: maxPartialMatches
             )
+            guard !entries.isEmpty else {
+                continue
+            }
+
+            let tails = parse(
+                tokens: tokens,
+                from: index + length,
+                preserveCapitalizedPinyin: preserveCapitalizedPinyin,
+                maxPartialMatches: maxPartialMatches,
+                budget: &budget,
+                memo: &memo
+            )
+            guard !tails.isEmpty else {
+                continue
+            }
 
             let typoPenalty = tokenSlice.contains { $0.isTypoNormalized } ? 0.03 : 0
+            let rawRange = TextRange.covering(tokenSlice.map(\.rawRange))
+                ?? TextRange(start: 0, length: 0)
+            let reading = tokenSlice.map(\.normalized).joined(separator: " ")
             for entry in entries {
                 let matchPenalty = typoPenalty + partialMatchPenalty(entry: entry, tokens: tokenSlice)
                 for output in entry.outputs {
-                    for tail in parse(
-                        tokens: tokens,
-                        from: index + length,
-                        preserveCapitalizedPinyin: preserveCapitalizedPinyin,
-                        maxPartialMatches: maxPartialMatches,
-                        budget: &budget,
-                        memo: &memo
-                    ) {
-                        let rawRange = TextRange.covering(tokenSlice.map(\.rawRange))
-                            ?? TextRange(start: 0, length: 0)
-                        let segment = CandidateSegment(
-                            rawRange: rawRange,
-                            tokenRange: TextRange(start: index, length: length),
-                            reading: tokenSlice.map(\.normalized).joined(separator: " "),
-                            text: output.text,
-                            isPassthrough: false
-                        )
+                    let segment = CandidateSegment(
+                        rawRange: rawRange,
+                        tokenRange: TextRange(start: index, length: length),
+                        reading: reading,
+                        text: output.text,
+                        isPassthrough: false
+                    )
+                    let baseConfidence = max(0.01, output.confidence - matchPenalty)
+                    for tail in tails {
                         states.append(
                             ParseState(
                                 segments: [segment] + tail.segments,
-                                confidence: max(0.01, output.confidence - matchPenalty) * tail.confidence,
+                                confidence: baseConfidence * tail.confidence,
                                 translatedCount: tail.translatedCount + 1
                             )
                         )
@@ -562,18 +619,21 @@ public struct TraditionalInputEngine: Sendable {
         if token.isPartial && index == tokens.count - 1 {
             states.append(ParseState(segments: [], confidence: 0.72, translatedCount: 0))
         }
-        if let passthrough = passthroughText(
+        if !budget.isExhausted,
+           !Task.isCancelled,
+           let passthrough = passthroughText(
             for: token,
             preserveCapitalizedPinyin: preserveCapitalizedPinyin
         ) {
-            for tail in parse(
+            let tails = parse(
                 tokens: tokens,
                 from: index + 1,
                 preserveCapitalizedPinyin: preserveCapitalizedPinyin,
                 maxPartialMatches: maxPartialMatches,
                 budget: &budget,
                 memo: &memo
-            ) {
+            )
+            for tail in tails {
                 let segment = CandidateSegment(
                     rawRange: token.rawRange,
                     tokenRange: TextRange(start: index, length: 1),
@@ -595,7 +655,9 @@ public struct TraditionalInputEngine: Sendable {
             .sorted { $0.confidence > $1.confidence }
             .prefix(120)
             .map { $0 }
-        memo[index] = parsed
+        if !budget.isExhausted && !Task.isCancelled {
+            memo[index] = parsed
+        }
         return parsed
     }
 
@@ -728,9 +790,11 @@ private struct ParseState: Sendable, Equatable {
 
 private struct ParseBudget {
     var remainingSteps: Int
+    var isExhausted = false
 
     mutating func consume() -> Bool {
         guard remainingSteps > 0 else {
+            isExhausted = true
             return false
         }
         remainingSteps -= 1
@@ -746,17 +810,21 @@ private struct RawInputComponent: Sendable, Equatable {
 private struct LexiconEntry: Sendable, Equatable {
     var pinyin: [String]
     var outputs: [LexiconOutput]
+    var maxConfidence: Double
 
     init(pinyin: [String], outputs: [LexiconOutput]) {
         self.pinyin = pinyin
         self.outputs = outputs
+        self.maxConfidence = outputs.map(\.confidence).max() ?? 0
     }
 
     init(publicEntry: TraditionalInputLexiconEntry) {
         self.pinyin = publicEntry.pinyin
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
-        self.outputs = publicEntry.outputs.map(LexiconOutput.init(publicOutput:))
+        let mapped = publicEntry.outputs.map(LexiconOutput.init(publicOutput:))
+        self.outputs = mapped
+        self.maxConfidence = mapped.map(\.confidence).max() ?? 0
     }
 }
 
@@ -779,6 +847,7 @@ private struct LexiconIndex: Sendable {
     var exactByKey: [String: LexiconEntry]
     var entriesByLength: [Int: [LexiconEntry]]
     var entriesByLengthAndFirstToken: [Int: [String: [LexiconEntry]]]
+    var entriesByLengthAndFirstCharacter: [Int: [Character: [LexiconEntry]]]
     var knownInputTokens: Set<String>
     var ambiguousCompactSplitPrefixes: [String: Set<String>]
     var maxEntryLength: Int
@@ -789,6 +858,7 @@ private struct LexiconIndex: Sendable {
         var orderedKeys: [String] = []
         var entriesByLength: [Int: [LexiconEntry]] = [:]
         var entriesByLengthAndFirstToken: [Int: [String: [LexiconEntry]]] = [:]
+        var entriesByLengthAndFirstCharacter: [Int: [Character: [LexiconEntry]]] = [:]
         var knownInputTokens = Set<String>()
         var ambiguousCompactSplitPrefixes: [String: Set<String>] = [:]
         var maxEntryLength = 1
@@ -810,6 +880,9 @@ private struct LexiconIndex: Sendable {
             entriesByLength[entry.pinyin.count, default: []].append(entry)
             if let firstToken = entry.pinyin.first {
                 entriesByLengthAndFirstToken[entry.pinyin.count, default: [:]][firstToken, default: []].append(entry)
+                if let firstCharacter = firstToken.first {
+                    entriesByLengthAndFirstCharacter[entry.pinyin.count, default: [:]][firstCharacter, default: []].append(entry)
+                }
             }
             maxEntryLength = max(maxEntryLength, entry.pinyin.count)
             for token in entry.pinyin {
@@ -827,9 +900,30 @@ private struct LexiconIndex: Sendable {
             }
         }
 
+        for length in entriesByLength.keys {
+            entriesByLength[length]?.sort(by: Self.higherPriorityEntry)
+        }
+        for length in entriesByLengthAndFirstToken.keys {
+            if var tokenBuckets = entriesByLengthAndFirstToken[length] {
+                for firstToken in tokenBuckets.keys {
+                    tokenBuckets[firstToken]?.sort(by: Self.higherPriorityEntry)
+                }
+                entriesByLengthAndFirstToken[length] = tokenBuckets
+            }
+        }
+        for length in entriesByLengthAndFirstCharacter.keys {
+            if var charBuckets = entriesByLengthAndFirstCharacter[length] {
+                for firstCharacter in charBuckets.keys {
+                    charBuckets[firstCharacter]?.sort(by: Self.higherPriorityEntry)
+                }
+                entriesByLengthAndFirstCharacter[length] = charBuckets
+            }
+        }
+
         self.exactByKey = exactByKey
         self.entriesByLength = entriesByLength
         self.entriesByLengthAndFirstToken = entriesByLengthAndFirstToken
+        self.entriesByLengthAndFirstCharacter = entriesByLengthAndFirstCharacter
         self.knownInputTokens = knownInputTokens
         self.ambiguousCompactSplitPrefixes = ambiguousCompactSplitPrefixes
         self.maxEntryLength = maxEntryLength
@@ -857,15 +951,19 @@ private struct LexiconIndex: Sendable {
             return []
         }
         if firstToken.isPartial {
-            guard let buckets = entriesByLengthAndFirstToken[tokens.count] else {
+            guard let firstCharacter = firstToken.normalized.first else {
                 return []
             }
-            return buckets.keys
-                .filter { $0.hasPrefix(firstToken.normalized) }
-                .sorted()
-                .flatMap { buckets[$0] ?? [] }
+            return entriesByLengthAndFirstCharacter[tokens.count]?[firstCharacter] ?? []
         }
         return entriesByLengthAndFirstToken[tokens.count]?[firstToken.normalized] ?? []
+    }
+
+    private static func higherPriorityEntry(_ lhs: LexiconEntry, _ rhs: LexiconEntry) -> Bool {
+        if lhs.maxConfidence != rhs.maxConfidence {
+            return lhs.maxConfidence > rhs.maxConfidence
+        }
+        return lhs.pinyin.lexicographicallyPrecedes(rhs.pinyin)
     }
 
     private func matches(_ entry: LexiconEntry, tokens: [InputToken]) -> Bool {

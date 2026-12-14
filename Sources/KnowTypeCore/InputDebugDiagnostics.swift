@@ -103,7 +103,10 @@ public enum InputDebugDiagnostics {
     public static func latencyBudgetMilliseconds(
         environment: Environment = ProcessInfo.processInfo.environment
     ) -> Double {
-        Double(environment[latencyBudgetEnvironmentKey] ?? "") ?? defaultLatencyBudgetMilliseconds
+        let parsed = environment[latencyBudgetEnvironmentKey]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap(Double.init)
+        return normalizedLatencyBudgetMilliseconds(parsed)
     }
 
     public static func shouldEmitLatency(
@@ -114,8 +117,18 @@ public enum InputDebugDiagnostics {
         if environment[performanceEnvironmentKey] == "1" {
             return true
         }
-        return environment["KNOWTYPE_INPUT_LATENCY_DEBUG"] == "1"
-            && elapsedMilliseconds >= budgetMilliseconds
+        guard environment["KNOWTYPE_INPUT_LATENCY_DEBUG"] == "1" else {
+            return false
+        }
+        let normalizedBudget = normalizedLatencyBudgetMilliseconds(budgetMilliseconds)
+        return elapsedMilliseconds.isFinite && elapsedMilliseconds >= normalizedBudget
+    }
+
+    private static func normalizedLatencyBudgetMilliseconds(_ value: Double?) -> Double {
+        guard let value, value.isFinite, value >= 0 else {
+            return defaultLatencyBudgetMilliseconds
+        }
+        return value
     }
 
     @discardableResult
@@ -157,16 +170,14 @@ public enum InputDebugDiagnostics {
         stderrSink: StderrSink = defaultStderrSink,
         operation: () -> T
     ) -> T {
-        let shouldTrace = isEnabled(category, environment: environment)
-            || category == .inputLatency
-            || category == .performance
-        guard shouldTrace else {
+        guard isEnabled(category, environment: environment) else {
             return operation()
         }
         let start = ContinuousClock.now
         let value = operation()
         let elapsed = milliseconds(start.duration(to: .now))
-        let budget = budgetMilliseconds ?? latencyBudgetMilliseconds(environment: environment)
+        let budget = budgetMilliseconds.map { normalizedLatencyBudgetMilliseconds($0) }
+            ?? latencyBudgetMilliseconds(environment: environment)
         if category == .inputLatency,
            !shouldEmitLatency(
                elapsedMilliseconds: elapsed,

@@ -230,6 +230,157 @@ final class ManagedLexiconPackTests: XCTestCase {
         XCTAssertTrue(installed.contains("ni hao\t你好\t"))
     }
 
+    func testRimeConverterStripsBOMNormalizesCRLFAndIgnoresNonFiniteWeights() throws {
+        let raw = "\u{FEFF}---\r\nname: fixture\r\n...\r\n你好\tni hao\t20728\r\n无限\twu xian\tinf\r\n非数\tfei shu\tNaN\r\n负权\tfu quan\t-5\r\n零权\tling quan\t0\r\n"
+        let result = try RimeDictionaryConverter().convert(Data(raw.utf8))
+        let converted = String(decoding: result.tsvData, as: UTF8.self)
+
+        XCTAssertEqual(result.entryCount, 5)
+        XCTAssertEqual(result.skippedLineCount, 0)
+        // Finite top-weight row must keep full normalized confidence (0.995), not collapse to 0.500.
+        XCTAssertTrue(converted.contains("ni hao\t你好\t0.995"), converted)
+        XCTAssertTrue(converted.contains("wu xian\t无限\t0.720"), converted)
+        XCTAssertTrue(converted.contains("fei shu\t非数\t0.720"), converted)
+        XCTAssertTrue(converted.contains("fu quan\t负权\t0.720"), converted)
+        XCTAssertTrue(converted.contains("ling quan\t零权\t0.720"), converted)
+    }
+
+    func testInstallerRejectsPathTraversalDuplicateNamesSymlinksAndDirectories() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceData = Data("---\n...\n你好\tni hao\t100\n".utf8)
+        let checksum = ManagedLexiconPackInstaller.sha256Hex(sourceData)
+        let installer = ManagedLexiconPackInstaller(dataProvider: { _ in sourceData })
+
+        let invalidPairs: [(String, String)] = [
+            ("../escape.tsv", "ok.metadata.json"),
+            ("ok.tsv", "../escape.metadata.json"),
+            ("sub/dir.tsv", "ok.metadata.json"),
+            ("sub\\dir.tsv", "ok.metadata.json"),
+            ("..", "ok.metadata.json"),
+            ("", "ok.metadata.json"),
+            ("same.tsv", "same.tsv")
+        ]
+        for (outputName, metadataName) in invalidPairs {
+            let pack = ManagedLexiconPack(
+                id: "bad",
+                displayName: "Bad",
+                sourceURL: URL(string: "https://example.com/bad.dict.yaml")!,
+                sourceVersion: "1",
+                sourceSHA256: checksum,
+                licenseName: "Apache-2.0",
+                licenseURL: URL(string: "https://example.com/license")!,
+                outputFileName: outputName,
+                metadataFileName: metadataName,
+                format: .rimeDictYAML
+            )
+            do {
+                _ = try await installer.install(pack, destinationDirectory: directory, force: true)
+                XCTFail("Expected invalid filename failure for (\(outputName), \(metadataName))")
+            } catch let error as ManagedLexiconPackInstallerError {
+                guard case .writeFailed = error else {
+                    XCTFail("Unexpected error: \(error)")
+                    return
+                }
+            }
+        }
+
+        // Dangling symlink, active symlink, and directory must all be rejected even with force: true.
+        let danglingLink = directory.appendingPathComponent("dangling.tsv")
+        try FileManager.default.createSymbolicLink(
+            atPath: danglingLink.path,
+            withDestinationPath: directory.appendingPathComponent("does-not-exist").path
+        )
+        let activeTarget = directory.appendingPathComponent("real.txt")
+        try Data("keep".utf8).write(to: activeTarget)
+        let activeLink = directory.appendingPathComponent("active.tsv")
+        try FileManager.default.createSymbolicLink(at: activeLink, withDestinationURL: activeTarget)
+        let dirTarget = directory.appendingPathComponent("dir.tsv")
+        try FileManager.default.createDirectory(at: dirTarget, withIntermediateDirectories: true)
+
+        for outputName in ["dangling.tsv", "active.tsv", "dir.tsv"] {
+            let pack = ManagedLexiconPack(
+                id: "unsafe",
+                displayName: "Unsafe",
+                sourceURL: URL(string: "https://example.com/unsafe.dict.yaml")!,
+                sourceVersion: "1",
+                sourceSHA256: checksum,
+                licenseName: "Apache-2.0",
+                licenseURL: URL(string: "https://example.com/license")!,
+                outputFileName: outputName,
+                metadataFileName: "\(outputName).metadata.json",
+                format: .rimeDictYAML
+            )
+            do {
+                _ = try await installer.install(pack, destinationDirectory: directory, force: true)
+                XCTFail("Expected unsafe destination rejection for \(outputName)")
+            } catch let error as ManagedLexiconPackInstallerError {
+                guard case .writeFailed = error else {
+                    XCTFail("Unexpected error: \(error)")
+                    return
+                }
+            }
+        }
+        XCTAssertEqual(String(decoding: try Data(contentsOf: activeTarget), as: UTF8.self), "keep")
+    }
+
+    func testInstallerRollsBackOutputWhenMetadataPublishFails() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceData = Data("---\n...\n你好\tni hao\t100\n".utf8)
+        let pack = ManagedLexiconPack(
+            id: "rollback",
+            displayName: "Rollback",
+            sourceURL: URL(string: "https://example.com/rollback.dict.yaml")!,
+            sourceVersion: "1",
+            sourceSHA256: ManagedLexiconPackInstaller.sha256Hex(sourceData),
+            licenseName: "Apache-2.0",
+            licenseURL: URL(string: "https://example.com/license")!,
+            outputFileName: "rollback.tsv",
+            metadataFileName: "rollback.metadata.json",
+            format: .rimeDictYAML
+        )
+        let failingMetadataInstaller = ManagedLexiconPackInstaller(
+            dataProvider: { _ in sourceData },
+            filePublisher: { staged, destination, exists, fileManager in
+                if destination.lastPathComponent == "rollback.metadata.json" {
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+                if exists {
+                    _ = try fileManager.replaceItemAt(destination, withItemAt: staged)
+                } else {
+                    try fileManager.moveItem(at: staged, to: destination)
+                }
+            }
+        )
+
+        // Fresh install failure deletes newly published output.
+        let outputURL = directory.appendingPathComponent("rollback.tsv")
+        do {
+            _ = try await failingMetadataInstaller.install(pack, destinationDirectory: directory)
+            XCTFail("Expected metadata publish failure")
+        } catch let error as ManagedLexiconPackInstallerError {
+            guard case .writeFailed = error else {
+                XCTFail("Unexpected error: \(error)")
+                return
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+
+        // Force overwrite failure restores previous output contents.
+        try Data("previous-tsv".utf8).write(to: outputURL)
+        do {
+            _ = try await failingMetadataInstaller.install(pack, destinationDirectory: directory, force: true)
+            XCTFail("Expected metadata publish failure on overwrite")
+        } catch let error as ManagedLexiconPackInstallerError {
+            guard case .writeFailed = error else {
+                XCTFail("Unexpected error: \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(String(decoding: try Data(contentsOf: outputURL), as: UTF8.self), "previous-tsv")
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeManagedLexiconPackTests-\(UUID().uuidString)")

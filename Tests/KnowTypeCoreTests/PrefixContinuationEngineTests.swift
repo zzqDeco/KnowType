@@ -347,4 +347,82 @@ final class PrefixContinuationEngineTests: XCTestCase {
         let requests = await provider.requests
         XCTAssertEqual(requests.count, prefixes.count)
     }
+
+    func testNonPositiveMaxCandidatesReturnsEmptyWithoutCallingProviderOrCrashing() async {
+        let provider = RecordingContinuationProvider()
+        let engine = PrefixContinuationEngine(provider: provider)
+
+        for limit in [0, -1, -10] {
+            let cloudResult = await engine.continuations(
+                for: LockedPrefix(text: "我觉得这个方案", rawInput: "wo jue de zhege fangan", candidateID: "test"),
+                maxCandidates: limit
+            )
+            XCTAssertTrue(cloudResult.isEmpty)
+
+            let fallbackResult = engine.fallbackContinuations(
+                for: "我觉得这个方案",
+                lengthLevel: .medium,
+                maxCandidates: limit
+            )
+            XCTAssertTrue(fallbackResult.isEmpty)
+        }
+
+        let requests = await provider.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testSanitizerPreservesTrailingPipeAndStripsResidualProtocolSeparatorAfterDuplicatePunctuation() {
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "| col1 | col2 |",
+                lockedPrefix: "| header |"
+            ),
+            ContinuationSanitizationResult(text: "col1 | col2 |", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "我觉得这个方案 | col1 | col2 |",
+                lockedPrefix: "我觉得这个方案"
+            ),
+            ContinuationSanitizationResult(text: "col1 | col2 |", reason: .repeatedPrefixRepaired)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "我觉得这个方案，， | 还有空间",
+                lockedPrefix: "我觉得这个方案，"
+            ),
+            ContinuationSanitizationResult(text: "还有空间", reason: .repeatedPrefixRepaired)
+        )
+    }
+
+    func testSanitizerHandlesExclamationQuestionAndIdeographicCommaBoundaries() {
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "太好了！！下一步继续",
+                lockedPrefix: "太好了！"
+            ),
+            ContinuationSanitizationResult(text: "下一步继续", reason: .repeatedPrefixRepaired)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "！我觉得这个方案还有问题",
+                lockedPrefix: "我觉得这个方案"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "? Hello world",
+                lockedPrefix: "Hello"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "、甲乙",
+                lockedPrefix: "甲"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+    }
 }

@@ -326,7 +326,7 @@ final class CorrectionEngineTests: XCTestCase {
             "127.0.0.1:8080",
             "api.local:8080",
             "service.internal",
-            "example.sh",
+            "example.sh/install",
             "open https://example.com/search?q=KnowType",
             "open api.local:8080",
             "support@example.com",
@@ -554,7 +554,7 @@ final class CorrectionEngineTests: XCTestCase {
             ("router 192.168.1.1", "192.168.1.1"),
             ("open api.local:8080", "api.local:8080"),
             ("check service.internal", "service.internal"),
-            ("run example.sh", "example.sh")
+            ("run example.sh/install", "example.sh/install")
         ]
 
         for (input, protectedText) in examples {
@@ -571,5 +571,210 @@ final class CorrectionEngineTests: XCTestCase {
                 "\(input) should protect \(protectedText) as a URL-like range"
             )
         }
+    }
+
+    func testSecretsRequireNoCorrectionAndDoNotCallCloudProvider() async {
+        let secretInputs = [
+            "sk-abcdefghijklmnopqrstuvwxyz123456",
+            "AKIA1234567890ABCDEF",
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+            "Authorization: Token ghp_abcdefghijklmnopqrstuvwxyz123456",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----",
+            "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nabc",
+            "DB_PASSWORD=hunter2",
+            "OPENAI_API_KEY=abcd1234",
+            #"userPassword="my secret pass phrase""#,
+            #"DB_PASSWORD="unclosed secret while typing"#,
+            "password='single quoted secret value'",
+            "password='unclosed single quoted secret",
+            "postgres://admin:supersecret@db.internal:5432/app",
+            "redis://:secretpass@127.0.0.1:6379",
+            "https://example.com/callback?openai_api_key=abcd1234"
+        ]
+
+        for secret in secretInputs {
+            XCTAssertTrue(
+                TextProtection.containsSecretLikeContent(secret),
+                "\(secret) should be detected as secret-like"
+            )
+            XCTAssertTrue(
+                TextProtection.requiresNoCorrection(secret),
+                "\(secret) should trigger Level 0 no-correction"
+            )
+
+            let provider = RecordingProvider()
+            let engine = CorrectionEngine(cloudProvider: provider)
+            let candidates = await engine.correct(InputContext(rawInput: secret, locale: .mixed))
+            let requests = await provider.requests
+
+            XCTAssertTrue(requests.isEmpty, "\(secret) must never call cloud provider")
+            XCTAssertEqual(candidates.first?.source, "local-protection")
+            XCTAssertEqual(candidates.first?.text, secret)
+        }
+    }
+
+    func testSecretDetectionAvoidsJWTQueryAndLiteralFalsePositives() {
+        let nonSecretInputs = [
+            "controller.configuration.defaultValue",
+            "com.knowtype.inputmethod.KnowType",
+            "service-prod.internal-net.example-host",
+            "ssh://git@github.com/zzqDeco/KnowType",
+            "https://example.com/users/alice@example.com",
+            "https://example.com/items?sort_key=ascending",
+            "password=true",
+            "password=false",
+            "token=null",
+            "secret=none",
+            "api_key=nil",
+            #"{"token": null}"#,
+            #"{"has_password": false}"#,
+            "if token == someExpectedValue"
+        ]
+
+        for input in nonSecretInputs {
+            XCTAssertFalse(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) should not be detected as secret-like"
+            )
+        }
+    }
+
+    func testAmbiguousBareTLDsDisambiguateFilesAndDomains() {
+        let nonURLs = [
+            "KnowType.app",
+            "install.sh",
+            "example.sh",
+            "main.cc",
+            "self.info",
+            "config.local",
+            "foo.test"
+        ]
+        for input in nonURLs {
+            XCTAssertFalse(
+                TextProtection.detectProtectedRanges(in: input).contains { $0.reason == "url" },
+                "\(input) should not match url"
+            )
+            XCTAssertFalse(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) should not trigger Level 0"
+            )
+        }
+
+        let urls = [
+            "https://knowtype.app",
+            "knowtype.app/download",
+            "example.sh/install",
+            "api.local:8080",
+            "printer.local",
+            "self.com",
+            "this.dev",
+            "super.ai",
+            "nic.bar"
+        ]
+        for input in urls {
+            XCTAssertTrue(
+                TextProtection.detectProtectedRanges(in: input).contains { $0.reason == "url" },
+                "\(input) should match url"
+            )
+            XCTAssertTrue(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) should trigger Level 0"
+            )
+        }
+    }
+
+    func testEmailAndFilePathAndWiderURLSuppressDuplicateSubURLRanges() {
+        let emailRanges = TextProtection.detectProtectedRanges(in: "send to support@example.com")
+        XCTAssertEqual(emailRanges.filter { $0.reason == "email" }.count, 1)
+        XCTAssertTrue(emailRanges.filter { $0.reason == "url" }.isEmpty)
+
+        let pathRanges = TextProtection.detectProtectedRanges(in: "/Users/zq/example.com/config")
+        XCTAssertEqual(pathRanges.filter { $0.reason == "file_path" }.count, 1)
+        XCTAssertTrue(pathRanges.filter { $0.reason == "url" }.isEmpty)
+
+        let ipURLRanges = TextProtection.detectProtectedRanges(in: "https://127.0.0.1:8080/health")
+        let urlRanges = ipURLRanges.filter { $0.reason == "url" }
+        XCTAssertEqual(urlRanges, [ProtectedRange(start: 0, length: 29, reason: "url")])
+    }
+
+    func testShellPipesAndRedirectionsAreProtectedWithoutOvermatchingProse() {
+        let shellCommands = [
+            "ls | grep foo",
+            "ls|wc -l",
+            "cat README.md | head -n 5",
+            "ps aux | awk '{print $1}' | sort | uniq",
+            "echo hi > out.txt",
+            "echo hi >> app.log",
+            "ls 2>&1",
+            "ls &> all.log",
+            "ls &>> all.log",
+            "grep foo < input.txt",
+            "cat <<EOF"
+        ]
+        for command in shellCommands {
+            XCTAssertTrue(
+                TextProtection.requiresNoCorrection(command),
+                "\(command) should be protected as a shell command"
+            )
+        }
+
+        let prose = [
+            "find a way",
+            "head home",
+            "sort it out",
+            "echo hello world",
+            "cat > dog",
+            "cat is cute > 10.5",
+            "I thikn A > B",
+            "price is < expected"
+        ]
+        for text in prose {
+            XCTAssertFalse(
+                TextProtection.requiresNoCorrection(text),
+                "\(text) should remain prose"
+            )
+        }
+    }
+
+    func testSpellcheckNormalizationRecomputesProtectedRangesAndPreservesPunctuatedTechnicalTokens() async {
+        let engine = CorrectionEngine()
+        let candidates = await engine.correct(
+            InputContext(rawInput: "I  thikn  api,  camelCase,  HTTP,  and  System.out.", locale: .enUS)
+        )
+
+        let top = candidates.first
+        XCTAssertEqual(top?.text, "I think API, camelCase, HTTP, and System.out.")
+        let text = top?.text ?? ""
+        let matched = (top?.protectedRanges ?? []).map { range -> (String, String) in
+            let start = text.index(text.startIndex, offsetBy: range.start)
+            let end = text.index(start, offsetBy: range.length)
+            return (String(text[start..<end]), range.reason)
+        }
+        XCTAssertTrue(matched.contains { $0.0 == "API" && $0.1 == "acronym" })
+        XCTAssertTrue(matched.contains { $0.0 == "camelCase" && $0.1 == "camelCase" })
+        XCTAssertTrue(matched.contains { $0.0 == "HTTP" && $0.1 == "acronym" })
+    }
+
+    func testCloudCorrectionSanitizesEmptyAndNonFiniteCandidates() async {
+        let provider = RecordingProvider(responseCandidates: [
+            LLMCandidate(text: "   \n  ", confidence: 0.99),
+            LLMCandidate(text: "  有效候选  ", confidence: .nan),
+            LLMCandidate(text: "极高置信度", confidence: .infinity),
+            LLMCandidate(text: "负置信度", confidence: -2.0)
+        ])
+        let engine = CorrectionEngine(cloudProvider: provider)
+        let candidates = await engine.correct(
+            InputContext(rawInput: "wzm", locale: .zhCN)
+        )
+
+        XCTAssertFalse(candidates.contains { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        let valid = candidates.first { $0.text == "有效候选" }
+        XCTAssertNotNil(valid)
+        XCTAssertTrue(valid?.confidence.isFinite == true)
+        XCTAssertGreaterThanOrEqual(valid?.confidence ?? -1, 0)
+        XCTAssertLessThanOrEqual(valid?.confidence ?? 2, 1)
+
+        let infCandidate = candidates.first { $0.text == "极高置信度" }
+        XCTAssertEqual(infCandidate?.confidence ?? -1, 0.64, accuracy: 0.0001)
     }
 }
