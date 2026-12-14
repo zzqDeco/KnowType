@@ -429,6 +429,25 @@ final class EnvironmentDocumentStoreTests: XCTestCase {
         XCTAssertEqual(try store.loadDigestClaim(), claim)
     }
 
+    func testCorrectionInstructionStoreDistinguishesInvalidUTF8FromOversizedFile() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("CORRECTION.md")
+        let store = CorrectionInstructionStore(fileURL: url)
+
+        // Small invalid UTF-8 (<= 4 KiB) must throw .invalidUTF8, not .userNotesTooLarge.
+        try Data([0xFF, 0xFE, 0x80, 0x81]).write(to: url)
+        XCTAssertThrowsError(try store.loadSnapshot()) { error in
+            XCTAssertEqual(error as? EnvironmentDocumentError, .invalidUTF8)
+        }
+
+        // Oversized (> 4 KiB) must throw .userNotesTooLarge.
+        try Data(repeating: 0x61, count: 4 * 1_024 + 1).write(to: url)
+        XCTAssertThrowsError(try store.loadSnapshot()) { error in
+            XCTAssertEqual(error as? EnvironmentDocumentError, .userNotesTooLarge)
+        }
+    }
+
     private func makeDirectory() -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

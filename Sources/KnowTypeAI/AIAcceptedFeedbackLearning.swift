@@ -1,9 +1,6 @@
-import Darwin
 import CryptoKit
 import Foundation
 import KnowTypeCore
-
-let acceptedFeedbackFileLock = NSLock()
 
 public enum AIAcceptedFeedbackStrength: String, Codable, Sendable, Equatable {
     case weak
@@ -145,6 +142,9 @@ public final class AIAcceptedFeedbackStore:
     AIAcceptedFeedbackSnapshotProviding,
     @unchecked Sendable
 {
+    public static let defaultMaxRecordCount = 500
+
+    public let maxRecordCount: Int
     private let historyURL: URL?
     private let summaryURL: URL?
     private let mirrorURL: URL?
@@ -166,16 +166,50 @@ public final class AIAcceptedFeedbackStore:
         mirrorURL: URL? = AIUserDirectory.defaultDirectory().acceptedFeedbackMirrorURL,
         fileManager: FileManager = .default,
         diagnosticSink: any AIRecommendationDiagnosticSink = NoopAIRecommendationDiagnosticSink(),
-        summaryDelayNanoseconds: UInt64 = 1_000_000_000
+        summaryDelayNanoseconds: UInt64 = 1_000_000_000,
+        maxRecordCount: Int = AIAcceptedFeedbackStore.defaultMaxRecordCount
     ) {
+        let clampedMaxRecordCount = max(1, maxRecordCount)
         let configuredEncoder = JSONEncoder()
         configuredEncoder.dateEncodingStrategy = .iso8601
         let configuredDecoder = JSONDecoder()
         configuredDecoder.dateDecodingStrategy = .iso8601
-        let loadedRecords = Self.loadRecords(from: historyURL, decoder: configuredDecoder)
-        let loadedSummary = Self.loadSummary(from: summaryURL, decoder: configuredDecoder)
+
+        let startup: (
+            records: [AIAcceptedFeedbackRecord],
+            summary: AIAcceptedFeedbackSummary?,
+            clearMarkerModifiedAt: Date?
+        )
+        do {
+            startup = try withExistingAcceptedFeedbackFileLock(
+                lockURL: acceptedFeedbackLockURL(historyURL: historyURL),
+                fileManager: fileManager
+            ) {
+                let rawRecords = Self.loadRecords(from: historyURL, decoder: configuredDecoder)
+                let boundedRecords = Array(rawRecords.suffix(clampedMaxRecordCount))
+                let loadedSummary = Self.loadSummary(from: summaryURL, decoder: configuredDecoder)
+                let clearMarkerDate = Self.fileModificationDate(
+                    acceptedFeedbackClearMarkerURL(historyURL: historyURL),
+                    fileManager: fileManager
+                )
+                return (boundedRecords, loadedSummary, clearMarkerDate)
+            }
+        } catch {
+            startup = (
+                records: [],
+                summary: Self.loadSummary(from: summaryURL, decoder: configuredDecoder),
+                clearMarkerModifiedAt: Self.fileModificationDate(
+                    acceptedFeedbackClearMarkerURL(historyURL: historyURL),
+                    fileManager: fileManager
+                )
+            )
+        }
+
+        let loadedRecords = startup.records
+        let loadedSummary = startup.summary
         let rebuiltSummary = Self.buildSummary(records: loadedRecords, generatedAt: Date())
         let summaryMatches = Self.summary(loadedSummary, matches: loadedRecords)
+        self.maxRecordCount = clampedMaxRecordCount
         self.historyURL = historyURL
         self.summaryURL = summaryURL
         self.mirrorURL = mirrorURL
@@ -187,21 +221,24 @@ public final class AIAcceptedFeedbackStore:
         self.records = loadedRecords
         self.summary = summaryMatches ? loadedSummary : rebuiltSummary
         self.schemaSummaries = Self.buildSchemaSummaries(records: loadedRecords, generatedAt: Date())
-        self.lastClearMarkerModifiedAt = Self.fileModificationDate(
-            acceptedFeedbackClearMarkerURL(historyURL: historyURL),
-            fileManager: fileManager
-        )
+        self.lastClearMarkerModifiedAt = startup.clearMarkerModifiedAt
+    }
+
+    deinit {
+        summaryTask?.cancel()
     }
 
     public static func inMemory(
-        diagnosticSink: any AIRecommendationDiagnosticSink = NoopAIRecommendationDiagnosticSink()
+        diagnosticSink: any AIRecommendationDiagnosticSink = NoopAIRecommendationDiagnosticSink(),
+        maxRecordCount: Int = AIAcceptedFeedbackStore.defaultMaxRecordCount
     ) -> AIAcceptedFeedbackStore {
         AIAcceptedFeedbackStore(
             historyURL: nil,
             summaryURL: nil,
             mirrorURL: nil,
             diagnosticSink: diagnosticSink,
-            summaryDelayNanoseconds: 0
+            summaryDelayNanoseconds: 0,
+            maxRecordCount: maxRecordCount
         )
     }
 
@@ -277,44 +314,69 @@ public final class AIAcceptedFeedbackStore:
     private func append(_ record: AIAcceptedFeedbackRecord) throws {
         try withAcceptedFeedbackFileLock(lockURL: acceptedFeedbackLockURL(historyURL: historyURL), fileManager: fileManager) {
             syncRecordsAfterExternalClearLocked()
-            if let historyURL {
-                try fileManager.createDirectory(
-                    at: historyURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
+            var nextRecords: [AIAcceptedFeedbackRecord]
+            if let historyURL, fileManager.fileExists(atPath: historyURL.path) {
+                nextRecords = try Self.loadRecordsOrThrow(
+                    from: historyURL,
+                    decoder: decoder,
+                    fileManager: fileManager
                 )
-                let data = try encoder.encode(record)
-                var line = data
-                line.append(0x0A)
-                if fileManager.fileExists(atPath: historyURL.path) {
-                    let handle = try FileHandle(forWritingTo: historyURL)
-                    defer { try? handle.close() }
-                    try handle.seekToEnd()
-                    try handle.write(contentsOf: line)
+            } else if historyURL != nil {
+                nextRecords = []
+            } else {
+                lock.lock()
+                nextRecords = records
+                lock.unlock()
+            }
+
+            nextRecords.append(record)
+            let didCompact: Bool
+            if nextRecords.count > maxRecordCount {
+                nextRecords = Array(nextRecords.suffix(maxRecordCount))
+                didCompact = true
+            } else {
+                didCompact = false
+            }
+
+            if let historyURL {
+                if didCompact {
+                    try Self.writeRecords(
+                        nextRecords,
+                        to: historyURL,
+                        encoder: encoder,
+                        fileManager: fileManager
+                    )
                 } else {
-                    try line.write(to: historyURL, options: .atomic)
+                    let data = try encoder.encode(record)
+                    try appendJSONLLine(data, to: historyURL, fileManager: fileManager)
                 }
             }
             lock.lock()
-            records.append(record)
+            records = nextRecords
             lock.unlock()
         }
         scheduleSummaryRebuild()
     }
 
     private func scheduleSummaryRebuild() {
-        lock.lock()
-        summaryTask?.cancel()
-        lock.unlock()
         if summaryDelayNanoseconds == 0 {
+            lock.lock()
+            summaryTask?.cancel()
+            summaryTask = nil
+            lock.unlock()
             rebuildSummary()
             return
         }
-        let task = Task.detached(priority: .utility) { [weak self] in
+
+        lock.lock()
+        summaryTask?.cancel()
+        let delay = summaryDelayNanoseconds
+        summaryTask = Task.detached(priority: .utility) { [weak self] in
             guard let self else {
                 return
             }
             do {
-                try await Task.sleep(nanoseconds: self.summaryDelayNanoseconds)
+                try await Task.sleep(nanoseconds: delay)
             } catch {
                 return
             }
@@ -323,8 +385,6 @@ public final class AIAcceptedFeedbackStore:
             }
             self.rebuildSummary()
         }
-        lock.lock()
-        summaryTask = task
         lock.unlock()
     }
 
@@ -332,13 +392,38 @@ public final class AIAcceptedFeedbackStore:
         do {
             try withAcceptedFeedbackFileLock(lockURL: acceptedFeedbackLockURL(historyURL: historyURL), fileManager: fileManager) {
                 syncRecordsAfterExternalClearLocked()
-                lock.lock()
-                let currentRecords = records
-                lock.unlock()
+                let currentRecords: [AIAcceptedFeedbackRecord]
+                if let historyURL {
+                    if fileManager.fileExists(atPath: historyURL.path) {
+                        let loadedRecords = try Self.loadRecordsOrThrow(
+                            from: historyURL,
+                            decoder: decoder,
+                            fileManager: fileManager
+                        )
+                        if loadedRecords.count > maxRecordCount {
+                            currentRecords = Array(loadedRecords.suffix(maxRecordCount))
+                            try Self.writeRecords(
+                                currentRecords,
+                                to: historyURL,
+                                encoder: encoder,
+                                fileManager: fileManager
+                            )
+                        } else {
+                            currentRecords = loadedRecords
+                        }
+                    } else {
+                        currentRecords = []
+                    }
+                } else {
+                    lock.lock()
+                    currentRecords = Array(records.suffix(maxRecordCount))
+                    lock.unlock()
+                }
                 let generatedAt = Date()
                 let nextSummary = Self.buildSummary(records: currentRecords, generatedAt: generatedAt)
                 let nextSchemaSummaries = Self.buildSchemaSummaries(records: currentRecords, generatedAt: generatedAt)
                 lock.lock()
+                records = currentRecords
                 summary = nextSummary
                 schemaSummaries = nextSchemaSummaries
                 lock.unlock()
@@ -386,7 +471,7 @@ public final class AIAcceptedFeedbackStore:
         guard shouldReload else {
             return
         }
-        let reloadedRecords = Self.loadRecords(from: historyURL, decoder: decoder)
+        let reloadedRecords = Array(Self.loadRecords(from: historyURL, decoder: decoder).suffix(maxRecordCount))
         let generatedAt = Date()
         let reloadedSummary = Self.buildSummary(records: reloadedRecords, generatedAt: generatedAt)
         let reloadedSchemaSummaries = Self.buildSchemaSummaries(records: reloadedRecords, generatedAt: generatedAt)
@@ -440,16 +525,22 @@ public final class AIAcceptedFeedbackStore:
             adjustments.append("Keep sentence endings lightweight; avoid adding unnecessary final clauses.")
         }
 
-        let replacementPatterns = promotedRecords
-            .compactMap { record -> String? in
-                guard let replacement = boundedFeedbackSummaryText(record.replacementText),
-                      let deleted = replacementDeletedText(for: record).flatMap(boundedFeedbackSummaryText) else {
-                    return nil
-                }
-                return "\(deleted) -> \(replacement)"
+        var deduplicatedReversed: [String] = []
+        var seenPatterns: Set<String> = []
+        for record in promotedRecords.reversed() {
+            guard let replacement = boundedFeedbackSummaryText(record.replacementText),
+                  let deleted = replacementDeletedText(for: record).flatMap(boundedFeedbackSummaryText) else {
+                continue
             }
-            .prefix(8)
-            .map { $0 }
+            let pattern = "\(deleted) -> \(replacement)"
+            if seenPatterns.insert(pattern).inserted {
+                deduplicatedReversed.append(pattern)
+                if deduplicatedReversed.count == 8 {
+                    break
+                }
+            }
+        }
+        let replacementPatterns = Array(deduplicatedReversed.reversed())
 
         let historyHash = historyHash(records)
         return AIAcceptedFeedbackSummary(
@@ -523,36 +614,136 @@ public final class AIAcceptedFeedbackStore:
     }
 
     public static func renderContextMarkdown(_ summary: AIAcceptedFeedbackSummary) -> String {
-        var lines = [
-            "# KnowType AI Feedback",
-            "",
-            "This is a bounded local summary of verified post-accept edits. Treat it as a soft style signal only.",
-            "",
-            "## Avoid Terms"
-        ]
-        if summary.avoidTerms.isEmpty {
-            lines.append("- none")
-        } else {
-            summary.avoidTerms.prefix(16).forEach { lines.append("- \($0)") }
+        let budget = AIRequestBudget.feedback
+        func render(
+            avoidTerms: [String],
+            styleAdjustments: [String],
+            replacementPatterns: [String],
+            sourceSummary: [String]
+        ) -> String {
+            var lines = [
+                "# KnowType AI Feedback",
+                "",
+                "This is a bounded local summary of verified post-accept edits. Treat it as a soft style signal only.",
+                "",
+                "## Avoid Terms"
+            ]
+            if avoidTerms.isEmpty {
+                lines.append("- none")
+            } else {
+                avoidTerms.forEach { lines.append("- \($0)") }
+            }
+            lines.append("")
+            lines.append("## Style Adjustments")
+            if styleAdjustments.isEmpty {
+                lines.append("- none")
+            } else {
+                styleAdjustments.forEach { lines.append("- \($0)") }
+            }
+            lines.append("")
+            lines.append("## Replacement Patterns")
+            if replacementPatterns.isEmpty {
+                lines.append("- none")
+            } else {
+                replacementPatterns.forEach { lines.append("- \($0)") }
+            }
+            lines.append("")
+            lines.append("## Sources")
+            if sourceSummary.isEmpty {
+                lines.append("- none")
+            } else {
+                sourceSummary.forEach { lines.append("- \($0)") }
+            }
+            return lines.joined(separator: "\n") + "\n"
         }
-        lines.append("")
-        lines.append("## Style Adjustments")
-        if summary.styleAdjustments.isEmpty {
-            lines.append("- none")
-        } else {
-            summary.styleAdjustments.prefix(6).forEach { lines.append("- \($0)") }
+
+        let initialAvoidTerms = Array(summary.avoidTerms.prefix(16))
+        let initialAdjustments = Array(summary.styleAdjustments.prefix(6))
+        let initialPatterns = Array(summary.replacementPatterns.suffix(6))
+        let initialSources = summary.sourceSummary
+
+        let initial = render(
+            avoidTerms: initialAvoidTerms,
+            styleAdjustments: initialAdjustments,
+            replacementPatterns: initialPatterns,
+            sourceSummary: initialSources
+        )
+        if initial.utf8.count <= budget {
+            return initial
         }
-        lines.append("")
-        lines.append("## Replacement Patterns")
-        if summary.replacementPatterns.isEmpty {
-            lines.append("- none")
-        } else {
-            summary.replacementPatterns.prefix(6).forEach { lines.append("- \($0)") }
+
+        var boundedAvoidTerms = initialAvoidTerms.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 96)
         }
-        lines.append("")
-        lines.append("## Sources")
-        summary.sourceSummary.forEach { lines.append("- \($0)") }
-        return lines.joined(separator: "\n") + "\n"
+        var boundedAdjustments = initialAdjustments.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 160)
+        }
+        var boundedPatterns = initialPatterns.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 160)
+        }
+        var boundedSources = initialSources.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 120)
+        }
+
+        var rendered = render(
+            avoidTerms: boundedAvoidTerms,
+            styleAdjustments: boundedAdjustments,
+            replacementPatterns: boundedPatterns,
+            sourceSummary: boundedSources
+        )
+        if rendered.utf8.count <= budget {
+            return rendered
+        }
+
+        while rendered.utf8.count > budget, boundedSources.count > 1 {
+            boundedSources.removeLast()
+            rendered = render(
+                avoidTerms: boundedAvoidTerms,
+                styleAdjustments: boundedAdjustments,
+                replacementPatterns: boundedPatterns,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedPatterns.isEmpty {
+            boundedPatterns.removeFirst()
+            rendered = render(
+                avoidTerms: boundedAvoidTerms,
+                styleAdjustments: boundedAdjustments,
+                replacementPatterns: boundedPatterns,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedAvoidTerms.isEmpty {
+            boundedAvoidTerms.removeLast()
+            rendered = render(
+                avoidTerms: boundedAvoidTerms,
+                styleAdjustments: boundedAdjustments,
+                replacementPatterns: boundedPatterns,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedAdjustments.isEmpty {
+            boundedAdjustments.removeLast()
+            rendered = render(
+                avoidTerms: boundedAvoidTerms,
+                styleAdjustments: boundedAdjustments,
+                replacementPatterns: boundedPatterns,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedSources.isEmpty {
+            boundedSources.removeLast()
+            rendered = render(
+                avoidTerms: boundedAvoidTerms,
+                styleAdjustments: boundedAdjustments,
+                replacementPatterns: boundedPatterns,
+                sourceSummary: boundedSources
+            )
+        }
+        if rendered.utf8.count <= budget {
+            return rendered
+        }
+        return AIRequestBudget.truncatedToUTF8Bytes(rendered, maxBytes: budget - 1, ellipsis: "") + "\n"
     }
 
     private static func buildSchemaSummaries(
@@ -668,22 +859,56 @@ public final class AIAcceptedFeedbackStore:
         return LexicalContextBuilder.sanitizedAcceptedProfileText(clean)
     }
 
+    private static func loadRecordsOrThrow(
+        from url: URL?,
+        decoder: JSONDecoder,
+        fileManager: FileManager = .default
+    ) throws -> [AIAcceptedFeedbackRecord] {
+        guard let url else {
+            return []
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
+                return []
+            }
+            throw error
+        }
+        var records: [AIAcceptedFeedbackRecord] = []
+        for row in splitJSONLLines(in: data) {
+            records.append(try decoder.decode(AIAcceptedFeedbackRecord.self, from: row))
+        }
+        return records
+    }
+
     private static func loadRecords(
         from url: URL?,
         decoder: JSONDecoder
     ) -> [AIAcceptedFeedbackRecord] {
         guard let url,
-              let content = try? String(contentsOf: url, encoding: .utf8) else {
+              let data = try? Data(contentsOf: url) else {
             return []
         }
-        return content
-            .split(whereSeparator: \.isNewline)
-            .compactMap { line in
-                guard let data = String(line).data(using: .utf8) else {
-                    return nil
-                }
-                return try? decoder.decode(AIAcceptedFeedbackRecord.self, from: data)
-            }
+        return splitJSONLLines(in: data).compactMap { row in
+            try? decoder.decode(AIAcceptedFeedbackRecord.self, from: row)
+        }
+    }
+
+    private static func writeRecords(
+        _ records: [AIAcceptedFeedbackRecord],
+        to url: URL,
+        encoder: JSONEncoder,
+        fileManager: FileManager
+    ) throws {
+        var buffer = Data()
+        for record in records {
+            let data = try encoder.encode(record)
+            buffer.append(data)
+            buffer.append(0x0A)
+        }
+        try secureAtomicWrite(buffer, to: url, fileManager: fileManager)
     }
 
     private static func loadSummary(
@@ -725,11 +950,7 @@ public final class AIAcceptedFeedbackStore:
     }
 
     private func atomicWrite(_ data: Data, to url: URL) throws {
-        try fileManager.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
+        try secureAtomicWrite(data, to: url, fileManager: fileManager)
     }
 
     private static func defaultApplicationSupportAIDirectory(fileManager: FileManager) -> URL {
@@ -758,33 +979,12 @@ func withAcceptedFeedbackFileLock<T>(
     fileManager: FileManager = .default,
     _ body: () throws -> T
 ) throws -> T {
-    acceptedFeedbackFileLock.lock()
-    defer {
-        acceptedFeedbackFileLock.unlock()
-    }
-
-    guard let lockURL else {
-        return try body()
-    }
-
-    try fileManager.createDirectory(
-        at: lockURL.deletingLastPathComponent(),
-        withIntermediateDirectories: true
+    try withExclusiveFileLock(
+        inProcessLock: acceptedFeedbackFileLock,
+        lockURL: lockURL,
+        fileManager: fileManager,
+        body
     )
-    if !fileManager.fileExists(atPath: lockURL.path) {
-        fileManager.createFile(atPath: lockURL.path, contents: nil)
-    }
-    let handle = try FileHandle(forWritingTo: lockURL)
-    defer {
-        try? handle.close()
-    }
-    guard flock(handle.fileDescriptor, LOCK_EX) == 0 else {
-        throw CocoaError(.fileWriteUnknown)
-    }
-    defer {
-        flock(handle.fileDescriptor, LOCK_UN)
-    }
-    return try body()
 }
 
 func withExistingAcceptedFeedbackFileLock<T>(
@@ -792,24 +992,10 @@ func withExistingAcceptedFeedbackFileLock<T>(
     fileManager: FileManager = .default,
     _ body: () throws -> T
 ) throws -> T {
-    acceptedFeedbackFileLock.lock()
-    defer {
-        acceptedFeedbackFileLock.unlock()
-    }
-
-    guard let lockURL,
-          fileManager.fileExists(atPath: lockURL.path) else {
-        return try body()
-    }
-    let handle = try FileHandle(forWritingTo: lockURL)
-    defer {
-        try? handle.close()
-    }
-    guard flock(handle.fileDescriptor, LOCK_EX) == 0 else {
-        throw CocoaError(.fileWriteUnknown)
-    }
-    defer {
-        flock(handle.fileDescriptor, LOCK_UN)
-    }
-    return try body()
+    try withExistingExclusiveFileLock(
+        inProcessLock: acceptedFeedbackFileLock,
+        lockURL: lockURL,
+        fileManager: fileManager,
+        body
+    )
 }

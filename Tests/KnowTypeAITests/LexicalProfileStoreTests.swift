@@ -1,4 +1,6 @@
 import Foundation
+import KnowTypeCore
+import KnowTypeProviders
 import XCTest
 @testable import KnowTypeAI
 
@@ -215,6 +217,108 @@ final class LexicalProfileStoreTests: XCTestCase {
         XCTAssertTrue(snapshot.terms.contains { $0.text == "长期高频" })
         XCTAssertTrue(snapshot.sourceSummary.contains("rime-userdb: 1"))
         XCTAssertFalse(snapshot.sourceSummary.contains { $0.hasPrefix("rime-candidates:") })
+    }
+
+    func testRimeUserDBTextParserRejectsNonFiniteFrequenciesPreservesLeadingTabAndColumn1LowercasePhrase() {
+        let content = """
+        无限词\twu xian\t+inf
+        非数词\tfei shu\tc=nan d=0
+        正无穷\tzheng wu qiong\tc=infinity d=0
+        \t前导制表符\tc=10 d=0
+        he lo\thello world\tc=8 d=0
+        正常词\tzheng chang\t5
+        """
+
+        let terms = RimeUserDBTextParser(maxTerms: 10).parse(content)
+
+        XCTAssertEqual(terms.map(\.text), ["前导制表符", "hello world", "正常词"])
+        XCTAssertEqual(terms[0].score, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(terms[1].score, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(terms[2].score, 0.5, accuracy: 0.0001)
+    }
+
+    func testLexicalProfileStoreWrites0600AndReadsCleanlyInReadOnlyDirectory() throws {
+        let directory = temporaryDirectory()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let jsonURL = directory.appendingPathComponent("lexical-profile.json")
+        let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let lockURL = directory.appendingPathComponent("lexical-profile.lock")
+        let store = LexicalProfileStore(jsonURL: jsonURL, markdownURL: markdownURL)
+        let snapshot = try XCTUnwrap(
+            LexicalContextBuilder().snapshot(
+                persistentTerms: [LexicalContextTerm(text: "只读验证", score: 1, source: "rime-userdb")]
+            )
+        )
+
+        let saved = try store.save(
+            snapshot: snapshot,
+            schemaID: "pinyin_simp",
+            rimeSnapshotURL: nil,
+            rimeSnapshotModifiedAt: nil
+        )
+        let jsonPerms = try FileManager.default.attributesOfItem(atPath: jsonURL.path)[.posixPermissions] as? NSNumber
+        let mdPerms = try FileManager.default.attributesOfItem(atPath: markdownURL.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(jsonPerms?.intValue, 0o600)
+        XCTAssertEqual(mdPerms?.intValue, 0o600)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: lockURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: lockURL.path)
+        }
+
+        let reloaded = LexicalProfileStore(jsonURL: jsonURL, markdownURL: markdownURL)
+        XCTAssertEqual(reloaded.currentProfile()?.sha256, saved.sha256)
+        XCTAssertEqual(reloaded.reloadFromDisk()?.sha256, saved.sha256)
+    }
+
+    func testLexicalContextSnapshotRenderMarkdownStaysWithinUTF8ByteBudgetForMultibyteChineseAndEmoji() throws {
+        let terms = (0..<40).map { index in
+            LexicalContextTerm(
+                text: "高频多字节中文词汇👨‍👩‍👧‍👦第\(index)条" + String(repeating: "词", count: 30),
+                score: 1.0 - Double(index) * 0.01,
+                source: "rime-userdb"
+            )
+        }
+        let commits = (0..<12).map { index in
+            "最近提交记录🚀第\(index)条：" + String(repeating: "中文内容", count: 30)
+        }
+        let sources = (0..<20).map { index in
+            "source-\(index): " + String(repeating: "信息", count: 40)
+        }
+
+        let snapshot = LexicalContextSnapshot(
+            terms: terms,
+            recentCommits: commits,
+            toneProfile: ToneProfile(
+                register: "formal",
+                technicalDensity: 0.5,
+                codeSwitchingRatio: 0.5,
+                punctuationStyle: "zh",
+                connectors: ["所以", "另外", "但是"],
+                endings: ["推进", "确认"]
+            ),
+            sourceSummary: sources
+        )
+
+        let byteCount = Data(snapshot.markdown.utf8).count
+        XCTAssertLessThanOrEqual(byteCount, AIRequestBudget.lexical)
+        XCTAssertTrue(snapshot.markdown.hasSuffix("\n"))
+        XCTAssertNoThrow(
+            try ProviderRequestBudget.validate(
+                LLMRequest(
+                    task: .continuation,
+                    lockedPrefix: "测试前缀",
+                    rawInput: "jixu",
+                    locale: .mixed,
+                    contextDocuments: ["LEXICAL_PROFILE.md": snapshot.markdown]
+                )
+            )
+        )
     }
 }
 

@@ -1,9 +1,6 @@
-import Darwin
 import CryptoKit
 import Foundation
 import KnowTypeCore
-
-let acceptedLearningFileLock = NSLock()
 
 func acceptedLearningLockURL(historyURL: URL?) -> URL? {
     historyURL?.deletingLastPathComponent().appendingPathComponent("accepted-ai-learning.lock")
@@ -61,17 +58,7 @@ func acceptedLearningCommitDigestVariants(from records: [AIAcceptedLearningRecor
 }
 
 func isAcceptedLearningNoSuchFileError(_ error: Error) -> Bool {
-    let nsError = error as NSError
-    if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
-        return true
-    }
-    if nsError.domain == NSPOSIXErrorDomain && nsError.code == ENOENT {
-        return true
-    }
-    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
-        return isAcceptedLearningNoSuchFileError(underlying)
-    }
-    return false
+    isStorageNoSuchFileError(error)
 }
 
 func loadAcceptedLearningEvictedCommitListOrThrow(
@@ -134,11 +121,7 @@ func recordAcceptedLearningEvictedCommits(
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let data = try encoder.encode(Array(merged))
-    try fileManager.createDirectory(
-        at: evictedURL.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-    )
-    try data.write(to: evictedURL, options: .atomic)
+    try secureAtomicWrite(data, to: evictedURL, fileManager: fileManager)
 }
 
 func withAcceptedLearningFileLock<T>(
@@ -146,33 +129,12 @@ func withAcceptedLearningFileLock<T>(
     fileManager: FileManager = .default,
     _ body: () throws -> T
 ) throws -> T {
-    acceptedLearningFileLock.lock()
-    defer {
-        acceptedLearningFileLock.unlock()
-    }
-
-    guard let lockURL else {
-        return try body()
-    }
-
-    try fileManager.createDirectory(
-        at: lockURL.deletingLastPathComponent(),
-        withIntermediateDirectories: true
+    try withExclusiveFileLock(
+        inProcessLock: acceptedLearningFileLock,
+        lockURL: lockURL,
+        fileManager: fileManager,
+        body
     )
-    if !fileManager.fileExists(atPath: lockURL.path) {
-        fileManager.createFile(atPath: lockURL.path, contents: nil)
-    }
-    let handle = try FileHandle(forWritingTo: lockURL)
-    defer {
-        try? handle.close()
-    }
-    guard flock(handle.fileDescriptor, LOCK_EX) == 0 else {
-        throw CocoaError(.fileWriteUnknown)
-    }
-    defer {
-        flock(handle.fileDescriptor, LOCK_UN)
-    }
-    return try body()
 }
 
 func withExistingAcceptedLearningFileLock<T, R>(
@@ -181,31 +143,13 @@ func withExistingAcceptedLearningFileLock<T, R>(
     _ body: () throws -> T,
     commit: (T) throws -> R
 ) throws -> R {
-    acceptedLearningFileLock.lock()
-    defer {
-        acceptedLearningFileLock.unlock()
-    }
-
-    guard let lockURL else {
-        return try commit(body())
-    }
-    if !fileManager.fileExists(atPath: lockURL.path) {
-        let initialResult = try body()
-        guard fileManager.fileExists(atPath: lockURL.path) else {
-            return try commit(initialResult)
-        }
-    }
-    let handle = try FileHandle(forWritingTo: lockURL)
-    defer {
-        try? handle.close()
-    }
-    guard flock(handle.fileDescriptor, LOCK_EX) == 0 else {
-        throw CocoaError(.fileWriteUnknown)
-    }
-    defer {
-        flock(handle.fileDescriptor, LOCK_UN)
-    }
-    return try commit(body())
+    try withExistingExclusiveFileLock(
+        inProcessLock: acceptedLearningFileLock,
+        lockURL: lockURL,
+        fileManager: fileManager,
+        body,
+        commit: commit
+    )
 }
 
 func withExistingAcceptedLearningFileLock<T>(
@@ -213,11 +157,11 @@ func withExistingAcceptedLearningFileLock<T>(
     fileManager: FileManager = .default,
     _ body: () throws -> T
 ) throws -> T {
-    try withExistingAcceptedLearningFileLock(
+    try withExistingExclusiveFileLock(
+        inProcessLock: acceptedLearningFileLock,
         lockURL: lockURL,
         fileManager: fileManager,
-        body,
-        commit: { $0 }
+        body
     )
 }
 
@@ -738,6 +682,10 @@ public final class AIAcceptedLearningStore:
         }
     }
 
+    deinit {
+        summaryTask?.cancel()
+    }
+
     public static func inMemory(
         diagnosticSink: any AIRecommendationDiagnosticSink = NoopAIRecommendationDiagnosticSink(),
         maxRecordCount: Int = AIAcceptedLearningStore.defaultMaxRecordCount
@@ -900,31 +848,8 @@ public final class AIAcceptedLearningStore:
                         fileManager: fileManager
                     )
                 } else {
-                    try fileManager.createDirectory(
-                        at: historyURL.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
                     let data = try encoder.encode(record)
-                    var line = data
-                    line.append(0x0A)
-                    if fileManager.fileExists(atPath: historyURL.path) {
-                        let handle = try FileHandle(forUpdating: historyURL)
-                        defer { try? handle.close() }
-                        let endOffset = try handle.seekToEnd()
-                        if endOffset > 0 {
-                            try handle.seek(toOffset: endOffset - 1)
-                            guard let finalByte = try handle.read(upToCount: 1)?.first else {
-                                throw CocoaError(.fileReadCorruptFile)
-                            }
-                            // A valid last JSON row need not already have a delimiter.
-                            if finalByte != 0x0A {
-                                line.insert(0x0A, at: line.startIndex)
-                            }
-                        }
-                        try handle.write(contentsOf: line)
-                    } else {
-                        try line.write(to: historyURL, options: .atomic)
-                    }
+                    try appendJSONLLine(data, to: historyURL, fileManager: fileManager)
                 }
             }
             let updatedMetadata = Self.diskStateMetadata(
@@ -961,22 +886,26 @@ public final class AIAcceptedLearningStore:
     }
 
     private func scheduleSummaryRebuild() {
-        lock.lock()
-        summaryTask?.cancel()
-        isSummaryRebuildScheduled = summaryDelayNanoseconds > 0
-        lock.unlock()
-
         if summaryDelayNanoseconds == 0 {
+            lock.lock()
+            summaryTask?.cancel()
+            summaryTask = nil
+            isSummaryRebuildScheduled = false
+            lock.unlock()
             rebuildSummary()
             return
         }
 
-        let task = Task.detached(priority: .utility) { [weak self] in
+        lock.lock()
+        summaryTask?.cancel()
+        isSummaryRebuildScheduled = true
+        let delay = summaryDelayNanoseconds
+        summaryTask = Task.detached(priority: .utility) { [weak self] in
             guard let self else {
                 return
             }
             do {
-                try await Task.sleep(nanoseconds: self.summaryDelayNanoseconds)
+                try await Task.sleep(nanoseconds: delay)
             } catch {
                 return
             }
@@ -985,8 +914,6 @@ public final class AIAcceptedLearningStore:
             }
             self.rebuildSummary()
         }
-        lock.lock()
-        summaryTask = task
         lock.unlock()
     }
 
@@ -1656,9 +1583,9 @@ public final class AIAcceptedLearningStore:
         guard let url else {
             return []
         }
-        let content: String
+        let data: Data
         do {
-            content = try String(contentsOf: url, encoding: .utf8)
+            data = try Data(contentsOf: url)
         } catch {
             if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
                 return []
@@ -1666,13 +1593,9 @@ public final class AIAcceptedLearningStore:
             throw error
         }
         var records: [AIAcceptedLearningRecord] = []
-        for line in content.split(whereSeparator: \.isNewline) {
-            let row = String(line)
-            guard !row.trimmingCharacters(in: .whitespaces).isEmpty else {
-                continue
-            }
+        for row in splitJSONLLines(in: data) {
             // A partial decode must never become a destructive compaction.
-            records.append(try decoder.decode(AIAcceptedLearningRecord.self, from: Data(row.utf8)))
+            records.append(try decoder.decode(AIAcceptedLearningRecord.self, from: row))
         }
         return records
     }
@@ -1931,11 +1854,7 @@ public final class AIAcceptedLearningStore:
     }
 
     private static func atomicWrite(_ data: Data, to url: URL, fileManager: FileManager) throws {
-        try fileManager.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
+        try secureAtomicWrite(data, to: url, fileManager: fileManager)
     }
 
     private func persistSummary(_ summary: AIAcceptedLanguageSummary?) throws {
