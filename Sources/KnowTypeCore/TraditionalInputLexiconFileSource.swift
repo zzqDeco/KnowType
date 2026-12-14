@@ -105,15 +105,27 @@ public struct TraditionalInputLexiconFileSource: Sendable {
     private static func lexiconFileURLs(in directoryURL: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(
             at: directoryURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey, .isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsPackageDescendants]
         )
         .filter { url in
-            guard isLexiconResourceFile(url) else {
+            guard !url.lastPathComponent.hasPrefix(".") else {
                 return false
             }
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isHiddenKey])
-            return values?.isDirectory != true && values?.isHidden != true
+            let entryValues = try? url.resourceValues(forKeys: [.isHiddenKey, .isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey])
+            guard entryValues?.isHidden != true else {
+                return false
+            }
+            let resolvedURL = entryValues?.isSymbolicLink == true
+                ? url.resolvingSymlinksInPath()
+                : url
+            let resolvedValues = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            guard resolvedValues?.isRegularFile == true,
+                  resolvedValues?.isDirectory != true,
+                  resolvedValues?.isSymbolicLink != true else {
+                return false
+            }
+            return isLexiconResourceFile(url)
         }
         .sorted { lhs, rhs in
             lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending

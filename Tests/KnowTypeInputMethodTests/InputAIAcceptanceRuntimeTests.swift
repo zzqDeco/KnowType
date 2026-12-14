@@ -305,6 +305,18 @@ final class InputAIAcceptanceRuntimeTests: XCTestCase {
         XCTAssertEqual(event?.appBundleID, "com.apple.TextEdit")
     }
 
+    func testGeneratedContinuationSliceUsesUnicodeSafePrefixIndicesAndUTF16Offset() {
+        let prefix = "cafe\u{0301}" // NFD: 5 UTF-16 units
+        let text = "caf\u{00E9}😀继续" // NFC "café" (4 UTF-16 units) + surrogate pair + CJK
+        let slice = InputAIAcceptanceRuntime.generatedContinuationSlice(in: text, prefix: prefix)
+
+        XCTAssertEqual(slice?.text, "😀继续")
+        XCTAssertEqual(slice?.offsetUTF16, 4)
+
+        XCTAssertNil(InputAIAcceptanceRuntime.generatedContinuationSlice(in: "其他文本", prefix: prefix))
+        XCTAssertNil(InputAIAcceptanceRuntime.generatedContinuationSlice(in: "caf\u{00E9}", prefix: prefix))
+    }
+
     private func commitContext(
         text: String,
         rawInput: String,

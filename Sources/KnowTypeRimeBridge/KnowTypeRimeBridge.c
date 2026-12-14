@@ -1,6 +1,7 @@
 #include "KnowTypeRimeBridge.h"
 
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -232,6 +233,8 @@ struct KTBRimeSession {
     RimeSessionId session_id;
 };
 
+static pthread_mutex_t ktb_rime_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t ktb_rime_sync_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool ktb_rime_initialized = false;
 static void *ktb_rime_library_handle = NULL;
 static RimeApi_stdbool *ktb_rime_api = NULL;
@@ -328,12 +331,14 @@ KTBRimeSession *ktb_rime_session_create(
         return NULL;
     }
 
+    pthread_mutex_lock(&ktb_rime_init_mutex);
     void *handle = ktb_rime_library_handle;
     RimeApi_stdbool *api = ktb_rime_api;
     bool owns_new_handle = false;
     if (!handle || !api) {
         handle = dlopen(library_path, RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
+            pthread_mutex_unlock(&ktb_rime_init_mutex);
             return NULL;
         }
         owns_new_handle = true;
@@ -341,6 +346,7 @@ KTBRimeSession *ktb_rime_session_create(
         RimeGetApiFunction get_api = (RimeGetApiFunction)dlsym(handle, "rime_get_api_stdbool");
         if (!get_api) {
             dlclose(handle);
+            pthread_mutex_unlock(&ktb_rime_init_mutex);
             return NULL;
         }
         api = get_api();
@@ -351,21 +357,22 @@ KTBRimeSession *ktb_rime_session_create(
         if (owns_new_handle) {
             dlclose(handle);
         }
+        pthread_mutex_unlock(&ktb_rime_init_mutex);
         return NULL;
     }
 
-    RimeTraits traits;
-    ktb_rime_traits_init(&traits);
-    traits.shared_data_dir = shared_data_dir;
-    traits.user_data_dir = user_data_dir;
-    traits.log_dir = log_dir;
-    traits.distribution_name = "KnowType";
-    traits.distribution_code_name = "KnowType";
-    traits.distribution_version = distribution_version ? distribution_version : "0";
-    traits.app_name = app_name ? app_name : "rime.knowtype";
-    traits.min_log_level = 1;
-
     if (!ktb_rime_initialized) {
+        RimeTraits traits;
+        ktb_rime_traits_init(&traits);
+        traits.shared_data_dir = shared_data_dir;
+        traits.user_data_dir = user_data_dir;
+        traits.log_dir = log_dir;
+        traits.distribution_name = "KnowType";
+        traits.distribution_code_name = "KnowType";
+        traits.distribution_version = distribution_version ? distribution_version : "0";
+        traits.app_name = app_name ? app_name : "rime.knowtype";
+        traits.min_log_level = 1;
+
         api->setup(&traits);
         api->initialize(NULL);
         if (api->start_maintenance) {
@@ -378,12 +385,10 @@ KTBRimeSession *ktb_rime_session_create(
         ktb_rime_api = api;
         ktb_rime_initialized = true;
     }
+    pthread_mutex_unlock(&ktb_rime_init_mutex);
 
     RimeSessionId session_id = api->create_session();
     if (session_id == 0) {
-        if (owns_new_handle && !ktb_rime_library_handle) {
-            dlclose(handle);
-        }
         return NULL;
     }
     if (schema_id && schema_id[0] != '\0' && api->select_schema) {
@@ -393,9 +398,6 @@ KTBRimeSession *ktb_rime_session_create(
     KTBRimeSession *session = (KTBRimeSession *)calloc(1, sizeof(KTBRimeSession));
     if (!session) {
         api->destroy_session(session_id);
-        if (owns_new_handle && !ktb_rime_library_handle) {
-            dlclose(handle);
-        }
         return NULL;
     }
     session->library_handle = handle;
@@ -562,7 +564,10 @@ bool ktb_rime_sync_user_data(KTBRimeSession *session) {
         !session->api->sync_user_data) {
         return false;
     }
-    return session->api->sync_user_data();
+    pthread_mutex_lock(&ktb_rime_sync_mutex);
+    bool result = session->api->sync_user_data();
+    pthread_mutex_unlock(&ktb_rime_sync_mutex);
+    return result;
 }
 
 char *ktb_rime_copy_user_data_dir(KTBRimeSession *session) {

@@ -71,7 +71,6 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
     private let hostAdapter: IMKInputControllerHostAdapter
     private let runtimePreferenceStore: any InputMethodRuntimePreferenceStore
     @MainActor private lazy var candidatePanelController = CandidatePanelWindowController(interactionHandler: self)
-    @MainActor private var preferencesWindowController: KnowTypePreferencesWindowController?
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let startupDebugStartedAt = Date()
@@ -137,7 +136,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         let stroke = InputKeyStroke(
             text: string ?? "",
             keyCode: keyCode,
-            modifiers: modifierSet(from: flags)
+            modifiers: Self.modifierSet(from: flags)
         )
 
         let handled = coordinator.handle(stroke: stroke, client: Self.inputControllerClient(from: sender))
@@ -201,10 +200,9 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
 
     public override func showPreferences(_ sender: Any!) {
         MainActor.assumeIsolated {
-            if preferencesWindowController == nil {
-                preferencesWindowController = KnowTypePreferencesWindowController()
-            }
-            preferencesWindowController?.showWindow(nil)
+            KnowTypePreferencesWindowController.shared {
+                KnowTypePreferencesWindowController()
+            }.showWindow(nil)
         }
     }
 
@@ -247,21 +245,33 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event,
-              let eventKind = inputKeyEventKind(for: event.type) else {
+              let stroke = Self.inputKeyStroke(from: event) else {
             return false
         }
-        let characters = event.modifierFlags.contains(.option)
-            ? event.charactersIgnoringModifiers ?? event.characters ?? ""
-            : event.characters ?? event.charactersIgnoringModifiers ?? ""
-        let stroke = InputKeyStroke(
+        let handled = coordinator.handle(stroke: stroke, client: Self.inputControllerClient(from: sender))
+        inputControllerLogger.debug("handle event key=\(event.keyCode, privacy: .public) handled=\(handled, privacy: .public)")
+        return handled
+    }
+
+    static func inputKeyStroke(from event: NSEvent) -> InputKeyStroke? {
+        guard let eventKind = inputKeyEventKind(for: event.type) else {
+            return nil
+        }
+        let characters: String
+        switch eventKind {
+        case .flagsChanged:
+            characters = ""
+        case .keyDown, .keyUp:
+            characters = event.modifierFlags.contains(.option)
+                ? event.charactersIgnoringModifiers ?? event.characters ?? ""
+                : event.characters ?? event.charactersIgnoringModifiers ?? ""
+        }
+        return InputKeyStroke(
             text: characters,
             keyCode: Int(event.keyCode),
             modifiers: modifierSet(from: Int(event.modifierFlags.rawValue)),
             eventKind: eventKind
         )
-        let handled = coordinator.handle(stroke: stroke, client: Self.inputControllerClient(from: sender))
-        inputControllerLogger.debug("handle event key=\(event.keyCode, privacy: .public) handled=\(handled, privacy: .public)")
-        return handled
     }
 
     public override func commitComposition(_ sender: Any!) {
@@ -282,7 +292,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
 
     public override func deactivateServer(_ sender: Any!) {
         coordinator.deactivateServer(
-            client: Self.inputControllerClient(from: sender) ?? currentInputControllerClient
+            client: Self.inputControllerClient(from: sender)
         )
         super.deactivateServer(sender)
     }
@@ -342,7 +352,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         Self.inputControllerClient(from: sender) ?? currentInputControllerClient
     }
 
-    private func modifierSet(from flags: Int) -> Set<InputModifier> {
+    private static func modifierSet(from flags: Int) -> Set<InputModifier> {
         let eventFlags = NSEvent.ModifierFlags(rawValue: UInt(flags))
         var modifiers: Set<InputModifier> = []
         if eventFlags.contains(.shift) {
@@ -360,7 +370,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         return modifiers
     }
 
-    private func inputKeyEventKind(for eventType: NSEvent.EventType) -> InputKeyEventKind? {
+    private static func inputKeyEventKind(for eventType: NSEvent.EventType) -> InputKeyEventKind? {
         switch eventType {
         case .keyDown:
             return .keyDown

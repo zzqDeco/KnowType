@@ -12,6 +12,9 @@ public enum ProviderEndpointURLPolicy {
               components.fragment == nil else {
             return nil
         }
+        if let port = components.port, !(1...65_535).contains(port) {
+            return nil
+        }
         components.scheme = scheme
         return components.url
     }
@@ -21,7 +24,7 @@ public enum ProviderEndpointURLPolicy {
     }
 
     public static func privacySafeSummary(_ url: URL) -> String {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
             return "<invalid endpoint>"
         }
         let redactedQuery = components.percentEncodedQuery?.isEmpty == false

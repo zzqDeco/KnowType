@@ -13,10 +13,13 @@
 
 ## Behavior Notes
 
-- The adapter disables streaming for the MVP request/response path.
+- The adapter disables streaming for the MVP request/response path, resolves
+  `/api/chat` via throwing `ProviderConfiguration.endpoint(path:)` (deduplicating
+  `/api`), and sets `options.num_predict` dynamically from
+  `LLMOutputContract.maxOutputTokens(for:)`.
 - Local endpoints may omit API keys.
-- Response parsing should fail clearly when no usable message content is
-  returned.
+- HTTP 200 non-JSON bodies and missing `message.content` map to
+  `ProviderError.invalidResponse`.
 
 ## Tests
 

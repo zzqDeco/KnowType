@@ -76,6 +76,20 @@
   explicit and saturating, so corrupt magnitudes cannot trap the process.
 - Blocked, probing, and recovered transitions use privacy-safe unified logs with
   no provider endpoint, model, input, output, or credential content.
+- `adoptPersistedGenerationIfNeeded` writes the adopted generation back to
+  `states[key]` across `preflight`, `beginAttempt`, `recordFailure`, and
+  `waitForAvailability` so subsequent stale generations are rejected and higher
+  generations clear prior persisted cooldowns.
+- `recordFailure` ignores budget, cancellation, and stale errors before probing
+  persistence and resets `cooldownUntil`, `failureClass`, and
+  `timedOutAttemptID` when advancing generations.
+- `waitForAvailability` and `registerAvailabilityWaiter` return immediately
+  when `generation > state.generation` and `!state.inFlight`, and wait only for
+  in-flight transport completion (never an older generation's cooldown timer)
+  when an earlier attempt is still running.
+- Persisted gate writes route through `secureAtomicWrite` in
+  `AIStoragePrimitives` with private `0600` staging, POSIX `rename(2)`, and
+  regular-file target validation.
 
 ## Tests
 
@@ -87,3 +101,5 @@
   non-resurrection, value-only preflight, 429 hint/fallback schedules, dedicated
   no-hint sequence persistence and reset, old-JSON compatibility,
   distant-future bounding, safe waiter conversion, and waiter release.
+- `AIStoragePrimitivesTests` covers persisted generation adoption, pre-persistence
+  failure filtering, and higher-generation availability waiter release.

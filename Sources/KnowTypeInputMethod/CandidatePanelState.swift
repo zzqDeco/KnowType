@@ -65,6 +65,60 @@ public struct CandidatePanelPagingState: Sendable, Equatable {
         let end = min(start + pageSize, totalRows)
         return start..<end
     }
+
+    public func pageCount(in rows: [CandidatePanelRowItem]) -> Int {
+        guard !rows.isEmpty else {
+            return 0
+        }
+        let firstPageCapacity = pageZeroCapacity(in: rows)
+        let remaining = rows.count - firstPageCapacity
+        guard remaining > 0 else {
+            return 1
+        }
+        return 1 + (remaining + pageSize - 1) / pageSize
+    }
+
+    public func visibleRange(in rows: [CandidatePanelRowItem]) -> Range<Int> {
+        guard !rows.isEmpty else {
+            return 0..<0
+        }
+        let totalPages = pageCount(in: rows)
+        let normalizedPage = min(currentPage, max(totalPages - 1, 0))
+        return visibleRange(forPage: normalizedPage, in: rows)
+    }
+
+    public func pageIndex(forRowIndex rowIndex: Int, in rows: [CandidatePanelRowItem]) -> Int {
+        guard !rows.isEmpty else {
+            return 0
+        }
+        let clampedRowIndex = min(max(rowIndex, 0), rows.count - 1)
+        let firstPageCapacity = pageZeroCapacity(in: rows)
+        guard clampedRowIndex >= firstPageCapacity else {
+            return 0
+        }
+        return 1 + (clampedRowIndex - firstPageCapacity) / pageSize
+    }
+
+    func visibleRange(forPage page: Int, in rows: [CandidatePanelRowItem]) -> Range<Int> {
+        guard !rows.isEmpty else {
+            return 0..<0
+        }
+        let totalPages = pageCount(in: rows)
+        let normalizedPage = min(max(page, 0), max(totalPages - 1, 0))
+        let firstPageCapacity = pageZeroCapacity(in: rows)
+        if normalizedPage == 0 {
+            return 0..<firstPageCapacity
+        }
+        let start = firstPageCapacity + (normalizedPage - 1) * pageSize
+        let end = min(start + pageSize, rows.count)
+        return start..<end
+    }
+
+    private func pageZeroCapacity(in rows: [CandidatePanelRowItem]) -> Int {
+        let expandedLimit = min(rows.count, pageSize + 1)
+        let hasLeadingAIRow = rows.prefix(expandedLimit).contains { $0.kind == .aiRecommendation }
+        return hasLeadingAIRow ? expandedLimit : min(rows.count, pageSize)
+    }
 }
 
 public struct CandidatePanelState: Sendable, Equatable {
@@ -133,6 +187,11 @@ public struct CandidatePanelState: Sendable, Equatable {
             return false
         }
         windowState.viewModel.modeStatusText = nil
+        if CandidatePanelRowBuilder().buildRows(in: windowState.viewModel).isEmpty {
+            windowState.isVisible = false
+            windowState.selection = nil
+            windowState.paging = CandidatePanelPagingState(pageSize: windowState.paging.pageSize)
+        }
         return true
     }
 
@@ -141,48 +200,53 @@ public struct CandidatePanelState: Sendable, Equatable {
         guard windowState.isVisible else {
             return false
         }
-        let renderedRows = renderRows()
-        let selectableRows = selectableRows(in: renderedRows)
+        let rows = pageableRows()
+        let selectableRows = selectableRows(in: rows)
         guard !selectableRows.isEmpty else {
             return false
         }
 
         let currentRenderedIndex = windowState.selection
-            .flatMap { renderedRows.firstIndex(of: .some($0)) }
-            ?? windowState.paging.visibleRange(totalRows: renderedRows.count).lowerBound
+            .flatMap { selection in rows.firstIndex { $0.selection == selection } }
+            ?? windowState.paging.visibleRange(in: rows).lowerBound
         let nextRenderedIndex: Int
         switch navigation {
         case .pageDown:
             nextRenderedIndex = firstSelectableRenderedIndex(
                 onPage: windowState.paging.currentPage + 1,
                 currentRenderedIndex: currentRenderedIndex,
-                renderedRows: renderedRows
+                rows: rows
             )
         case .pageUp:
             nextRenderedIndex = firstSelectableRenderedIndex(
                 onPage: windowState.paging.currentPage - 1,
                 currentRenderedIndex: currentRenderedIndex,
-                renderedRows: renderedRows
+                rows: rows
             )
         case .down, .right:
             nextRenderedIndex = adjacentSelectableRenderedIndex(
                 from: currentRenderedIndex,
                 step: 1,
-                renderedRows: renderedRows
+                rows: rows
             )
         case .up, .left:
             nextRenderedIndex = adjacentSelectableRenderedIndex(
                 from: currentRenderedIndex,
                 step: -1,
-                renderedRows: renderedRows
+                rows: rows
             )
         }
-        guard renderedRows.indices.contains(nextRenderedIndex),
-              let selection = renderedRows[nextRenderedIndex] else {
+        guard rows.indices.contains(nextRenderedIndex),
+              rows[nextRenderedIndex].isEnabled,
+              let selection = rows[nextRenderedIndex].selection else {
             return false
         }
         windowState.selection = selection
-        windowState.paging = pagingState(forRowIndex: nextRenderedIndex, pageSize: windowState.paging.pageSize)
+        windowState.paging = pagingState(
+            forRowIndex: nextRenderedIndex,
+            in: rows,
+            pageSize: windowState.paging.pageSize
+        )
         return true
     }
 
@@ -191,13 +255,17 @@ public struct CandidatePanelState: Sendable, Equatable {
         guard windowState.isVisible else {
             return false
         }
-        let renderedRows = renderRows()
-        let visibleRange = windowState.paging.visibleRange(totalRows: renderedRows.count)
-        guard let rowIndex = renderedRows[visibleRange].firstIndex(of: .some(selection)) else {
+        let rows = pageableRows()
+        let visibleRange = windowState.paging.visibleRange(in: rows)
+        guard let rowIndex = rows[visibleRange].firstIndex(where: { $0.isEnabled && $0.selection == selection }) else {
             return false
         }
         windowState.selection = selection
-        windowState.paging = pagingState(forRowIndex: rowIndex, pageSize: windowState.paging.pageSize)
+        windowState.paging = pagingState(
+            forRowIndex: rowIndex,
+            in: rows,
+            pageSize: windowState.paging.pageSize
+        )
         return true
     }
 
@@ -236,8 +304,13 @@ public struct CandidatePanelState: Sendable, Equatable {
 
     private mutating func applyVisibleNumberShortcutSelection(_ selection: CandidatePanelSelection) {
         windowState.selection = selection
-        if let rowIndex = renderRows().firstIndex(of: .some(selection)) {
-            windowState.paging = pagingState(forRowIndex: rowIndex, pageSize: windowState.paging.pageSize)
+        let rows = pageableRows()
+        if let rowIndex = rows.firstIndex(where: { $0.isEnabled && $0.selection == selection }) {
+            windowState.paging = pagingState(
+                forRowIndex: rowIndex,
+                in: rows,
+                pageSize: windowState.paging.pageSize
+            )
         }
     }
 
@@ -256,7 +329,7 @@ public struct CandidatePanelState: Sendable, Equatable {
         preferredSelection: CandidatePanelSelection?
     ) -> CandidatePanelSelection? {
         if let preferredSelection,
-           canPreserveSelection(preferredSelection, in: viewModel) {
+           isValidSelection(preferredSelection, in: viewModel) {
             return preferredSelection
         }
         if windowState.viewModel.rawInput == rawInput,
@@ -267,11 +340,33 @@ public struct CandidatePanelState: Sendable, Equatable {
         return CandidatePanelRowBuilder().defaultSelection(in: viewModel)
     }
 
+    private func isValidSelection(
+        _ selection: CandidatePanelSelection,
+        in viewModel: CandidatePanelViewModel
+    ) -> Bool {
+        guard pageableRows(in: viewModel).contains(where: { $0.isEnabled && $0.selection == selection }) else {
+            return false
+        }
+
+        switch selection {
+        case .rawInput:
+            return !viewModel.rawInput.isEmpty
+        case .prefixCandidate(let index), .fullCandidate(let index), .segmentCandidate(let index):
+            return viewModel.prefixCandidates.indices.contains(index)
+        case .continuationCandidate(let index):
+            return viewModel.continuationCandidates.indices.contains(index)
+        case .aiRecommendation:
+            return viewModel.aiRecommendation.isSelectableRecommendation
+        case .symbolCandidate(let index):
+            return viewModel.symbolCandidates.indices.contains(index)
+        }
+    }
+
     private func canPreserveSelection(
         _ selection: CandidatePanelSelection,
         in viewModel: CandidatePanelViewModel
     ) -> Bool {
-        guard renderRows(in: viewModel).contains(.some(selection)) else {
+        guard isValidSelection(selection, in: viewModel) else {
             return false
         }
 
@@ -302,49 +397,60 @@ public struct CandidatePanelState: Sendable, Equatable {
         }
     }
 
-    private func renderRows() -> [CandidatePanelSelection?] {
-        renderRows(in: windowState.viewModel)
+    private func pageableRows() -> [CandidatePanelRowItem] {
+        pageableRows(in: windowState.viewModel)
     }
 
-    private func selectableRows(in renderedRows: [CandidatePanelSelection?]) -> [CandidatePanelSelection] {
-        renderedRows.compactMap { $0 }
+    private func selectableRows(in rows: [CandidatePanelRowItem]) -> [CandidatePanelSelection] {
+        rows.compactMap { $0.isEnabled ? $0.selection : nil }
     }
 
     private func visibleSelectableRows() -> [CandidatePanelSelection] {
-        let rows = renderRows()
-        let range = windowState.paging.visibleRange(totalRows: rows.count)
-        return rows[range].compactMap { $0 }
+        let rows = pageableRows()
+        let range = windowState.paging.visibleRange(in: rows)
+        return rows[range].compactMap { $0.isEnabled ? $0.selection : nil }
     }
 
-    private func renderRows(in viewModel: CandidatePanelViewModel) -> [CandidatePanelSelection?] {
-        CandidatePanelRowBuilder().pageableSelections(in: viewModel)
+    private func pageableRows(in viewModel: CandidatePanelViewModel) -> [CandidatePanelRowItem] {
+        CandidatePanelRowBuilder().buildRows(in: viewModel).pageableRows
     }
 
     private func firstSelectableRenderedIndex(
         onPage page: Int,
         currentRenderedIndex: Int,
-        renderedRows: [CandidatePanelSelection?]
+        rows: [CandidatePanelRowItem]
     ) -> Int {
-        let pageCount = windowState.paging.pageCount(totalRows: renderedRows.count)
+        let pageCount = windowState.paging.pageCount(in: rows)
         let targetPage = min(max(page, 0), max(pageCount - 1, 0))
         guard targetPage != windowState.paging.currentPage else {
             return currentRenderedIndex
         }
-        let currentPageStart = windowState.paging.currentPage * windowState.paging.pageSize
-        let currentOffset = max(0, currentRenderedIndex - currentPageStart)
-        let targetPageStart = targetPage * windowState.paging.pageSize
-        let targetPageEnd = min(targetPageStart + windowState.paging.pageSize, renderedRows.count)
-        let preferredIndex = min(targetPageStart + currentOffset, max(targetPageEnd - 1, targetPageStart))
+        let currentPageRange = windowState.paging.visibleRange(
+            forPage: windowState.paging.currentPage,
+            in: rows
+        )
+        let targetPageRange = windowState.paging.visibleRange(
+            forPage: targetPage,
+            in: rows
+        )
+        guard !targetPageRange.isEmpty else {
+            return currentRenderedIndex
+        }
+        let currentOffset = max(0, currentRenderedIndex - currentPageRange.lowerBound)
+        let preferredIndex = min(
+            targetPageRange.lowerBound + currentOffset,
+            max(targetPageRange.upperBound - 1, targetPageRange.lowerBound)
+        )
         if let forward = firstSelectableIndex(
-            in: renderedRows,
-            range: preferredIndex..<targetPageEnd,
+            in: rows,
+            range: preferredIndex..<targetPageRange.upperBound,
             direction: 1
         ) {
             return forward
         }
         if let backward = firstSelectableIndex(
-            in: renderedRows,
-            range: targetPageStart...preferredIndex,
+            in: rows,
+            range: targetPageRange.lowerBound...preferredIndex,
             direction: -1
         ) {
             return backward
@@ -355,14 +461,14 @@ public struct CandidatePanelState: Sendable, Equatable {
     private func adjacentSelectableRenderedIndex(
         from currentRenderedIndex: Int,
         step: Int,
-        renderedRows: [CandidatePanelSelection?]
+        rows: [CandidatePanelRowItem]
     ) -> Int {
         guard step != 0 else {
             return currentRenderedIndex
         }
         var index = currentRenderedIndex + step
-        while renderedRows.indices.contains(index) {
-            if renderedRows[index] != nil {
+        while rows.indices.contains(index) {
+            if rows[index].isEnabled && rows[index].selection != nil {
                 return index
             }
             index += step
@@ -371,7 +477,7 @@ public struct CandidatePanelState: Sendable, Equatable {
     }
 
     private func firstSelectableIndex<R: Sequence>(
-        in renderedRows: [CandidatePanelSelection?],
+        in rows: [CandidatePanelRowItem],
         range: R,
         direction: Int
     ) -> Int? where R.Element == Int {
@@ -379,7 +485,7 @@ public struct CandidatePanelState: Sendable, Equatable {
         if direction < 0 {
             indexes.reverse()
         }
-        return indexes.first { renderedRows.indices.contains($0) && renderedRows[$0] != nil }
+        return indexes.first { rows.indices.contains($0) && rows[$0].isEnabled && rows[$0].selection != nil }
     }
 
     private func pagingState(
@@ -387,18 +493,25 @@ public struct CandidatePanelState: Sendable, Equatable {
         in viewModel: CandidatePanelViewModel,
         pageSize: Int
     ) -> CandidatePanelPagingState {
-        let rows = renderRows(in: viewModel)
+        let rows = pageableRows(in: viewModel)
         guard let selection,
-              let rowIndex = rows.firstIndex(of: .some(selection)) else {
+              let rowIndex = rows.firstIndex(where: { $0.isEnabled && $0.selection == selection }) else {
             return CandidatePanelPagingState(pageSize: pageSize)
         }
-        return pagingState(forRowIndex: rowIndex, pageSize: pageSize)
+        return pagingState(forRowIndex: rowIndex, in: rows, pageSize: pageSize)
     }
 
-    private func pagingState(forRowIndex rowIndex: Int, pageSize: Int) -> CandidatePanelPagingState {
-        CandidatePanelPagingState(
-            currentPage: rowIndex / max(1, pageSize),
-            pageSize: pageSize
+    private func pagingState(
+        forRowIndex rowIndex: Int,
+        in rows: [CandidatePanelRowItem],
+        pageSize: Int
+    ) -> CandidatePanelPagingState {
+        let normalizedPageSize = max(1, pageSize)
+        let currentPage = CandidatePanelPagingState(pageSize: normalizedPageSize)
+            .pageIndex(forRowIndex: rowIndex, in: rows)
+        return CandidatePanelPagingState(
+            currentPage: currentPage,
+            pageSize: normalizedPageSize
         )
     }
 

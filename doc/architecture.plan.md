@@ -53,18 +53,33 @@ degraded conversion state instead of synthesizing hidden local candidates.
 
 `KnowTypeCore` owns model-neutral behavior:
 
-- `TextProtection` detects Level 0 correction-protection input such as URLs,
-  emails, paths, commands, code-like snippets, and protected app contexts, and
-  separately detects secret-like credentials for cloud AI hard blocks.
+- `TextProtection` detects Level 0 correction-protection input such as secrets,
+  URLs, emails, paths, commands (including shell pipes and redirections),
+  code-like snippets, and protected app contexts, and separately exposes
+  secret-like credential detection for cloud AI hard blocks. `requiresNoCorrection`
+  includes `containsSecretLikeContent` so secrets are also blocked from local
+  correction, lexical profile capture, and selection-history persistence without
+  changing the secret-only real-time cloud AI gate. Bare `.bar` hosts such as
+  `nic.bar` and `cocktail.bar` retain URL protection alone and in prose, while
+  ambiguous unschemed file/code suffixes (`.app`, `.sh`, `.cc`, `.info`) and
+  code-prefixed `.local`/`.test` tokens (such as `config.local`, `foo.test`)
+  stay excluded from bare URL matching (`https://knowtype.app`,
+  `example.sh/install`, `api.local:8080`, `printer.local`, `self.com`,
+  `this.dev`, `super.ai` retain URL protection). Sub-`url` ranges covered by
+  `email`, `file_path`, or wider `url` matches are suppressed. Dotted calls,
+  including bare `.bar` followed by `(` after optional whitespace, remain
+  code-protected; explicit schemes, `www.`, paths, and ports keep URL
+  precedence. This is lexical disambiguation, not DNS or intent validation, and
+  it does not change the secret-only cloud AI gate.
 - `TraditionalInputEngine` provides clean-room MVP pinyin decoding with compact segmentation, indexed lexicon lookup, typo normalization, same-pinyin candidates, partial-syllable handling, and initial abbreviations.
 - `TraditionalInputEngine` is retained for core/offline tests, package-level demos, and lexicon tooling, but it is retired from the production IMK key path.
 - `TraditionalInputEngine` raw-range segment metadata is legacy/offline behavior; the production IMK frontend no longer generates or applies those segment candidates.
-- `TraditionalInputSeedLexicon` loads the clean-room seed lexicon from a bundled TSV resource instead of embedding the table in Swift source.
+- `TraditionalInputSeedLexicon` loads the clean-room seed lexicon from a bundled TSV resource across app, framework, and `KnowType.prefPane` host bundles (checking both `Contents/Resources/seed.tsv` and flat `seed.tsv`) instead of embedding the table in Swift source.
 - `TraditionalInputEngine` can also be initialized with authorized local lexicon entries. Those entries use the same private index as the seed lexicon, so larger dictionaries, future bundled resources, and local user lexicons do not need a separate parser path.
 - `TraditionalInputLexiconResourceLoader` parses audited JSON or TSV lexicon resources into the same entry shape before they enter the engine.
 - `TraditionalInputLexiconCatalogLoader` composes multiple local resources, keeps valid entries when one resource fails, and records per-resource diagnostics for settings or debug UI.
 - `TraditionalInputLexiconFileSource` reads JSON/TSV resources from explicit files or a directory, then hands them to the catalog path.
-- `ManagedLexiconPackInstaller` can install the recommended Rime Pinyin Simplified pack by downloading a pinned Apache-2.0 source, verifying SHA256, converting it to local TSV, and writing pack metadata beside the TSV.
+- `ManagedLexiconPackInstaller` can install the recommended Rime Pinyin Simplified pack by downloading a pinned Apache-2.0 source, verifying SHA256, converting it to local TSV with finite positive weight filtering, validating single-segment non-symlink target paths, and transactionally publishing the TSV plus metadata with rollback on failure.
 - `CorrectionEngine` can boost generated prefix candidates from local user selection history without adding new dictionary entries or sending selection data to providers.
 - English and mixed-input paths preserve technical tokens such as `API`, `JSON`, `FastAPI`, `iOS`, `macOS`, and `InputMethodKit`.
 - `CorrectionEngine` may ask a configured provider for unknown pinyin-shaped input only in legacy correction/demo paths when `TraditionalInputEngine` reports no local candidate and the input is not protected technical or English text.
@@ -245,6 +260,30 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   headings overlapping or preceding the managed pair are ambiguous, and an
   existing deterministic backup must be a matching regular non-symlink file.
 - `LexicalProfileStore` persists top-K lexical context from Rime userdb sync exports, recent commits, and selection history. The readable mirror is `~/.knowtype/LEXICAL_PROFILE.md`; the canonical JSON lives under Application Support.
+- `AIAcceptedLearningStore` keeps accepted-AI history in a sliding window of
+  500 records by default and a separate eviction ledger capped at 4,096 digests
+  during ordinary compaction. Every nonblank JSONL row must decode before
+  append, startup compaction, or delayed rebuild can proceed; undecodable rows
+  keep their original bytes rather than being silently dropped. Existing cached
+  state survives failed reads, and fully decodable repaired history resumes
+  normal bounded retention. A complete EOF row without LF is safely separated
+  on append; a truncated tail remains untouched. Applied peer changes emit schema
+  invalidations, including nonempty surviving schemas, even if the subsequent local append
+  fails. Callbacks run outside both the store and file locks, without replaying
+  unchanged metadata-current events, so lexical-profile observers can refresh.
+- `AIAcceptedLearningMaintenance` shares the history lock and refuses rebuild
+  on undecodable rows; read-only status reports invalid-row warnings. Confirmed
+  clear remains destructive, including undecodable rows. Before changing the
+  ledger or deleting history, clear pins prior retry entries, the ledger, and
+  active-record digests in optional `pendingEvictedCommitEntries` within the
+  existing schema-version-1 `accepted-ai-learning.clear.json` marker. No new sidecar is
+  added. Ordinary appends may rotate the ledger but do not change these pins.
+  Pin-write failure leaves ledger/history unchanged; after a successful pin,
+  later failures still synchronize peers against actual retained disk history.
+  Clear removes the ledger only after lexical JSON/markdown scrub succeeds,
+  then rewrites the marker without the pending field. Old markers without that
+  field remain readable; old maintenance writers do not retain it, so mixed
+  old/new clear writers have no seamless recovery guarantee.
 - `CorrectionInstructionStore` creates `~/.knowtype/CORRECTION.md`; it and
   pending/processed typing-event files enforce mode 0600 on creation, rewrite,
   and existing-file access. AI correction/recommendation prompts read
@@ -260,7 +299,7 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
 - `AIRecommendationDiagnosticSink` records privacy-preserving AI substates to macOS unified logging so provider latency, empty responses, prefix-lock filtering, stale drops, and cooldown can be diagnosed without logging raw input.
 - Provider prompts are task-specific: real-time continuation uses suffix-only text when a locked prefix exists and full commit-ready text when only raw input and context are available, while correction and context digest keep separate instructions.
 
-The input-method keydown path never awaits this layer. It publishes raw marked text and current-page Rime candidates first, then receives AI slot updates asynchronously. `InputAIRecommendationRuntime` owns request ids, generations, task cancellation, stale-result diagnostics, and `AIRecommendationPatch` validation for the IMK side of the real-time recommendation flow. Matching AI results update only the coordinator's fixed AI slot after request id, generation, composition id, raw revision, and raw input all still match. They cannot change Rime selection, marked text, base candidates, or panel visibility. `InputAIAcceptanceRuntime` owns post-commit AI acceptance side effects: accepted-learning records, typing-context events, accepted-feedback tracking orchestration, and protected/secret gates. It does not write host text or refresh candidate UI. `InputLexicalCommitRuntime` owns local lexical commit/selection side effects: bounded recent commits, protected selection-history recording, lexical profile refresh scheduling, and commit/selection event payload construction. `InputCompositionLifecycleRuntime` owns composition begin/finish lifecycle plans and first-begin trace-once state. `InputCommitDecisionRuntime` owns Space, Tab, Option-number, selected-row, AI acceptance, and prefix-learning commit decisions as value plans. `InputCommitApplicationRuntime` owns commit-result plan and context construction only; the coordinator still performs Rime processing, segment mutation, host insertion, marked-text cleanup, Rime reset, candidate-panel hide, anchor reset, AI/lexical runtime calls, and lifecycle event publication in order. Rime userdb sync is a maintenance action and is not part of commit. Commit/selection profile refresh is executed by `LexicalProfileRuntime` and reads only an already exported userdb snapshot; explicit `sync_user_data` is owned by `RimeMaintenanceService` for manual or idle maintenance paths. Keydown, Space, number selection, paging, and panel refresh do not read the userdb or touch disk for profile generation. Stale AI results are dropped by composition id and raw input before they can update the panel. The real-time recommendation runtime uses one 450 ms debounce, keeps only the newest trailing revision after transport starts, and generation-fences late results. Its logical and HTTP budgets are 32 KiB and 64 KiB; digest uses 64 KiB and 96 KiB, and local over-limit input is skipped without provider failure accounting. OpenAI-compatible adapters perform aggregate logical-payload preflight before model discovery and serialized-body preflight before completion transport.
+The input-method keydown path never awaits this layer. It publishes raw marked text and current-page Rime candidates first, then receives AI slot updates asynchronously. `InputAIRecommendationRuntime` owns request ids, generations, task cancellation, stale-result diagnostics, and `AIRecommendationPatch` validation for the IMK side of the real-time recommendation flow. Matching AI results update only the coordinator's fixed AI slot after request id, generation, composition id, raw revision, and raw input all still match. They cannot change Rime selection, marked text, base candidates, or panel visibility. `InputAIAcceptanceRuntime` owns post-commit AI acceptance side effects: accepted-learning records, typing-context events, accepted-feedback tracking orchestration, and protected/secret gates. It does not write host text or refresh candidate UI. `InputLexicalCommitRuntime` owns local lexical commit/selection side effects: bounded recent commits, protected selection-history recording, lexical profile refresh scheduling, and commit/selection event payload construction. `InputCompositionLifecycleRuntime` owns composition begin/finish lifecycle plans and first-begin trace-once state. `InputCommitDecisionRuntime` owns Space, Tab, Option-number, selected-row, AI acceptance, and prefix-learning commit decisions as value plans. `InputCommitApplicationRuntime` owns commit-result plan and context construction only; the coordinator still performs Rime processing, segment mutation, host insertion, marked-text cleanup, Rime reset, candidate-panel hide, anchor reset, AI/lexical runtime calls, and lifecycle event publication in order. Rime userdb sync is a maintenance action and is not part of commit. Commit/selection profile refresh is executed by `LexicalProfileRuntime` and reads only an already exported userdb snapshot; explicit `sync_user_data` is owned by `RimeMaintenanceService` for manual or idle maintenance paths. Keydown, Space, number selection, paging, and panel refresh do not read the userdb or touch disk for profile generation. Stale AI results are dropped by composition id and raw input before they can update the panel. `InputAIRecommendationRuntime` uses one 450 ms debounce (`AIRecommendationRuntime` defaults `debounceMilliseconds` to `0` so provider dispatch does not stack a second debounce), keeps an already-started transport running as stale during non-empty `input_changed` updates while coalescing the newest revision into `trailingWork` (which re-enters the 450 ms `startDeferred` debounce when the in-flight request completes), and immediately cancels any in-flight transport on session-ending resets (empty input, `reset`, `commit`, `escape`, `deactivate`, or `close`) so `AIRecommendationRuntime` drains the cancelled attempt after a cache miss and releases the shared `ProviderRequestGate` lease for the next session. Its logical and HTTP budgets are 32 KiB and 64 KiB; digest uses 64 KiB and 96 KiB, and local over-limit input is skipped without provider failure accounting. OpenAI-compatible adapters perform aggregate logical-payload preflight before model discovery and serialized-body preflight before completion transport.
 Provider-generation stale results clear their own normal pending slot to idle only
 while they still own the current publish slot; an older stale request cannot
 clear a newer request, overwrite a newer skip state, or reach the panel callback.
@@ -280,22 +319,25 @@ local-candidate path.
 
 ## Settings Layer
 
-`KnowTypeSettingsUI` owns reusable user-facing configuration and status surfaces. `KnowTypeSettingsApp`, `KnowType.prefPane`, and the InputMethodKit preferences window host the same SwiftUI root view. The primary UI is a macOS settings surface with a sidebar, search, and grouped-form detail pages for input, candidates, Rime/user data, AI continuation, privacy, and diagnostics. Localized settings strings default to Simplified Chinese; English resources remain available for explicit English locale queries and missing-key fallback.
+`KnowTypeSettingsUI` owns reusable user-facing configuration and status surfaces. `KnowTypeSettingsApp`, `KnowType.prefPane`, and the InputMethodKit preferences window host the same SwiftUI root view (`KnowTypeSettingsRootView`). The primary UI is a macOS settings surface with a sidebar, search, and grouped-form detail pages for input, candidates, Rime/user data, AI continuation, privacy, and diagnostics. Localized settings strings default to Simplified Chinese; English resources remain available for explicit English locale queries and missing-key fallback.
 
+- `KnowTypeSettingsRootView` owns `ProviderProfilesViewModel` and `RuntimePreferencesViewModel` lazily through `@StateObject(wrappedValue:)` autoclosures (`= nil` default parameters) and passes them to `ProviderProfilesView` as `@ObservedObject`. View-local models (`LexiconSettingsViewModel`, `InputModePreferencesViewModel`, and the shared `InstallationDiagnosticsViewModel`) are likewise lazily initialized inside `@StateObject(wrappedValue:)` so SwiftUI body re-evaluations never trigger eager ViewModel construction.
 - `ProviderProfilesViewModel` edits provider profile metadata, rejects stale
   revision baselines, preserves drafts on conflict, and coordinates secret-first
-  immutable API-key updates through `SecretStore`.
+  immutable API-key updates through `SecretStore`. Changing draft provider kind
+  clears transient `draft.apiKey` and restores the saved profile's transport
+  fields and `secretName` when returning to its saved kind.
 - Canonical provider metadata lives in generation-separated
   `providers.v2.json`. Install-time migration snapshots the legacy payload,
   uses a recoverable provisional tombstone until canonical metadata is durable,
   then finalizes the tombstone so a pre-v2 Settings writer cannot overwrite
   runtime state.
 - Provider profile connection tests are transient and do not save profile metadata or draft API keys.
-- `InputModePreferencesViewModel` edits punctuation language and symbol-width defaults stored in the shared `com.knowtype.preferences` defaults domain.
+- `InputModePreferencesViewModel` edits punctuation language and symbol-width defaults stored in the shared `com.knowtype.preferences` defaults domain. The Input page's Restore Defaults action resets only `InputModePreferencesViewModel` and does not alter `RuntimePreferencesViewModel`.
 - `RuntimePreferencesViewModel` edits candidate paging/layout and AI continuation behavior through the same shared defaults domain. The legacy input-scheme value remains persisted for compatibility but is not exposed in the Rime-only settings UI.
 - `LexiconSettingsViewModel` reports the local JSON/TSV lexicon directory status by reusing `KnowTypeCore` directory resolution and lexicon file loading.
 - Lexicon settings can create missing directories, create a non-overwriting sample TSV file, install the recommended managed lexicon pack, and display installed pack metadata.
-- Diagnostics settings read install-state, bundle metadata, Rime runtime presence, AI provider summary and storage-generation state, user-data file timestamps, and backup availability. They display rollback commands but do not execute rollback from inside the running input-method/settings process.
+- `InstallationDiagnosticsViewModel` (shared across Overview and Advanced Diagnostics via `ProviderProfilesView`) loads `InstallationDiagnosticsStatus` asynchronously off the main thread (`Task.detached` with a generation guard that drops stale results), avoiding synchronous filesystem and SHA-256 I/O during view rendering. Diagnostics read install-state, bundle metadata, Rime runtime presence, AI provider summary and storage-generation state, user-data file timestamps, and backup availability. They display rollback commands but do not execute rollback from inside the running input-method/settings process.
 
 Settings status does not import the IMK frontend and does not own dictionary licensing. The macOS Keyboard/Input Sources page still only enables/selects the input method; KnowType-specific controls live in the IMK preferences window, with the prefPane retained only as an optional compatibility host.
 

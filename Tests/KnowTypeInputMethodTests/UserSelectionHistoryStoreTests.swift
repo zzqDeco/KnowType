@@ -118,6 +118,23 @@ final class UserSelectionHistoryStoreTests: XCTestCase {
         XCTAssertEqual(diskHistory.last, "current")
     }
 
+    func testPersistenceRefusesToOverwriteCorruptHistoryFileOnReadError() throws {
+        let fileURL = temporaryHistoryURL()
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let corruptData = Data("{corrupt json".utf8)
+        try corruptData.write(to: fileURL)
+
+        let store = FileUserSelectionHistoryStore(fileURL: fileURL)
+        let persistence = UserSelectionHistoryPersistence(store: store)
+        let merged = persistence.recordSelection("新词", currentHistory: [], maxEntries: 64)
+        persistence.flushHistory(merged, maxEntries: 64)
+
+        XCTAssertEqual(try Data(contentsOf: fileURL), corruptData)
+    }
+
     private func temporaryHistoryURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

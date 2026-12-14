@@ -84,4 +84,26 @@ final class TraditionalInputLexiconResourceLoaderTests: XCTestCase {
             )
         }
     }
+
+    func testLoadJSONAndTSVStripUTF8BOMAndReportAccurateCRLFLineNumbers() throws {
+        let bomJSON = Data([0xEF, 0xBB, 0xBF]) + Data(#"[{"pinyin":["ce"],"outputs":[{"text":"测","confidence":0.8}]}]"#.utf8)
+        let jsonEntries = try TraditionalInputLexiconResourceLoader().loadJSON(bomJSON)
+        XCTAssertEqual(jsonEntries.first?.outputs.first?.text, "测")
+
+        let bomTSV = Data([0xEF, 0xBB, 0xBF]) + Data("ce shi\t测试\t0.9\r\nni hao\t你好\r\n".utf8)
+        let tsvEntries = try TraditionalInputLexiconResourceLoader().loadTSV(bomTSV)
+        XCTAssertEqual(tsvEntries.count, 2)
+        XCTAssertEqual(tsvEntries[0].outputs.first?.text, "测试")
+        XCTAssertEqual(tsvEntries[1].outputs.first?.text, "你好")
+
+        let invalidCRLF = Data("ce\t测\t0.8\r\nbad\trow\t0.9\textra\r\n".utf8)
+        XCTAssertThrowsError(
+            try TraditionalInputLexiconResourceLoader().loadTSV(invalidCRLF)
+        ) { error in
+            XCTAssertEqual(
+                error as? TraditionalInputLexiconResourceError,
+                .invalidTSVLine(line: 2, reason: "expected pinyin, text, and optional confidence columns")
+            )
+        }
+    }
 }

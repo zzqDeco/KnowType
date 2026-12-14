@@ -5,7 +5,8 @@
 Responsibilities:
 
 - keep the original `rawInput` available for Return/Enter raw commit
-- store resolved `CandidateSegment` values without allowing overlaps or out-of-bounds ranges
+- store resolved `CandidateSegment` values without allowing empty (`length == 0`), intra-batch overlapping, cross-batch overlapping, or out-of-bounds ranges
+- preserve trailing whitespace gaps after passthrough segments in `fullyResolvedCommitText()` while dropping ordinary inter-syllable whitespace separators
 - produce marked-text display by stitching resolved segment text with unresolved raw pinyin
 - expose the first unresolved active range for segment candidate lookup
 - report when all non-whitespace raw input has been resolved

@@ -93,7 +93,8 @@ public struct CompositionBuffer: Sendable, Equatable {
             ? fallbackSegments(for: candidate)
             : candidate.segments
         guard !candidateSegments.isEmpty,
-              candidateSegments.allSatisfy({ rawRange.contains($0.rawRange) }),
+              candidateSegments.allSatisfy({ $0.rawRange.length > 0 && rawRange.contains($0.rawRange) }),
+              !Self.hasOverlappingSegments(candidateSegments),
               !candidateSegments.contains(where: overlapsExistingSegment) else {
             return false
         }
@@ -179,22 +180,50 @@ public struct CompositionBuffer: Sendable, Equatable {
             previousSegment = segment
             cursor = max(cursor, segment.rawRange.end)
         }
+        if cursor < rawInput.count {
+            let trailingRange = KnowTypeCore.TextRange(start: cursor, length: rawInput.count - cursor)
+            if shouldPreserveResolvedGap(
+                trailingRange,
+                previousSegment: previousSegment,
+                nextSegment: nil
+            ) {
+                output += substring(trailingRange)
+            }
+        }
         return output
     }
 
     private func shouldPreserveResolvedGap(
         _ range: KnowTypeCore.TextRange,
         previousSegment: CandidateSegment?,
-        nextSegment: CandidateSegment
+        nextSegment: CandidateSegment?
     ) -> Bool {
         guard containsOnlyWhitespace(in: range) else {
             return true
         }
-        return previousSegment?.isPassthrough == true || nextSegment.isPassthrough
+        return previousSegment?.isPassthrough == true || nextSegment?.isPassthrough == true
     }
 
     private func containsOnlyWhitespace(in range: KnowTypeCore.TextRange) -> Bool {
         substring(range).allSatisfy(\.isWhitespace)
+    }
+
+    private static func hasOverlappingSegments(_ segments: [CandidateSegment]) -> Bool {
+        guard segments.count > 1 else {
+            return false
+        }
+        let sorted = segments.sorted { lhs, rhs in
+            if lhs.rawRange.start == rhs.rawRange.start {
+                return lhs.rawRange.length < rhs.rawRange.length
+            }
+            return lhs.rawRange.start < rhs.rawRange.start
+        }
+        for index in 1..<sorted.count {
+            if sorted[index - 1].rawRange.intersects(sorted[index].rawRange) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func normalized(segments: [CandidateSegment], rawLength: Int) -> [CandidateSegment] {
@@ -205,7 +234,8 @@ public struct CompositionBuffer: Sendable, Equatable {
             }
             return lhs.rawRange.start < rhs.rawRange.start
         }) {
-            guard segment.rawRange.start >= 0,
+            guard segment.rawRange.length > 0,
+                  segment.rawRange.start >= 0,
                   segment.rawRange.end <= rawLength,
                   !accepted.contains(where: { $0.rawRange.intersects(segment.rawRange) }) else {
                 continue

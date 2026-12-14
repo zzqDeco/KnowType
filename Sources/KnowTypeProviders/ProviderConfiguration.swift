@@ -10,7 +10,7 @@ public enum ProviderKind: String, Codable, Sendable, Equatable, CaseIterable {
     case customHTTP = "custom_http"
 }
 
-public struct ProviderRequestBudgetError: Error, Codable, Sendable, Equatable {
+public struct ProviderRequestBudgetError: Error, Codable, Sendable, Equatable, LocalizedError {
     public var task: LLMTask
     public var component: String
     public var byteCount: Int
@@ -22,9 +22,13 @@ public struct ProviderRequestBudgetError: Error, Codable, Sendable, Equatable {
         self.byteCount = byteCount
         self.limit = limit
     }
+
+    public var errorDescription: String? {
+        "Provider request budget exceeded for \(task.rawValue) (\(component): \(byteCount) bytes > \(limit) byte limit)"
+    }
 }
 
-public struct ProviderRateLimitError: Error, Sendable, Equatable {
+public struct ProviderRateLimitError: Error, Sendable, Equatable, LocalizedError {
     public var statusCode: Int
     public var retryAfterSeconds: TimeInterval?
     public var bodyByteCount: Int
@@ -33,6 +37,13 @@ public struct ProviderRateLimitError: Error, Sendable, Equatable {
         self.statusCode = statusCode
         self.retryAfterSeconds = retryAfterSeconds
         self.bodyByteCount = bodyByteCount
+    }
+
+    public var errorDescription: String? {
+        if let retryAfterSeconds, retryAfterSeconds.isFinite, retryAfterSeconds >= 0 {
+            return "Provider rate limited (HTTP \(statusCode), retry after \(Int(retryAfterSeconds.rounded(.up)))s)"
+        }
+        return "Provider rate limited (HTTP \(statusCode))"
     }
 }
 
@@ -176,19 +187,71 @@ public struct ProviderConfiguration: Codable, Sendable, Equatable {
         self.customResponsePath = customResponsePath
     }
 
-    func endpoint(path: String) -> URL {
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        var basePath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        var suffix = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if (basePath == "v1" || basePath.hasSuffix("/v1")),
-           suffix.hasPrefix("v1/") {
-            suffix.removeFirst("v1/".count)
+    func endpoint(path: String) throws -> URL {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
+              components.scheme?.isEmpty == false,
+              components.host?.isEmpty == false else {
+            throw ProviderError.invalidResponse("invalid provider base URL")
         }
+        var basePath = components.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var suffix = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard Self.isValidPercentEncodedPathFragment(suffix) else {
+            throw ProviderError.invalidResponse("invalid provider endpoint path")
+        }
+
+        for prefix in ["v1", "v1beta", "api"] {
+            if basePath == prefix || basePath.hasSuffix("/\(prefix)") {
+                if suffix == prefix {
+                    suffix = ""
+                    break
+                }
+                if suffix.hasPrefix("\(prefix)/") {
+                    suffix.removeFirst("\(prefix)/".count)
+                    break
+                }
+            }
+        }
+
         if !suffix.isEmpty {
             basePath = basePath.isEmpty ? suffix : "\(basePath)/\(suffix)"
         }
-        components.path = "/\(basePath)"
-        return components.url!
+        components.percentEncodedPath = basePath.isEmpty ? "/" : "/\(basePath)"
+        guard let url = components.url else {
+            throw ProviderError.invalidResponse("could not construct provider endpoint URL")
+        }
+        return url
+    }
+
+    private static func isValidPercentEncodedPathFragment(_ value: String) -> Bool {
+        let allowed = CharacterSet.urlPathAllowed
+        let scalars = Array(value.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if scalar == "%" {
+                guard index + 2 < scalars.count,
+                      isHexDigit(scalars[index + 1]),
+                      isHexDigit(scalars[index + 2]) else {
+                    return false
+                }
+                index += 3
+                continue
+            }
+            guard allowed.contains(scalar) else {
+                return false
+            }
+            index += 1
+        }
+        return true
+    }
+
+    private static func isHexDigit(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x30...0x39, 0x41...0x46, 0x61...0x66:
+            return true
+        default:
+            return false
+        }
     }
 }
 

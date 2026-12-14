@@ -147,15 +147,22 @@ public struct RimeDictionaryConverter: Sendable {
     public init() {}
 
     public func convert(_ data: Data) throws -> RimeDictionaryConversionResult {
-        guard let source = String(data: data, encoding: .utf8) else {
+        guard var source = String(data: data, encoding: .utf8) else {
             throw RimeDictionaryConverterError.invalidUTF8
         }
+        if source.hasPrefix("\u{FEFF}") {
+            source.removeFirst()
+        }
+        let normalizedSource = source
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
 
         var rows: [Row] = []
         var skipped = 0
         var inDataSection = false
 
-        for rawLine in source.components(separatedBy: .newlines) {
+        for rawLineSubstring in normalizedSource.split(separator: "\n", omittingEmptySubsequences: false) {
+            let rawLine = String(rawLineSubstring)
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if !inDataSection {
                 if trimmed == "..." {
@@ -183,9 +190,15 @@ public struct RimeDictionaryConverter: Sendable {
                 continue
             }
 
-            let weight = columns.count >= 3
-                ? Double(columns[2].trimmingCharacters(in: .whitespacesAndNewlines))
-                : nil
+            let weight: Double?
+            if columns.count >= 3,
+               let parsed = Double(columns[2].trimmingCharacters(in: .whitespacesAndNewlines)),
+               parsed.isFinite,
+               parsed > 0 {
+                weight = parsed
+            } else {
+                weight = nil
+            }
             rows.append(Row(text: text, pinyin: pinyin, weight: weight))
         }
 
@@ -196,7 +209,7 @@ public struct RimeDictionaryConverter: Sendable {
             throw RimeDictionaryConverterError.noEntries
         }
 
-        let maxWeight = rows.compactMap(\.weight).max() ?? 0
+        let maxWeight = rows.compactMap(\.weight).filter { $0.isFinite && $0 > 0 }.max() ?? 0
         var outputRows = [
             "# Generated from Rime dictionary by KnowType.",
             "# Format: pinyin<TAB>text<TAB>confidence"
@@ -218,7 +231,7 @@ public struct RimeDictionaryConverter: Sendable {
 
     private static func confidence(weight: Double?, maxWeight: Double, text: String) -> String {
         let value: Double
-        if let weight, weight.isFinite, weight > 0, maxWeight > 0 {
+        if let weight, weight.isFinite, weight > 0, maxWeight.isFinite, maxWeight > 0 {
             let normalized = log10(weight + 1) / log10(maxWeight + 1)
             var weighted = 0.50 + normalized * 0.495
             if text.count == 1, weight < maxWeight * 0.001 {
@@ -261,19 +274,36 @@ public enum ManagedLexiconPackInstallerError: Error, Sendable, Equatable, Locali
 
 public struct ManagedLexiconPackInstaller {
     public typealias DataProvider = @Sendable (URL) async throws -> Data
+    typealias FilePublisher = @Sendable (URL, URL, Bool, FileManager) throws -> Void
 
     private let dataProvider: DataProvider
     private let fileManager: FileManager
     private let dateProvider: () -> Date
+    private let filePublisher: FilePublisher
 
     public init(
         dataProvider: @escaping DataProvider = ManagedLexiconPackInstaller.defaultDataProvider,
         fileManager: FileManager = .default,
         dateProvider: @escaping () -> Date = Date.init
     ) {
+        self.init(
+            dataProvider: dataProvider,
+            fileManager: fileManager,
+            dateProvider: dateProvider,
+            filePublisher: Self.publishStagedFile
+        )
+    }
+
+    init(
+        dataProvider: @escaping DataProvider = ManagedLexiconPackInstaller.defaultDataProvider,
+        fileManager: FileManager = .default,
+        dateProvider: @escaping () -> Date = Date.init,
+        filePublisher: @escaping FilePublisher
+    ) {
         self.dataProvider = dataProvider
         self.fileManager = fileManager
         self.dateProvider = dateProvider
+        self.filePublisher = filePublisher
     }
 
     public func installRecommended(
@@ -292,8 +322,16 @@ public struct ManagedLexiconPackInstaller {
         destinationDirectory: URL = TraditionalInputLexiconDirectoryResolver.applicationSupportLexiconDirectory(),
         force: Bool = false
     ) async throws -> InstalledLexiconPackMetadata {
+        try Self.validatePackFileNames(
+            outputFileName: pack.outputFileName,
+            metadataFileName: pack.metadataFileName
+        )
+
         let outputURL = destinationDirectory.appendingPathComponent(pack.outputFileName)
-        if fileManager.fileExists(atPath: outputURL.path), !force {
+        let metadataURL = destinationDirectory.appendingPathComponent(pack.metadataFileName)
+        let preflightOutputExists = try Self.inspectDestinationRegularFile(at: outputURL, fileManager: fileManager)
+        _ = try Self.inspectDestinationRegularFile(at: metadataURL, fileManager: fileManager)
+        if preflightOutputExists, !force {
             throw ManagedLexiconPackInstallerError.outputAlreadyExists(outputURL.path)
         }
 
@@ -325,17 +363,49 @@ public struct ManagedLexiconPackInstaller {
             licenseURL: pack.licenseURL,
             installedAt: dateProvider()
         )
-        let metadataURL = destinationDirectory.appendingPathComponent(pack.metadataFileName)
         let metadataEncoder = JSONEncoder()
         metadataEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         metadataEncoder.dateEncodingStrategy = .iso8601
 
+        let outputTempURL = destinationDirectory.appendingPathComponent(".\(pack.outputFileName).\(UUID().uuidString).tmp")
+        let metadataTempURL = destinationDirectory.appendingPathComponent(".\(pack.metadataFileName).\(UUID().uuidString).tmp")
+        let outputBackupURL = destinationDirectory.appendingPathComponent(".\(pack.outputFileName).\(UUID().uuidString).bak")
+        defer {
+            try? fileManager.removeItem(at: outputTempURL)
+            try? fileManager.removeItem(at: metadataTempURL)
+            try? fileManager.removeItem(at: outputBackupURL)
+        }
+
         do {
-            if fileManager.fileExists(atPath: outputURL.path), !force {
+            let metadataData = try metadataEncoder.encode(metadata)
+            try conversion.tsvData.write(to: outputTempURL, options: [.atomic])
+            try metadataData.write(to: metadataTempURL, options: [.atomic])
+
+            let outputExisted = try Self.inspectDestinationRegularFile(at: outputURL, fileManager: fileManager)
+            let metadataExisted = try Self.inspectDestinationRegularFile(at: metadataURL, fileManager: fileManager)
+            if outputExisted, !force {
                 throw ManagedLexiconPackInstallerError.outputAlreadyExists(outputURL.path)
             }
-            try Self.writeAtomically(conversion.tsvData, to: outputURL, fileManager: fileManager)
-            try Self.writeAtomically(try metadataEncoder.encode(metadata), to: metadataURL, fileManager: fileManager)
+
+            if outputExisted {
+                try fileManager.copyItem(at: outputURL, to: outputBackupURL)
+            }
+
+            try filePublisher(outputTempURL, outputURL, outputExisted, fileManager)
+            do {
+                try filePublisher(metadataTempURL, metadataURL, metadataExisted, fileManager)
+            } catch {
+                if outputExisted {
+                    Self.restoreOutputBackup(
+                        backupURL: outputBackupURL,
+                        destinationURL: outputURL,
+                        fileManager: fileManager
+                    )
+                } else {
+                    try? fileManager.removeItem(at: outputURL)
+                }
+                throw error
+            }
         } catch let error as ManagedLexiconPackInstallerError {
             throw error
         } catch {
@@ -363,23 +433,97 @@ public struct ManagedLexiconPackInstaller {
         return data
     }
 
-    private static func writeAtomically(
-        _ data: Data,
-        to url: URL,
+    private static func validatePackFileNames(outputFileName: String, metadataFileName: String) throws {
+        try validateSingleSegmentFileName(outputFileName, label: "outputFileName")
+        try validateSingleSegmentFileName(metadataFileName, label: "metadataFileName")
+        guard outputFileName != metadataFileName else {
+            throw ManagedLexiconPackInstallerError.writeFailed(
+                "outputFileName and metadataFileName must be distinct."
+            )
+        }
+    }
+
+    private static func validateSingleSegmentFileName(_ name: String, label: String) throws {
+        guard !name.isEmpty,
+              name != ".",
+              name != "..",
+              !name.contains("/"),
+              !name.contains("\\"),
+              !name.contains("\0"),
+              !name.contains(where: { $0.isNewline }),
+              (name as NSString).lastPathComponent == name else {
+            throw ManagedLexiconPackInstallerError.writeFailed(
+                "Invalid \(label): '\(name)' must be a single safe file name."
+            )
+        }
+    }
+
+    private static func inspectDestinationRegularFile(at url: URL, fileManager: FileManager) throws -> Bool {
+        do {
+            let attributes = try fileManager.attributesOfItem(atPath: url.path)
+            let fileType = attributes[.type] as? FileAttributeType
+            if fileType == .typeSymbolicLink {
+                throw ManagedLexiconPackInstallerError.writeFailed(
+                    "Refusing to write to symbolic link: \(url.path)"
+                )
+            }
+            if fileType == .typeDirectory {
+                throw ManagedLexiconPackInstallerError.writeFailed(
+                    "Refusing to overwrite directory: \(url.path)"
+                )
+            }
+            guard fileType == .typeRegular else {
+                throw ManagedLexiconPackInstallerError.writeFailed(
+                    "Refusing to overwrite non-regular file: \(url.path)"
+                )
+            }
+            return true
+        } catch let error as ManagedLexiconPackInstallerError {
+            throw error
+        } catch {
+            if isNoSuchFileError(error) {
+                return false
+            }
+            throw ManagedLexiconPackInstallerError.writeFailed(error.localizedDescription)
+        }
+    }
+
+    private static func isNoSuchFileError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isNoSuchFileError(underlying)
+        }
+        return false
+    }
+
+    private static func publishStagedFile(
+        stagedURL: URL,
+        destinationURL: URL,
+        destinationExists: Bool,
         fileManager: FileManager
     ) throws {
-        let directory = url.deletingLastPathComponent()
-        let temporaryURL = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        do {
-            try data.write(to: temporaryURL, options: [.atomic])
-            if fileManager.fileExists(atPath: url.path) {
-                _ = try fileManager.replaceItemAt(url, withItemAt: temporaryURL)
-            } else {
-                try fileManager.moveItem(at: temporaryURL, to: url)
-            }
-        } catch {
-            try? fileManager.removeItem(at: temporaryURL)
-            throw error
+        if destinationExists {
+            _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagedURL)
+        } else {
+            try fileManager.moveItem(at: stagedURL, to: destinationURL)
         }
+    }
+
+    private static func restoreOutputBackup(
+        backupURL: URL,
+        destinationURL: URL,
+        fileManager: FileManager
+    ) {
+        if (try? fileManager.replaceItemAt(destinationURL, withItemAt: backupURL)) != nil {
+            return
+        }
+        try? fileManager.removeItem(at: destinationURL)
+        try? fileManager.moveItem(at: backupURL, to: destinationURL)
     }
 }

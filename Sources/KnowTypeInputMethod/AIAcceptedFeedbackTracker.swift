@@ -30,6 +30,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
     private let debounceNanoseconds: UInt64
     private let lock = NSLock()
     private var activeSpan: ActiveSpan?
+    private var flushGeneration: UInt64 = 0
 
     init(
         recorder: (any AIAcceptedFeedbackRecording)?,
@@ -43,6 +44,13 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         self.ttlSeconds = ttlSeconds
         self.debounceNanoseconds = debounceNanoseconds
         self.now = now
+    }
+
+    deinit {
+        lock.lock()
+        activeSpan?.debounceTask?.cancel()
+        activeSpan = nil
+        lock.unlock()
     }
 
     func armAcceptedSpan(
@@ -62,7 +70,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             return false
         }
         let selectedRange = client.selectedRange
-        guard Self.isKnownCollapsedRange(selectedRange) else {
+        guard selectedRange.isValidCollapsedRange else {
             cancel(reason: "pre_insert_range_unverified")
             return false
         }
@@ -71,15 +79,29 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         let trackedLength = (trackedText as NSString).length
         guard trackedLength > 0,
               trackingOffsetUTF16 >= 0,
-              trackingOffsetUTF16 + trackedLength <= acceptedLength else {
+              let trackedEndInAccepted = NSRange.safeOffsetEndLocation(
+                  from: trackingOffsetUTF16,
+                  byUTF16Length: trackedLength
+              ),
+              trackedEndInAccepted <= acceptedLength else {
             cancel(reason: "empty_accepted_text")
             return false
         }
-        let acceptedStartLocation = Self.acceptedSpanStartLocation(
-            selectedRange: selectedRange,
-            markedRange: client.markedRange
-        )
-        let startLocation = acceptedStartLocation + trackingOffsetUTF16
+        guard let acceptedStartLocation = NSRange.safeInsertionStartLocation(
+                  selectedRange: selectedRange,
+                  markedRange: client.markedRange
+              ),
+              let startLocation = NSRange.safeOffsetEndLocation(
+                  from: acceptedStartLocation,
+                  byUTF16Length: trackingOffsetUTF16
+              ),
+              let endLocation = NSRange.safeOffsetEndLocation(
+                  from: startLocation,
+                  byUTF16Length: trackedLength
+              ) else {
+            cancel(reason: "pre_insert_range_unverified")
+            return false
+        }
         let active = ActiveSpan(
             acceptID: acceptID,
             clientID: client.feedbackTrackingID,
@@ -90,7 +112,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             acceptedTextHash: Self.hash(acceptedText),
             currentText: trackedText,
             startLocation: startLocation,
-            endLocation: startLocation + trackedLength,
+            endLocation: endLocation,
             createdAt: now(),
             isVerified: false,
             pendingRanges: [],
@@ -101,6 +123,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         )
         lock.lock()
         activeSpan?.debounceTask?.cancel()
+        flushGeneration &+= 1
         activeSpan = active
         lock.unlock()
         return true
@@ -112,17 +135,24 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             return
         }
         lock.lock()
-        guard var active = activeSpan else {
+        guard let expectedAcceptID = activeSpan?.acceptID,
+              let expectedClientID = activeSpan?.clientID else {
             lock.unlock()
             return
         }
-        guard client.feedbackTrackingID == active.clientID else {
-            lock.unlock()
+        lock.unlock()
+        guard client.feedbackTrackingID == expectedClientID else {
             cancel(reason: "post_insert_client_changed")
             return
         }
         let selectedRange = client.selectedRange
-        guard Self.isKnownCollapsedRange(selectedRange),
+        lock.lock()
+        guard var active = activeSpan,
+              active.acceptID == expectedAcceptID else {
+            lock.unlock()
+            return
+        }
+        guard selectedRange.isValidCollapsedRange,
               selectedRange.location == active.endLocation else {
             lock.unlock()
             cancel(reason: "post_insert_caret_unverified")
@@ -138,9 +168,16 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             cancel(reason: "delete_missing_client")
             return false
         }
+        lock.lock()
+        guard let expectedAcceptID = activeSpan?.acceptID else {
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
         let selectedRange = client.selectedRange
         lock.lock()
-        guard var active = activeSpan else {
+        guard var active = activeSpan,
+              active.acceptID == expectedAcceptID else {
             lock.unlock()
             return false
         }
@@ -194,25 +231,72 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
     }
 
     func observeVerifiedReplacementCommit(_ text: String, client: InputControllerClient?) {
-        guard let client,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return
-        }
+        let hasReplacementText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         lock.lock()
-        guard var active = activeSpan,
-              active.isVerified,
-              !active.pendingRanges.isEmpty,
-              client.feedbackTrackingID == active.clientID,
-              Self.isKnownCollapsedRange(client.selectedRange),
-              client.selectedRange.location >= active.startLocation,
-              client.selectedRange.location <= active.endLocation else {
+        guard let snapshot = activeSpan,
+              snapshot.isVerified,
+              !snapshot.pendingRanges.isEmpty else {
             lock.unlock()
             return
         }
-        active.replacementText = text
-        activeSpan = active
+        let expectedAcceptID = snapshot.acceptID
+        let expectedClientID = snapshot.clientID
+        let hadPausedDebounce = snapshot.debounceTask == nil
         lock.unlock()
-        flushPending(reason: "replacement_commit")
+
+        guard let client,
+              hasReplacementText,
+              client.feedbackTrackingID == expectedClientID else {
+            if hadPausedDebounce {
+                flushPending(
+                    reason: "replacement_commit_unverified",
+                    expectedAcceptID: expectedAcceptID,
+                    expectedGeneration: nil,
+                    clearsSpan: true
+                )
+            }
+            return
+        }
+
+        let selectedRange = client.selectedRange
+        let markedRange = client.markedRange
+        let insertionStartLocation: Int?
+        if selectedRange.isValidCollapsedRange {
+            insertionStartLocation = NSRange.safeInsertionStartLocation(
+                selectedRange: selectedRange,
+                markedRange: markedRange
+            )
+        } else if let markedRange,
+                  markedRange.length > 0,
+                  let markedEnd = markedRange.safeEndLocation,
+                  let selectedEnd = selectedRange.safeEndLocation,
+                  selectedRange.location >= markedRange.location,
+                  selectedEnd <= markedEnd {
+            insertionStartLocation = markedRange.location
+        } else {
+            insertionStartLocation = nil
+        }
+
+        var recordToDispatch: AIAcceptedFeedbackRecord?
+        lock.lock()
+        guard var active = activeSpan,
+              active.acceptID == expectedAcceptID,
+              active.isVerified,
+              !active.pendingRanges.isEmpty else {
+            lock.unlock()
+            return
+        }
+        if let insertionStartLocation,
+           insertionStartLocation >= active.startLocation,
+           insertionStartLocation <= active.endLocation {
+            active.replacementText = text
+            activeSpan = active
+            recordToDispatch = flushPendingLocked(reason: "replacement_commit", clearsSpan: true)
+        } else if active.debounceTask == nil {
+            recordToDispatch = flushPendingLocked(reason: "replacement_commit_unverified", clearsSpan: true)
+        }
+        lock.unlock()
+        dispatchFeedbackRecord(recordToDispatch)
     }
 
     func preserveForReplacementComposition(client: InputControllerClient?) -> Bool {
@@ -221,7 +305,16 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             return false
         }
         lock.lock()
-        guard var active = activeSpan else {
+        guard let expectedAcceptID = activeSpan?.acceptID else {
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
+
+        let selectedRange = client.selectedRange
+        lock.lock()
+        guard var active = activeSpan,
+              active.acceptID == expectedAcceptID else {
             lock.unlock()
             return false
         }
@@ -229,66 +322,49 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
               !active.pendingRanges.isEmpty,
               now().timeIntervalSince(active.createdAt) <= ttlSeconds,
               client.feedbackTrackingID == active.clientID,
-              Self.isKnownCollapsedRange(client.selectedRange),
-              client.selectedRange.location >= active.startLocation,
-              client.selectedRange.location <= active.endLocation else {
+              selectedRange.isValidCollapsedRange,
+              selectedRange.location >= active.startLocation,
+              selectedRange.location <= active.endLocation else {
             lock.unlock()
             cancel(reason: "replacement_composition_unverified")
             return false
         }
         active.debounceTask?.cancel()
         active.debounceTask = nil
+        flushGeneration &+= 1
         activeSpan = active
         lock.unlock()
         return true
     }
 
     func cancel(reason: String) {
+        var recordToDispatch: AIAcceptedFeedbackRecord?
+        var didCancelWithoutFlush = false
         lock.lock()
-        let hadActiveSpan = activeSpan != nil
-        let pending = activeSpan?.pendingRanges.isEmpty == false
-        lock.unlock()
-        if pending {
-            flushPending(reason: reason)
-            return
+        if let active = activeSpan {
+            if !active.pendingRanges.isEmpty {
+                recordToDispatch = flushPendingLocked(reason: reason, clearsSpan: true)
+            } else {
+                active.debounceTask?.cancel()
+                flushGeneration &+= 1
+                activeSpan = nil
+                didCancelWithoutFlush = true
+            }
         }
-        guard hadActiveSpan else {
-            return
-        }
-        lock.lock()
-        activeSpan?.debounceTask?.cancel()
-        activeSpan = nil
         lock.unlock()
-        diagnosticSink.record(
-            AIRecommendationDiagnosticEvent(
-                stage: .acceptedFeedbackTrackingCancelled,
-                reason: reason
+        if let recordToDispatch {
+            dispatchFeedbackRecord(recordToDispatch)
+        } else if didCancelWithoutFlush {
+            diagnosticSink.record(
+                AIRecommendationDiagnosticEvent(
+                    stage: .acceptedFeedbackTrackingCancelled,
+                    reason: reason
+                )
             )
-        )
+        }
     }
 
     private func scheduleFlush() {
-        lock.lock()
-        activeSpan?.debounceTask?.cancel()
-        let task = Task.detached(priority: .utility) { [weak self] in
-            guard let self else {
-                return
-            }
-            do {
-                try await Task.sleep(nanoseconds: self.debounceNanoseconds)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else {
-                return
-            }
-            self.flushPending(reason: "delete_idle")
-        }
-        activeSpan?.debounceTask = task
-        lock.unlock()
-    }
-
-    private func flushPending(reason: String) {
         lock.lock()
         guard var active = activeSpan,
               !active.pendingRanges.isEmpty else {
@@ -296,8 +372,72 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             return
         }
         active.debounceTask?.cancel()
-        let acceptedLength = max(1, active.pendingRanges.reduce(0) { $0 + $1.length } + (active.currentText as NSString).length)
+        flushGeneration &+= 1
+        let expectedAcceptID = active.acceptID
+        let expectedGeneration = flushGeneration
+        let delay = debounceNanoseconds
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard let self else {
+                return
+            }
+            do {
+                try await Task.sleep(nanoseconds: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else {
+                return
+            }
+            self.flushPending(
+                reason: "delete_idle",
+                expectedAcceptID: expectedAcceptID,
+                expectedGeneration: expectedGeneration,
+                clearsSpan: false
+            )
+        }
+        active.debounceTask = task
+        activeSpan = active
+        lock.unlock()
+    }
+
+    private func flushPending(
+        reason: String,
+        expectedAcceptID: UUID? = nil,
+        expectedGeneration: UInt64? = nil,
+        clearsSpan: Bool = true
+    ) {
+        lock.lock()
+        let record = flushPendingLocked(
+            reason: reason,
+            expectedAcceptID: expectedAcceptID,
+            expectedGeneration: expectedGeneration,
+            clearsSpan: clearsSpan
+        )
+        lock.unlock()
+        dispatchFeedbackRecord(record)
+    }
+
+    private func flushPendingLocked(
+        reason: String,
+        expectedAcceptID: UUID? = nil,
+        expectedGeneration: UInt64? = nil,
+        clearsSpan: Bool
+    ) -> AIAcceptedFeedbackRecord? {
+        guard var active = activeSpan,
+              !active.pendingRanges.isEmpty else {
+            return nil
+        }
+        if let expectedAcceptID, active.acceptID != expectedAcceptID {
+            return nil
+        }
+        if let expectedGeneration, flushGeneration != expectedGeneration {
+            return nil
+        }
+        active.debounceTask?.cancel()
+        active.debounceTask = nil
+        flushGeneration &+= 1
         let deletedLength = active.pendingRanges.reduce(0) { $0 + $1.length }
+        let acceptedLength = max(1, deletedLength + (active.currentText as NSString).length)
         let deletedRatio = min(1, Double(deletedLength) / Double(acceptedLength))
         let strength = Self.strength(
             deletedRatio: deletedRatio,
@@ -322,13 +462,16 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         active.pendingTexts = []
         active.pendingVisibleCharacterCount = 0
         active.replacementText = nil
-        if active.currentText.isEmpty || reason != "delete_idle" {
+        if clearsSpan || active.currentText.isEmpty || reason != "delete_idle" {
             activeSpan = nil
         } else {
             activeSpan = active
         }
-        lock.unlock()
-        guard let recorder else {
+        return record
+    }
+
+    private func dispatchFeedbackRecord(_ record: AIAcceptedFeedbackRecord?) {
+        guard let record, let recorder else {
             return
         }
         Task.detached(priority: .utility) {
@@ -342,14 +485,13 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         activeEnd: Int,
         currentText: String
     ) -> NSRange? {
-        guard selectedRange.location != NSNotFound,
-              selectedRange.length != NSNotFound,
+        guard let selectedEnd = selectedRange.safeEndLocation,
               selectedRange.location >= activeStart,
               selectedRange.location <= activeEnd else {
             return nil
         }
         if selectedRange.length > 0 {
-            guard selectedRange.location + selectedRange.length <= activeEnd else {
+            guard selectedEnd <= activeEnd else {
                 return nil
             }
             return selectedRange
@@ -364,26 +506,16 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         }
         let composedRange = (currentText as NSString)
             .rangeOfComposedCharacterSequence(at: relativeIndex)
+        guard let deleteLocation = NSRange.safeOffsetEndLocation(
+                  from: activeStart,
+                  byUTF16Length: composedRange.location
+              ) else {
+            return nil
+        }
         return NSRange(
-            location: activeStart + composedRange.location,
+            location: deleteLocation,
             length: composedRange.length
         )
-    }
-
-    private static func acceptedSpanStartLocation(selectedRange: NSRange, markedRange: NSRange?) -> Int {
-        guard let markedRange,
-              markedRange.location != NSNotFound,
-              markedRange.length != NSNotFound,
-              markedRange.length > 0,
-              selectedRange.location >= markedRange.location,
-              selectedRange.location <= markedRange.location + markedRange.length else {
-            return selectedRange.location
-        }
-        return markedRange.location
-    }
-
-    private static func isKnownCollapsedRange(_ range: NSRange) -> Bool {
-        range.location != NSNotFound && range.length == 0
     }
 
     private static func strength(

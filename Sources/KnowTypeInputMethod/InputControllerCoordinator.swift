@@ -4,6 +4,18 @@ import KnowTypeAI
 import KnowTypeCore
 import KnowTypeProviders
 
+/// Testable state machine and side-effect ordering coordinator behind `KnowTypeInputController`.
+///
+/// Concurrency contract:
+/// - All mutable coordinator state and child runtime mutations are main-thread / `MainActor` confined.
+/// - Synchronous IMK responder entry points (`handle`, `composedString`, `candidates`, `commitComposition`,
+///   `deactivateServer`) execute on the host main thread without requiring `@MainActor` annotations on
+///   Objective-C / IMK overrides or synchronous unit tests.
+/// - Asynchronous callbacks (AI recommendation state updates, candidate-panel async publications,
+///   mode-status auto-clear, delayed re-anchor, and post-insert caret verification) hop onto `MainActor`
+///   before reading or mutating coordinator state.
+/// - Detached background work (`publishRuntimeEvent`) captures only immutable value snapshots and
+///   actor-isolated dependencies (`InputEventBus`).
 final class InputControllerCoordinator: @unchecked Sendable {
     private let canRequestAIRecommendations: Bool
     private var conversionEngine: any KnowTypeConversionEngine
@@ -181,7 +193,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
 
     func handle(stroke: InputKeyStroke, client: InputControllerClient?) -> Bool {
         return latencyTracer.trace("handle_key_total") {
-            handle(intent: keyMapper.intent(for: stroke), client: client)
+            handle(
+                intent: keyMapper.intent(for: stroke),
+                client: client,
+                eventKind: stroke.eventKind
+            )
         }
     }
 
@@ -190,7 +206,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return false
         }
         return latencyTracer.trace("handle_key_total") {
-            handle(intent: intent, client: client)
+            handle(intent: intent, client: client, eventKind: .keyDown)
         }
     }
 
@@ -198,7 +214,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         if let symbol = activeSessionRuntime.currentSymbolComposition?.selectedCandidate {
             return symbol.text
         }
-        return nativeMarkedText() ?? compositionBuffer.displayText
+        return currentMarkedDisplayText()
     }
 
     func originalString() -> NSAttributedString {
@@ -213,6 +229,9 @@ final class InputControllerCoordinator: @unchecked Sendable {
     }
 
     func candidates() -> [Any] {
+        if let symbolComposition = activeSessionRuntime.currentSymbolComposition {
+            return symbolComposition.candidates.map(\.text)
+        }
         let selections = candidateListBuilder.candidateSelections(
             rawInput: rawBuffer,
             suggestion: suggestionStateRuntime.currentSnapshot().suggestion
@@ -222,6 +241,19 @@ final class InputControllerCoordinator: @unchecked Sendable {
     }
 
     func candidateSelectionChanged(_ text: String?) {
+        if let symbolComposition = activeSessionRuntime.currentSymbolComposition {
+            guard let text,
+                  let index = symbolComposition.candidates.firstIndex(where: { $0.text == text || $0.label == text }),
+                  let plan = activeSessionRuntime.transitionForPanelSelection(at: index) else {
+                return
+            }
+            _ = executeActiveSymbolTransitionPlan(
+                plan,
+                client: host?.currentClient,
+                hideReason: .compositionEnded
+            )
+            return
+        }
         nativeCandidateNavigationRuntime.selectDisplayedCandidate(matching: text)
         if let selectedNativeCandidate = nativeCandidateNavigationRuntime.selectedCandidate {
             _ = applyNativeNavigationResult(
@@ -235,6 +267,26 @@ final class InputControllerCoordinator: @unchecked Sendable {
     }
 
     func candidateSelected(_ text: String?, client: InputControllerClient?) {
+        if let symbolComposition = activeSessionRuntime.currentSymbolComposition {
+            if let text,
+               let index = symbolComposition.candidates.firstIndex(where: { $0.text == text || $0.label == text }),
+               let plan = activeSessionRuntime.transitionForMouseCommit(at: index) {
+                _ = executeActiveSymbolTransitionPlan(
+                    plan,
+                    client: effectiveClient(client),
+                    hideReason: .compositionEnded
+                )
+                return
+            }
+            if let plan = activeSessionRuntime.transition(for: .commitComposition) {
+                _ = executeActiveSymbolTransitionPlan(
+                    plan,
+                    client: effectiveClient(client),
+                    hideReason: .compositionEnded
+                )
+            }
+            return
+        }
         nativeCandidateNavigationRuntime.selectDisplayedCandidate(matching: text)
         if let selectedNativeCandidate = nativeCandidateNavigationRuntime.selectedCandidate,
            commitNativeSelectionIfNeeded(selectedNativeCandidate, client: client) {
@@ -348,7 +400,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 return
             }
         }
-        let text = compositionBuffer.hasResolvedSegments ? compositionBuffer.commitText : rawBuffer
+        let text = commitResolvedText()
         guard !text.isEmpty else {
             _ = finishCompositionLifecycle(reason: .commit, client: client, commitPolicy: .none)
             return
@@ -358,45 +410,63 @@ final class InputControllerCoordinator: @unchecked Sendable {
 
     @discardableResult
     func cancelComposition(client: InputControllerClient?) -> Bool {
-        guard let plan = activeSessionRuntime.transition(for: .reset) else {
+        if let plan = activeSessionRuntime.transition(for: .reset) {
+            _ = executeActiveSymbolTransitionPlan(
+                plan,
+                client: effectiveClient(client),
+                hideReason: .escape
+            )
+            return true
+        }
+        guard hasActiveTextComposition() else {
             return false
         }
-        _ = executeActiveSymbolTransitionPlan(
-            plan,
+        _ = finishCompositionLifecycle(
+            reason: .reset,
             client: effectiveClient(client),
-            hideReason: .escape
+            commitPolicy: .none
         )
         return true
     }
 
     func hidePalettes() {
-        let client = host?.currentClient
-        synchronizeInputModeSnapshot(client: client)
-        if let plan = activeSessionRuntime.transition(
-            for: .clickOutside(
-                currentHostSnapshot: client.map { hostCursorSnapshot(client: $0) }
-            )
-        ) {
-            _ = executeActiveSymbolTransitionPlan(plan, client: client, hideReason: .escape)
+        taskSupervisor.cancel(.modeStatusClear)
+        modeStatusText = nil
+        let symbolClient = activeSessionRuntime.currentSymbolComposition == nil
+            ? nil
+            : host?.currentClient
+        synchronizeInputModeSnapshot(client: symbolClient)
+        if activeSessionRuntime.currentSymbolComposition != nil,
+           let plan = activeSessionRuntime.transition(
+               for: .clickOutside(
+                   currentHostSnapshot: symbolClient.map { hostCursorSnapshot(client: $0) }
+               )
+           ) {
+            _ = executeActiveSymbolTransitionPlan(plan, client: symbolClient, hideReason: .escape)
             return
         }
         hideCandidatePanel(reason: .escape)
     }
 
     func deactivateServer(client: InputControllerClient?) {
+        taskSupervisor.cancel(.modeStatusClear)
+        modeStatusText = nil
         flushUserSelectionHistory()
         aiAcceptanceRuntime.cancelFeedback(reason: "deactivate")
         resetPunctuationSessionContext()
-        let effectiveClient = effectiveClient(client)
-        synchronizeInputModeSnapshot(client: effectiveClient)
-        if let plan = activeSessionRuntime.transition(
-            for: .deactivate(
-                currentHostSnapshot: effectiveClient.map { hostCursorSnapshot(client: $0) }
-            )
-        ) {
+        let symbolClient = activeSessionRuntime.currentSymbolComposition == nil
+            ? nil
+            : effectiveClient(client)
+        synchronizeInputModeSnapshot(client: symbolClient)
+        if activeSessionRuntime.currentSymbolComposition != nil,
+           let plan = activeSessionRuntime.transition(
+               for: .deactivate(
+                   currentHostSnapshot: symbolClient.map { hostCursorSnapshot(client: $0) }
+               )
+           ) {
             _ = executeActiveSymbolTransitionPlan(
                 plan,
-                client: effectiveClient,
+                client: symbolClient,
                 hideReason: .deactivate
             )
             return
@@ -405,8 +475,13 @@ final class InputControllerCoordinator: @unchecked Sendable {
     }
 
     func inputControllerWillClose() {
+        taskSupervisor.cancel(.modeStatusClear)
+        modeStatusText = nil
         flushUserSelectionHistory()
-        let client = host?.currentClient
+        let needsLifecycleClient = activeSessionRuntime.currentSymbolComposition != nil
+            || compositionState.hasActiveTextComposition
+            || conversionEngine.snapshot.hasComposition
+        let client = needsLifecycleClient ? host?.currentClient : nil
         if let plan = activeSessionRuntime.transition(for: .controllerClose) {
             _ = executeActiveSymbolTransitionPlan(
                 plan,
@@ -446,7 +521,14 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
     }
 
-    private func handle(intent: InputKeyIntent, client: InputControllerClient?) -> Bool {
+    private func handle(
+        intent: InputKeyIntent,
+        client: InputControllerClient?,
+        eventKind: InputKeyEventKind = .keyDown
+    ) -> Bool {
+        if case .ignored = intent, eventKind != .keyDown {
+            return false
+        }
         let client = client ?? (
             hasActiveTextComposition() || activeSessionRuntime.currentSymbolComposition != nil
                 ? host?.currentClient
@@ -455,6 +537,17 @@ final class InputControllerCoordinator: @unchecked Sendable {
         synchronizeInputModeSnapshot(client: client)
         clearTransientModeStatusBeforeUserInputIfNeeded(intent)
         if activeSessionRuntime.currentSymbolComposition != nil {
+            if case .ignored = intent {
+                if let plan = activeSessionRuntime.transition(for: .reset) {
+                    _ = executeActiveSymbolTransitionPlan(
+                        plan,
+                        client: client,
+                        hideReason: .escape
+                    )
+                }
+                resetPunctuationSessionContext()
+                return false
+            }
             switch handleActiveSymbolCandidateIntent(intent, client: client) {
             case .handled(let handled):
                 return handled
@@ -474,6 +567,9 @@ final class InputControllerCoordinator: @unchecked Sendable {
                     return insertDirectPassthroughText(fullWidthText, client: client)
                 }
                 if Self.isDirectPassthroughDigitText(text) {
+                    if let fullWidthDigit = fullWidthIdleText(for: text) {
+                        return insertDirectPassthroughText(fullWidthDigit, client: client)
+                    }
                     return insertDirectPassthroughText(text, client: client)
                 }
             }
@@ -484,10 +580,17 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 if handleNativePagingSymbol(text, client: client) {
                     return true
                 }
-                if !InputNativeCandidateNavigationRuntime.isPagingSymbol(text) {
+                if !InputNativeCandidateNavigationRuntime.isPagingSymbol(text),
+                   text != "\"" {
                     let result = conversionEngine.process(.text(text))
                     if result.handled {
-                        return handleNativeConversionResult(result, client: client)
+                        let didHandle = handleNativeConversionResult(result, client: client)
+                        if text == "'",
+                           let commitText = result.commitText,
+                           !commitText.isEmpty {
+                            punctuatorRuntime.observeCommittedQuoteCharacters(in: commitText)
+                        }
+                        return didHandle
                     }
                 }
             }
@@ -504,15 +607,39 @@ final class InputControllerCoordinator: @unchecked Sendable {
             }
             return handlePunctuatorRule(rule, client: client)
         case .deleteBackward:
-            guard !rawBuffer.isEmpty else {
+            guard hasActiveTextComposition() else {
                 resetPunctuationSessionContext()
                 _ = aiAcceptanceRuntime.observeDeleteBackward(client: client)
                 aiAcceptanceRuntime.recordExternalDelete(appBundleID: appBundleIdentifier(client: client))
                 return false
             }
+            let hadNativeComposition = conversionEngine.isNativeActive && conversionEngine.snapshot.hasComposition
+            if hadNativeComposition {
+                let result = conversionEngine.process(.deleteBackward)
+                if let commitText = result.commitText, !commitText.isEmpty {
+                    learnNativeCommitIfFinal(result, client: client)
+                    return handleNativeConversionResult(result, client: client)
+                }
+                if result.handled {
+                    guard result.snapshot.hasComposition else {
+                        _ = finishCompositionLifecycle(
+                            reason: .nativeEnded,
+                            client: client,
+                            commitPolicy: .none
+                        )
+                        return true
+                    }
+                    activeSessionRuntime.recordNativeDeleteBackward(snapshot: result.snapshot)
+                    invalidateSuggestion(reason: "input_changed")
+                    publishLocalSuggestion(client: client)
+                    return true
+                }
+            }
             let deleteResult = activeSessionRuntime.deleteBackward()
             if deleteResult.removedRawCharacter {
-                _ = conversionEngine.process(.deleteBackward)
+                if !hadNativeComposition {
+                    _ = conversionEngine.process(.deleteBackward)
+                }
                 if deleteResult.becameEmpty {
                     conversionEngine.reset()
                     inputClientCompositionWriter.clearOwnedMarkedTextIfNeeded(
@@ -535,6 +662,14 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 return true
             }
             if action == .toggleTextMode {
+                if inputModeSnapshot.state.textMode == .chinese,
+                   hasActiveTextComposition() {
+                    _ = finishCompositionLifecycle(
+                        reason: .commit,
+                        client: client,
+                        commitPolicy: .commitRawIfNeeded
+                    )
+                }
                 applyInputModeTransition(.toggleTextMode)
                 showModeStatus(client: client)
                 return true
@@ -574,27 +709,23 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 }
                 return insertDirectPassthroughText(text, client: client)
             }
-            if conversionEngine.isNativeActive,
-               conversionEngine.snapshot.hasComposition,
-               number > 0 {
-                return selectNativeCandidateOnCurrentPage(number - 1, client: client)
-            }
             let panelState = candidatePanelPublicationRuntime.state
             if panelState.windowState.isVisible {
-                let suggestionSnapshot = suggestionStateRuntime.currentSnapshot()
-                if number == 0,
-                   let result = InputSessionCommitPolicy.resultForCandidateNumber(
-                       number,
-                       rawInput: rawBuffer,
-                       suggestion: suggestionSnapshot.suggestion,
-                       suggestionRawInput: suggestionSnapshot.rawInput
-                   ) {
-                    return applyCommitResult(result, client: client)
-                }
-                if number == 0,
-                   panelState.windowState.selection == .rawInput,
-                   !rawBuffer.isEmpty {
-                    return applyCommitResult(.commit(rawBuffer), client: client)
+                if number == 0 {
+                    let suggestionSnapshot = suggestionStateRuntime.currentSnapshot()
+                    if let result = InputSessionCommitPolicy.resultForCandidateNumber(
+                        number,
+                        rawInput: rawBuffer,
+                        suggestion: suggestionSnapshot.suggestion,
+                        suggestionRawInput: suggestionSnapshot.rawInput
+                    ) {
+                        return applyCommitResult(result, client: client)
+                    }
+                    if panelState.windowState.selection == .rawInput,
+                       !rawBuffer.isEmpty {
+                        return applyCommitResult(.commit(rawBuffer), client: client)
+                    }
+                    return appendComposition(String(number), client: client)
                 }
                 if let selectionResult = candidatePanelPublicationRuntime.selectVisiblePrefixCandidate(shortcutNumber: number),
                    let inputSelection = nativeCandidateNavigationRuntime.inputCandidateSelection(
@@ -602,6 +733,14 @@ final class InputControllerCoordinator: @unchecked Sendable {
                        in: selectionResult.state.windowState.viewModel
                    ) {
                     nativeCandidateNavigationRuntime.setSelectedCandidate(inputSelection)
+                    if conversionEngine.isNativeActive,
+                       InputNativeCandidateNavigationRuntime.isNativeSelectablePrefixOrFull(inputSelection),
+                       let nativeIndex = nativeCandidateNavigationRuntime.nativeCandidateIndex(
+                           for: inputSelection,
+                           engine: conversionEngine
+                       ) {
+                        return selectNativeCandidateOnCurrentPage(nativeIndex, client: client)
+                    }
                     if commitNativeSelectionIfNeeded(inputSelection, client: client) {
                         return true
                     }
@@ -613,7 +752,16 @@ final class InputControllerCoordinator: @unchecked Sendable {
                         acceptedAIRecommendation: acceptedAIRecommendationCandidate(for: .space, result: result)
                     )
                 }
+                if conversionEngine.isNativeActive,
+                   conversionEngine.snapshot.hasComposition {
+                    return true
+                }
                 return appendComposition(String(number), client: client)
+            }
+            if conversionEngine.isNativeActive,
+               conversionEngine.snapshot.hasComposition,
+               number > 0 {
+                return selectNativeCandidateOnCurrentPage(number - 1, client: client)
             }
             return appendComposition(String(number), client: client)
         case .moveCandidateSelection(let navigation):
@@ -624,9 +772,15 @@ final class InputControllerCoordinator: @unchecked Sendable {
         case .modifierFlagsChanged:
             return false
         case .hostShortcut:
+            if hasActiveTextComposition() {
+                _ = finishCompositionLifecycle(reason: .reset, client: client, commitPolicy: .none)
+            }
             resetPunctuationSessionContext()
             return false
         case .ignored:
+            if hasActiveTextComposition() {
+                _ = finishCompositionLifecycle(reason: .reset, client: client, commitPolicy: .none)
+            }
             resetPunctuationSessionContext()
             return false
         }
@@ -635,7 +789,16 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private func appendComposition(_ text: String, client: InputControllerClient?) -> Bool {
         beginCompositionIfNeeded(client: client)
         activeSessionRuntime.appendText(text)
-        _ = conversionEngine.process(.text(text))
+        let result = conversionEngine.process(.text(text))
+        if conversionEngine.isNativeActive {
+            if let commitText = result.commitText, !commitText.isEmpty {
+                learnNativeCommitIfFinal(result, client: client)
+                return handleNativeConversionResult(result, client: client)
+            }
+            if result.handled, !result.snapshot.rawInput.isEmpty {
+                syncRawBufferToNativeSnapshot(result.snapshot)
+            }
+        }
         aiRecommendationState = .idle
         invalidateSuggestion(reason: "input_changed")
         publishLocalSuggestion(client: client)
@@ -950,24 +1113,20 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return true
         }
 
-        if compositionBuffer.hasResolvedSegments,
-           !compositionBuffer.isFullyResolved {
-            return applyCommitResult(
-                .commit(compositionBuffer.commitText + symbol),
-                client: client
-            )
+        if let legacyPartialResult = legacyPartialSegmentedSymbolCommitResult(symbol: symbol) {
+            return applyCommitResult(legacyPartialResult, client: client)
         }
 
         let baseResultPlan = latencyTracer.trace("commit_decision") {
             commitDecisionRuntime.resultPlan(context: commitDecisionContext(action: .space, client: client))
         }
-        let baseResult = executeCommitDecisionResultPlan(baseResultPlan, client: client)
-        if case .noAction = baseResult,
-           compositionBuffer.hasResolvedSegments {
-            return applyCommitResult(
-                .commit(compositionBuffer.commitText + symbol),
-                client: client
-            )
+        let baseResult = nativeFullCommitResultForSymbol(plan: baseResultPlan, client: client)
+            ?? executeCommitDecisionResultPlan(baseResultPlan, client: client)
+        if let legacyFallbackResult = legacySegmentedSymbolFallbackCommitResult(
+            symbol: symbol,
+            baseResult: baseResult
+        ) {
+            return applyCommitResult(legacyFallbackResult, client: client)
         }
         return applyCommitResult(
             InputSymbolCommitPolicy.result(
@@ -977,6 +1136,64 @@ final class InputControllerCoordinator: @unchecked Sendable {
             ),
             client: client
         )
+    }
+
+    private func nativeFullCommitResultForSymbol(
+        plan: InputCommitDecisionResultPlan,
+        client _: InputControllerClient?
+    ) -> InputCommitResult? {
+        switch plan {
+        case .processNativeSpace:
+            let commitResult = conversionEngine.process(.commitComposition)
+            if let commitText = commitResult.commitText, !commitText.isEmpty {
+                return .commit(commitText)
+            }
+            if commitResult.handled, !conversionEngine.snapshot.preedit.isEmpty {
+                return .commit(conversionEngine.snapshot.preedit)
+            }
+            return .noAction
+        case .selectNativeCandidateForCommit(let selection):
+            guard let selectResult = nativeCandidateNavigationRuntime.selectNativeCandidateForCommit(
+                selection,
+                engine: &conversionEngine
+            ) else {
+                return .noAction
+            }
+            let firstCommit = selectResult.commitText?.isEmpty == false ? selectResult.commitText : nil
+            if !selectResult.snapshot.hasComposition {
+                return firstCommit.map(InputCommitResult.commit) ?? .noAction
+            }
+            let remainingResult = conversionEngine.process(.commitComposition)
+            let remainingCommit = remainingResult.commitText?.isEmpty == false ? remainingResult.commitText : nil
+            if let combined = Self.combinedNativeSymbolCommitText(
+                initialCommit: firstCommit,
+                remainingCommit: remainingCommit
+            ) {
+                return .commit(combined)
+            }
+            if selectResult.handled, !conversionEngine.snapshot.preedit.isEmpty {
+                return .commit(conversionEngine.snapshot.preedit)
+            }
+            return .noAction
+        case .result, .applySegmentCandidate:
+            return nil
+        }
+    }
+
+    private static func combinedNativeSymbolCommitText(
+        initialCommit: String?,
+        remainingCommit: String?
+    ) -> String? {
+        switch (initialCommit, remainingCommit) {
+        case (.some(let initial), .some(let remaining)):
+            return initial + remaining
+        case (.some(let initial), .none):
+            return initial
+        case (.none, .some(let remaining)):
+            return remaining
+        case (.none, .none):
+            return nil
+        }
     }
 
     private func refreshResolvedCompositionContinuations(client: InputControllerClient?) {
@@ -1334,7 +1551,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return
         }
 
-        let rimeSuggestion = augmentedSuggestion(suggestion)
+        let rimeSuggestion = rebuildCandidates(from: suggestion)
         suggestionStateRuntime.store(suggestion: rimeSuggestion, rawInput: rawBuffer)
         refreshComposition(client: client)
         updateCandidatePanelImmediately(suggestion: rimeSuggestion, client: client)
@@ -1373,11 +1590,12 @@ final class InputControllerCoordinator: @unchecked Sendable {
         let lockedPrefixText = Self.confirmedLockedPrefixText(for: suggestion)
         let shouldScheduleRecommendationRequest = aiRecommendationRuntime.shouldScheduleRecommendationRequest
         let canBuildRecommendationContext = aiRecommendationRuntime.shouldBuildRecommendationContext
+        let legacyFlags = legacyResolutionFlags()
         let scheduleDecision = aiRecommendationSchedulePolicy.decision(
             for: InputAIRecommendationScheduleContext(
                 rawInput: rawBuffer,
-                hasResolvedSegments: compositionBuffer.hasResolvedSegments,
-                isFullyResolved: compositionBuffer.isFullyResolved,
+                hasResolvedSegments: legacyFlags.hasResolvedSegments,
+                isFullyResolved: legacyFlags.isFullyResolved,
                 lockedPrefix: lockedPrefixText,
                 cloudContinuationEnabled: runtimePreferences.cloudContinuationEnabled,
                 canRequestAIRecommendations: canRequestAIRecommendations,
@@ -1398,8 +1616,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         }
         let context = InputAIRecommendationRuntimeContext(
             rawInput: rawBuffer,
-            hasResolvedSegments: compositionBuffer.hasResolvedSegments,
-            isFullyResolved: compositionBuffer.isFullyResolved,
+            hasResolvedSegments: legacyFlags.hasResolvedSegments,
+            isFullyResolved: legacyFlags.isFullyResolved,
             lockedPrefix: lockedPrefixText,
             cloudContinuationEnabled: runtimePreferences.cloudContinuationEnabled,
             canRequestAIRecommendations: canRequestAIRecommendations,
@@ -1416,7 +1634,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
         aiRecommendationState = aiRecommendationRuntime.schedule(
             context: context,
-            currentSnapshot: { [weak self] in
+            currentSnapshot: { @MainActor [weak self] in
                 guard let self else {
                     return nil
                 }
@@ -1426,25 +1644,73 @@ final class InputControllerCoordinator: @unchecked Sendable {
                     rawInput: self.rawBuffer
                 )
             },
-            onStateChange: { [weak self] state in
+            onStateChange: { @MainActor [weak self] state in
                 guard let self else {
                     return
                 }
-                self.aiRecommendationState = state
-                self.clearNoProviderFallbackContinuationsIfProviderIsKnown()
-                self.updateCandidatePanel(
-                    suggestion: self.suggestionStateRuntime.currentSnapshot().suggestion,
-                    client: self.host?.currentClient
-                )
+                self.applyAIRecommendationStateUpdate(state)
             }
         )
         updateCandidatePanel(suggestion: suggestion, client: client)
+    }
+
+    @MainActor
+    private func applyAIRecommendationStateUpdate(_ state: AIRecommendationState) {
+        aiRecommendationState = state
+        clearNoProviderFallbackContinuationsIfProviderIsKnown()
+        updateCandidatePanel(
+            suggestion: suggestionStateRuntime.currentSnapshot().suggestion,
+            client: host?.currentClient
+        )
     }
 
     private func clearNoProviderFallbackContinuationsIfProviderIsKnown() {
         _ = suggestionStateRuntime.clearNoProviderFallbackContinuationsIfNeeded(
             hasKnownProvider: aiRecommendationRuntime.hasKnownProvider
         )
+    }
+
+    private func rebuildCandidates(from suggestion: SuggestionResponse) -> SuggestionResponse {
+        augmentedSuggestion(suggestion)
+    }
+
+    // MARK: - Legacy CompositionBuffer & Segment Fallback Helpers
+
+    private func commitResolvedText() -> String {
+        legacyResolvedCompositionCommitText() ?? rawBuffer
+    }
+
+    private func legacyResolvedCompositionCommitText() -> String? {
+        guard compositionBuffer.hasResolvedSegments else {
+            return nil
+        }
+        return compositionBuffer.commitText
+    }
+
+    private func legacyResolutionFlags() -> (hasResolvedSegments: Bool, isFullyResolved: Bool) {
+        guard compositionBuffer.hasResolvedSegments else {
+            return (false, false)
+        }
+        return (true, compositionBuffer.isFullyResolved)
+    }
+
+    private func legacyPartialSegmentedSymbolCommitResult(symbol: String) -> InputCommitResult? {
+        guard compositionBuffer.hasResolvedSegments,
+              !compositionBuffer.isFullyResolved else {
+            return nil
+        }
+        return .commit(compositionBuffer.commitText + symbol)
+    }
+
+    private func legacySegmentedSymbolFallbackCommitResult(
+        symbol: String,
+        baseResult: InputCommitResult
+    ) -> InputCommitResult? {
+        guard case .noAction = baseResult,
+              compositionBuffer.hasResolvedSegments else {
+            return nil
+        }
+        return .commit(compositionBuffer.commitText + symbol)
     }
 
     private func augmentedSuggestion(_ suggestion: SuggestionResponse) -> SuggestionResponse {
@@ -1460,30 +1726,52 @@ final class InputControllerCoordinator: @unchecked Sendable {
         compositionBuffer: CompositionBuffer,
         rawBuffer: String
     ) -> SuggestionResponse {
-        var prefixCandidates: [CorrectionCandidate]
-        if compositionBuffer.isFullyResolved {
-            prefixCandidates = [resolvedCompositionCandidate(compositionBuffer: compositionBuffer, rawBuffer: rawBuffer)]
-        } else if compositionBuffer.hasResolvedSegments {
-            prefixCandidates = []
-        } else {
-            prefixCandidates = suggestion.prefixCandidates
+        if let legacySuggestion = legacySegmentedSuggestionIfNeeded(
+            suggestion,
+            compositionBuffer: compositionBuffer,
+            rawBuffer: rawBuffer
+        ) {
+            return legacySuggestion
         }
+        guard !suggestion.continuationCandidates.isEmpty,
+              shouldSuppressContinuations(
+                  prefixCandidates: suggestion.prefixCandidates,
+                  compositionBuffer: compositionBuffer
+              ) else {
+            return suggestion
+        }
+        return SuggestionResponse(
+            prefixCandidates: suggestion.prefixCandidates,
+            lockedPrefix: suggestion.lockedPrefix,
+            continuationCandidates: [],
+            latencyMs: suggestion.latencyMs
+        )
+    }
+
+    private static func legacySegmentedSuggestionIfNeeded(
+        _ suggestion: SuggestionResponse,
+        compositionBuffer: CompositionBuffer,
+        rawBuffer: String
+    ) -> SuggestionResponse? {
+        guard compositionBuffer.hasResolvedSegments else {
+            return nil
+        }
+        let prefixCandidates: [CorrectionCandidate] = compositionBuffer.isFullyResolved
+            ? [resolvedCompositionCandidate(compositionBuffer: compositionBuffer, rawBuffer: rawBuffer)]
+            : []
         let continuations = shouldSuppressContinuations(
             prefixCandidates: prefixCandidates,
             compositionBuffer: compositionBuffer
         )
             ? []
             : suggestion.continuationCandidates
-        let lockedPrefix: LockedPrefix?
-        if compositionBuffer.isFullyResolved {
-            lockedPrefix = LockedPrefix(
+        let lockedPrefix: LockedPrefix? = compositionBuffer.isFullyResolved
+            ? LockedPrefix(
                 text: compositionBuffer.commitText,
                 rawInput: rawBuffer,
                 candidateID: "composition-buffer"
             )
-        } else {
-            lockedPrefix = suggestion.lockedPrefix
-        }
+            : suggestion.lockedPrefix
         return SuggestionResponse(
             prefixCandidates: prefixCandidates,
             lockedPrefix: lockedPrefix,
@@ -1774,12 +2062,17 @@ final class InputControllerCoordinator: @unchecked Sendable {
         return .noAction
     }
 
-    private func insert(_ text: String, client: InputControllerClient?) {
+    private func insert(
+        _ text: String,
+        client: InputControllerClient?,
+        recordsPunctuationContext: Bool = true
+    ) {
         insertTextAndRecordPunctuationContext(
             text,
             client: client,
             state: writeState(),
-            reason: "commit"
+            reason: "commit",
+            recordsPunctuationContext: recordsPunctuationContext
         )
     }
 
@@ -1788,9 +2081,13 @@ final class InputControllerCoordinator: @unchecked Sendable {
         client: InputControllerClient?,
         state: InputClientCompositionWriteState,
         reason: String,
-        clearsOwnedMarkedText: Bool = true
+        clearsOwnedMarkedText: Bool = true,
+        recordsPunctuationContext: Bool = true
     ) {
-        let selectedRangeBeforeInsertion = client?.selectedRange
+        let selectedRangeBeforeInsertion = recordsPunctuationContext ? client?.selectedRange : nil
+        let markedRangeBeforeInsertion = (recordsPunctuationContext && clearsOwnedMarkedText)
+            ? client?.markedRange
+            : nil
         inputClientCompositionWriter.insertText(
             text,
             client: client,
@@ -1798,11 +2095,16 @@ final class InputControllerCoordinator: @unchecked Sendable {
             reason: reason,
             clearsOwnedMarkedText: clearsOwnedMarkedText
         )
-        punctuationContextResolver.recordInsertion(
-            text,
-            client: client,
-            selectedRangeBeforeInsertion: selectedRangeBeforeInsertion
-        )
+        if recordsPunctuationContext {
+            punctuationContextResolver.recordInsertion(
+                text,
+                client: client,
+                selectedRangeBeforeInsertion: selectedRangeBeforeInsertion,
+                markedRangeBeforeInsertion: markedRangeBeforeInsertion
+            )
+        } else {
+            punctuationContextResolver.invalidate()
+        }
     }
 
     private func insertDirectPassthroughText(_ text: String, client: InputControllerClient?) -> Bool {
@@ -1945,13 +2247,19 @@ final class InputControllerCoordinator: @unchecked Sendable {
                     )
                 )
             case .insertCommittedText(let text, let clientScope):
-                insert(text, client: turnClient(for: clientScope, providedClient: client))
+                insert(
+                    text,
+                    client: turnClient(for: clientScope, providedClient: client),
+                    recordsPunctuationContext: sequence.token.kind != .lifecycleFinish
+                )
             case .schedulePostInsertCaretVerification:
                 guard preparedAcceptedFeedbackID != nil else {
                     return
                 }
                 host?.schedulePostInsertCaretVerification { [weak self, client] in
-                    self?.aiAcceptanceRuntime.verifyPostInsertCaret(client: client)
+                    self?.performOnMainThreadOrMainActor { [weak self, client] in
+                        self?.aiAcceptanceRuntime.verifyPostInsertCaret(client: client)
+                    }
                 }
             case .refreshComposition:
                 refreshComposition(client: client)
@@ -2304,15 +2612,20 @@ final class InputControllerCoordinator: @unchecked Sendable {
         let shouldReplayCurrentPanelFrame = intent.replaysCurrentPanelFrameAfterClearingModeStatus
             && (hasActiveTextComposition() || activeSessionRuntime.currentSymbolComposition != nil)
         if candidatePanelPublicationRuntime.clearModeStatusText(),
-           hadVisiblePanel,
-           shouldReplayCurrentPanelFrame {
-            candidatePanelPublicationRuntime.applyCurrentFrame(
-                reason: .compositionActive,
-                compositionID: compositionID,
-                rawRevision: rawRevision,
-                rawLength: rawBuffer.count,
-                locale: locale
-            )
+           hadVisiblePanel {
+            if !candidatePanelPublicationRuntime.state.windowState.isVisible {
+                hideCandidatePanel(reason: .compositionEnded)
+                return
+            }
+            if shouldReplayCurrentPanelFrame {
+                candidatePanelPublicationRuntime.applyCurrentFrame(
+                    reason: .compositionActive,
+                    compositionID: compositionID,
+                    rawRevision: rawRevision,
+                    rawLength: rawBuffer.count,
+                    locale: locale
+                )
+            }
         }
         if intent.hidesModeStatusWhenNoReplacementFrame,
            hadVisiblePanel,
@@ -2354,7 +2667,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 return self.candidatePanelPublicationSnapshot(suggestion: suggestion)
             },
             locale: locale,
-            onPublication: { [weak self] result in
+            onPublication: { @MainActor [weak self] result in
                 self?.applyCandidatePanelPublicationResult(result)
             }
         ) {
@@ -2380,7 +2693,16 @@ final class InputControllerCoordinator: @unchecked Sendable {
         suggestion: SuggestionResponse?,
         client: InputControllerClient?
     ) -> InputCandidatePanelPublicationRequest {
-        InputCandidatePanelPublicationRequest(
+        let effectivePageSize: Int
+        if conversionEngine.isNativeActive {
+            effectivePageSize = max(
+                runtimePreferences.effectiveCandidatePageSize,
+                min(conversionEngine.snapshot.candidates.count, 9)
+            )
+        } else {
+            effectivePageSize = runtimePreferences.effectiveCandidatePageSize
+        }
+        return InputCandidatePanelPublicationRequest(
             snapshot: candidatePanelPublicationSnapshot(suggestion: suggestion),
             anchorResult: candidateAnchorResult(client: client),
             placementPreference: candidatePanelPlacementPreference(client: client),
@@ -2389,7 +2711,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             modeStatusText: modeStatusText,
             symbolCandidates: [],
             savedPageSize: runtimePreferences.candidatePageSize,
-            effectivePageSize: runtimePreferences.effectiveCandidatePageSize,
+            effectivePageSize: effectivePageSize,
             layoutMode: runtimePreferences.candidateLayoutMode,
             preferredSelection: nativeCandidateNavigationRuntime.nativeHighlightedSelection(
                 suggestion: suggestion,
@@ -2536,7 +2858,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             inputClientCompositionWriter.refreshComposition(
                 client: client,
                 state: writeState(),
-                markedDisplayText: nativeMarkedText() ?? compositionBuffer.displayText
+                markedDisplayText: currentMarkedDisplayText()
             )
         }
         guard didWriteMarkedText,
@@ -2548,6 +2870,10 @@ final class InputControllerCoordinator: @unchecked Sendable {
             rawInput: rawBuffer,
             compositionID: compositionID
         )
+    }
+
+    private func currentMarkedDisplayText() -> String {
+        nativeMarkedText() ?? compositionBuffer.displayText
     }
 
     private func nativeMarkedText() -> String? {
@@ -2568,7 +2894,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         inputClientCompositionWriter.candidatePanelPreeditDisplayText(
             client: client,
             state: writeState(),
-            markedDisplayText: nativeMarkedText() ?? compositionBuffer.displayText
+            markedDisplayText: currentMarkedDisplayText()
         )
     }
 
@@ -2595,13 +2921,15 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 )
             },
             publish: { [weak self, client] in
-                guard let self else {
-                    return
+                self?.performOnMainThreadOrMainActor { [weak self, client] in
+                    guard let self else {
+                        return
+                    }
+                    self.updateCandidatePanelImmediately(
+                        suggestion: self.suggestionStateRuntime.currentSnapshot().suggestion,
+                        client: client
+                    )
                 }
-                self.updateCandidatePanelImmediately(
-                    suggestion: self.suggestionStateRuntime.currentSnapshot().suggestion,
-                    client: client
-                )
             }
         )
     }
@@ -2628,19 +2956,31 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 )
             },
             publish: { [weak self, client] in
-                guard let self,
-                      let current = self.activeSessionRuntime.currentSymbolComposition,
-                      current.compositionID == composition.compositionID,
-                      current.revision == composition.revision,
-                      self.hostCursorSnapshot(client: client) == current.presentation?.hostCursorSnapshot else {
-                    return
+                self?.performOnMainThreadOrMainActor { [weak self, client] in
+                    guard let self,
+                          let current = self.activeSessionRuntime.currentSymbolComposition,
+                          current.compositionID == composition.compositionID,
+                          current.revision == composition.revision,
+                          self.hostCursorSnapshot(client: client) == current.presentation?.hostCursorSnapshot else {
+                        return
+                    }
+                    self.publishSymbolPanel(
+                        composition: current,
+                        client: client
+                    )
                 }
-                self.publishSymbolPanel(
-                    composition: current,
-                    client: client
-                )
             }
         )
+    }
+
+    private func performOnMainThreadOrMainActor(_ operation: @escaping @Sendable () -> Void) {
+        if Thread.isMainThread {
+            operation()
+        } else {
+            Task { @MainActor in
+                operation()
+            }
+        }
     }
 
     private static let textOnlyKeyCode = -1
@@ -2707,6 +3047,7 @@ private extension InputKeyIntent {
     }
 }
 
+/// Lock-synchronized generation counter used to drop stale background lexical profile refreshes.
 final class LexicalProfileRefreshGate: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0

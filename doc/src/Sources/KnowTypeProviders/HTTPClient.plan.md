@@ -14,6 +14,17 @@ tests.
 ## Behavior Notes
 
 - Mock clients keep adapter tests deterministic and offline.
+- `URLSessionHTTPClient` uses a single long-lived `.ephemeral` `URLSession`
+  (cookies and URL cache disabled, `timeoutIntervalForResource = 120`) with a
+  redirect-blocking delegate (`willPerformHTTPRedirection -> nil`) so 3xx
+  redirects cannot leak credentials or request payloads cross-origin.
+- Thrown `URLError`s have query strings and userinfo scrubbed (including nested
+  `NSUnderlyingErrorKey` entries) while preserving `URLError.code`.
+- Non-429 HTTP error bodies are truncated to at most 8 KiB on a valid UTF-8
+  codepoint boundary. Request timeouts are sanitized to finite positive values
+  bounded by the 120s resource timeout (`sanitizedTimeoutSeconds`).
+- `decodeJSONObject(from:)` maps HTTP 200 non-JSON response bodies uniformly to
+  `ProviderError.invalidResponse` across all adapters and model discovery.
 - Production request construction, headers, timeouts, response decoding, and
   encoded-body budget checks stay in the provider layer.
 - On a 429 response, the HTTP validation boundary gives a valid standard
@@ -24,13 +35,16 @@ tests.
   year with the same suffix.
 - When the header has no valid value, at most 64 KiB of structured JSON may
   provide a finite numeric `reset_seconds`, `reset_time`, `retry_after`, or
-  `retry_after_seconds`. Traversal depth and node count are bounded. Strings,
+  `retry_after_seconds`, validated through `JSONValueTyping.finiteDouble` so
+  Darwin `JSONSerialization` `0`/`1`/`1.0` values are accepted while genuine
+  booleans are rejected. Traversal depth and node count are bounded. Strings,
   booleans, negative values, current or past absolute reset times, malformed
   JSON, and oversized bodies are ignored. Absolute `reset_time` is accepted
   only when it is strictly later than the injected current time. A valid hint
   is normalized to 15 seconds through 7 days. The raw 429 body is never
   propagated or diagnosed.
-- `ProviderRateLimitError` remains a source-compatible carrier: its public
+- `ProviderRateLimitError` and `ProviderRequestBudgetError` conform to
+  `LocalizedError`. `ProviderRateLimitError` remains a source-compatible carrier: its public
   `retryAfterSeconds` property is writable and its initializer preserves the
   supplied value verbatim. Manually constructed errors can therefore carry
   arbitrary hints; the shared AI gate independently validates and bounds them.

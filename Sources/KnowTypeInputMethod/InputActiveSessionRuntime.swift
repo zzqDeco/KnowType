@@ -136,6 +136,13 @@ enum SymbolCompositionTransitionPlan: Sendable, Equatable {
     )
 }
 
+/// Owns mutually exclusive text and symbol session state and monotonic composition IDs.
+///
+/// Concurrency contract:
+/// - Main-thread / `MainActor` confined: all session queries and mutations must run on the
+///   `InputControllerCoordinator` synchronous turn path or `MainActor` callbacks.
+/// - Marked `@unchecked Sendable` so `InputControllerCoordinator` can reference it from
+///   `@MainActor` closures without forcing `@MainActor` isolation onto synchronous IMK entry points.
 final class InputActiveSessionRuntime: @unchecked Sendable {
     private let textRuntime: InputCompositionStateRuntime
     private var symbolComposition: SymbolComposition?
@@ -215,6 +222,12 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
     func syncRawInputFromNativeSnapshot(_ snapshot: ConversionEngineSnapshot) -> Bool {
         precondition(symbolComposition == nil, "Cannot synchronize text while a symbol composition is active.")
         return textRuntime.syncRawInputFromNativeSnapshot(snapshot)
+    }
+
+    @discardableResult
+    func recordNativeDeleteBackward(snapshot: ConversionEngineSnapshot) -> InputCompositionStateSnapshot {
+        precondition(symbolComposition == nil, "Cannot delete text while a symbol composition is active.")
+        return textRuntime.recordNativeDeleteBackward(snapshot: snapshot)
     }
 
     func lifecycleCommitText(policy: InputCompositionLifecycleCommitPolicy) -> String? {

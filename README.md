@@ -167,6 +167,9 @@ path). It opens a macOS-native sidebar and grouped settings window that defaults
 to a user-facing Overview for input-method, AI continuation, lexicon, and
 privacy status. Provider details, Base URL, Custom HTTP, logs, and local paths
 live under AI advanced configuration or the Advanced troubleshooting page.
+In the Input Experience page, **Restore Defaults** resets only punctuation and
+character-width preferences without changing AI continuation or candidate
+settings.
 Simplified Chinese is the default copy; English resources remain available for
 explicit English locale queries and missing-key fallback. The local install does not
 install a standalone settings app. The default install removes any stale local compatibility
@@ -320,15 +323,24 @@ and selections plus bounded summaries of AI recommendations the user explicitly
 accepted. Verified edits made immediately after accepting AI recommendations
 are summarized separately as local AI feedback; ordinary Backspace is ignored
 unless the cursor range proves the edit is inside the just-accepted AI span.
-The full accepted-AI and feedback history is stored locally under Application
-Support and is not injected directly into provider requests. The canonical
-lexical profile JSON lives under
-`~/Library/Application Support/KnowType/AI/`. Traditional input does not depend
-on these files. Use `./scripts/accepted-learning.sh status`, `rebuild`, or
+Accepted-AI history retains the latest 500 records; its eviction ledger,
+`accepted-ai-learning.evicted-commits.json`, retains at most 4,096 SHA-256
+digests during ordinary compaction. Failed clears pin scrub inputs in optional
+`pendingEvictedCommitEntries` within the existing
+`accepted-ai-learning.clear.json` marker until lexical-profile cleanup succeeds,
+even if further compaction rotates the ledger. Old markers remain readable,
+but old maintenance writers do not retain this field; mixed-version clear
+writers are not guaranteed safe. Peer changes still invalidate cached learning
+if a local append fails. Nonblank undecodable history rows retain their original
+bytes and block append, compaction, and rebuild until repaired.
+Learning and feedback history stay local under Application Support and are not
+injected directly into provider requests. Canonical lexical profile JSON lives
+under `~/Library/Application Support/KnowType/AI/`; traditional input does not
+depend on these files. Use `./scripts/accepted-learning.sh status`, `rebuild`, or
 `clear --yes` to inspect, rebuild, or delete accepted-AI learning and feedback
-data. Clear removes accepted-learning/feedback history, summary, and mirror
-files and scrubs accepted-AI context from the lexical profile without deleting
-Rime, provider, Keychain, ENV, or CORRECTION data.
+data. Confirmed clear remains destructive, including undecodable history rows;
+it scrubs accepted-AI lexical context without deleting Rime, provider, Keychain,
+ENV, or CORRECTION data.
 Committed Context Digest events are queued locally as JSONL under
 `~/.knowtype/events/`. Event text fields are limited to 2,048 Unicode scalars;
 raw input and locked prefixes over 4 KiB UTF-8 skip an AI request without
@@ -513,11 +525,16 @@ commands, code-like text, and protected app contexts.
 
 Correction-protected examples include:
 
-- URLs and `www.` addresses
+- URLs and `www.` addresses, including bare `.bar` domains such as `nic.bar`
+  and `cocktail.bar`. Unschemed, pathless, portless lexical code tokens such as
+  `foo.bar`, `user.bar`, and `self.coordinator` remain excluded from URL
+  classification; dotted calls remain code-protected. Explicit schemes,
+  `www.`, paths, and ports take URL precedence. This is a lexical rule, not DNS
+  validation; inner `camelCase`/`snake_case` protection is unchanged.
 - email-like input
 - absolute, home-relative, and relative file paths
 - command-like input such as `swift test` or `git status`
-- code-like snippets containing braces, semicolons, or `=>`
+- code-like snippets containing braces, semicolons, `=>`, or callable expressions such as `console.log("x")`
 - Terminal, iTerm, and Xcode sessions by bundle identifier
 
 Real-time AI recommendation uses a narrower cloud privacy gate: `AI 已禁用`

@@ -131,9 +131,8 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             .appendingPathComponent("Backups", isDirectory: true)
             .appendingPathComponent("20260524T000000Z-0000-0.1.0-1", isDirectory: true)
         try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(
-            at: backup.appendingPathComponent("KnowType.app", isDirectory: true),
-            withIntermediateDirectories: true
+        try Data("zip-archive".utf8).write(
+            to: backup.appendingPathComponent("KnowType.app.zip", isDirectory: false)
         )
         try writeJSON(
             [
@@ -159,6 +158,51 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "restoreCommand": "./scripts/rollback-inputmethod.sh --to \(backup.lastPathComponent)"
             ],
             to: backup.appendingPathComponent("manifest.json")
+        )
+        let legacyUnpackedBackup = support
+            .appendingPathComponent("Backups", isDirectory: true)
+            .appendingPathComponent("20260523T000000Z-0000-0.0.9-1", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: legacyUnpackedBackup.appendingPathComponent("KnowType.app", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try writeJSON(
+            [
+                "schemaVersion": 2,
+                "backupID": legacyUnpackedBackup.lastPathComponent,
+                "createdAt": "2026-05-23T00:00:00Z",
+                "sourceVersion": "0.0.9",
+                "sourceBuild": "1",
+                "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
+                "appChecksum": "legacy-checksum",
+                "includedPrefPane": false,
+                "restoreCommand": "./scripts/rollback-inputmethod.sh --to \(legacyUnpackedBackup.lastPathComponent)"
+            ],
+            to: legacyUnpackedBackup.appendingPathComponent("manifest.json")
+        )
+        let ambiguousBackup = support
+            .appendingPathComponent("Backups", isDirectory: true)
+            .appendingPathComponent("20260525T000000Z-0000-0.2.0-1", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: ambiguousBackup.appendingPathComponent("KnowType.app", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try Data("zip-archive".utf8).write(
+            to: ambiguousBackup.appendingPathComponent("KnowType.app.zip", isDirectory: false)
+        )
+        try writeJSON(
+            [
+                "schemaVersion": 2,
+                "backupID": ambiguousBackup.lastPathComponent,
+                "createdAt": "2026-05-25T00:00:00Z",
+                "sourceVersion": "0.2.0",
+                "sourceBuild": "1",
+                "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
+                "appChecksum": "ambiguous-checksum",
+                "includedPrefPane": false,
+                "restoreCommand": "./scripts/rollback-inputmethod.sh --to \(ambiguousBackup.lastPathComponent)"
+            ],
+            to: ambiguousBackup.appendingPathComponent("manifest.json")
         )
         try FileManager.default.createDirectory(
             at: support
@@ -200,7 +244,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(value("降权词条", in: status.acceptedFeedbackRows), "1")
         XCTAssertEqual(value("ACCEPTED_AI_FEEDBACK.md", in: status.acceptedFeedbackRows), "存在")
         XCTAssertTrue(status.acceptedLearningCommands.contains("./scripts/accepted-learning.sh rebuild"))
-        XCTAssertEqual(value("备份数量", in: status.backupRows), "1")
+        XCTAssertEqual(value("备份数量", in: status.backupRows), "2")
         XCTAssertEqual(status.rollbackCommand, "./scripts/rollback-inputmethod.sh --to 20260524T000000Z-0000-0.1.0-1")
     }
 
@@ -330,6 +374,107 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(value("配置存储", in: status.aiRows), "迁移后配置缺失")
     }
 
+    @MainActor
+    func testInstallationDiagnosticsViewModelLoadsOffMainThreadAndDropsStaleResults() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnostics-vm-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let firstStatus = InstallationDiagnosticsStatus(
+            applicationSupportURL: root.appendingPathComponent("Support1", isDirectory: true),
+            homeDirectoryURL: root,
+            inputMethodBundleURL: root.appendingPathComponent("Missing1.app", isDirectory: true),
+            preferencePaneURL: root.appendingPathComponent("Missing1.prefPane", isDirectory: true),
+            preferredLanguages: ["zh-Hans-CN"]
+        )
+        let secondBundle = root.appendingPathComponent("Installed2.app", isDirectory: true)
+        try makeBundle(at: secondBundle, version: "2.0.0", build: "200")
+        let secondStatus = InstallationDiagnosticsStatus(
+            applicationSupportURL: root.appendingPathComponent("Support2", isDirectory: true),
+            homeDirectoryURL: root,
+            inputMethodBundleURL: secondBundle,
+            preferencePaneURL: root.appendingPathComponent("Missing2.prefPane", isDirectory: true),
+            preferredLanguages: ["zh-Hans-CN"]
+        )
+
+        actor Coordinator {
+            var callCount = 0
+            var ranOffMainThread: [Bool] = []
+            var firstContinuation: CheckedContinuation<InstallationDiagnosticsStatus, Never>?
+            var firstStartedContinuation: CheckedContinuation<Void, Never>?
+
+            func waitForFirstStart() async {
+                if callCount >= 1 {
+                    return
+                }
+                await withCheckedContinuation { continuation in
+                    firstStartedContinuation = continuation
+                }
+            }
+
+            func nextResult(
+                ranOffMain: Bool,
+                secondStatus: InstallationDiagnosticsStatus
+            ) async -> InstallationDiagnosticsStatus {
+                callCount += 1
+                ranOffMainThread.append(ranOffMain)
+                if callCount == 1 {
+                    firstStartedContinuation?.resume()
+                    firstStartedContinuation = nil
+                    return await withCheckedContinuation { continuation in
+                        firstContinuation = continuation
+                    }
+                }
+                return secondStatus
+            }
+
+            func finishFirst(with status: InstallationDiagnosticsStatus) {
+                firstContinuation?.resume(returning: status)
+                firstContinuation = nil
+            }
+
+            func recordedState() -> (Int, [Bool]) {
+                (callCount, ranOffMainThread)
+            }
+        }
+
+        let coordinator = Coordinator()
+        let viewModel = InstallationDiagnosticsViewModel(loader: {
+            let offMain = Self.isRunningOffMainThread()
+            return await coordinator.nextResult(ranOffMain: offMain, secondStatus: secondStatus)
+        })
+
+        // Init must remain lazy with zero synchronous I/O.
+        XCTAssertNil(viewModel.status)
+        XCTAssertFalse(viewModel.isLoading)
+        let initialCounts = await coordinator.recordedState()
+        XCTAssertEqual(initialCounts.0, 0)
+
+        let firstTask = Task {
+            await viewModel.refresh()
+        }
+        await coordinator.waitForFirstStart()
+        XCTAssertTrue(viewModel.isLoading)
+
+        // Start a newer refresh while the first is still suspended, and finish the newer one first.
+        await viewModel.refresh()
+        XCTAssertEqual(viewModel.status, secondStatus)
+        XCTAssertFalse(viewModel.isLoading)
+
+        // Finish the stale first load afterwards; generation guard must ignore it.
+        await coordinator.finishFirst(with: firstStatus)
+        await firstTask.value
+        XCTAssertEqual(viewModel.status, secondStatus)
+        XCTAssertFalse(viewModel.isLoading)
+
+        // refreshIfNeeded must not trigger a redundant load once status is populated.
+        await viewModel.refreshIfNeeded()
+        let finalState = await coordinator.recordedState()
+        XCTAssertEqual(finalState.0, 2)
+        XCTAssertEqual(finalState.1, [true, true])
+    }
+
     private func makeBundle(at url: URL, version: String, build: String) throws {
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -363,5 +508,9 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         SHA256.hash(data: Data(text.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
+    }
+
+    nonisolated private static func isRunningOffMainThread() -> Bool {
+        !Thread.isMainThread
     }
 }

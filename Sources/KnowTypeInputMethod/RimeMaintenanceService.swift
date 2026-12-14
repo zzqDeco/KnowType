@@ -18,6 +18,7 @@ struct RimeMaintenancePolicy: Sendable, Equatable {
 actor RimeMaintenanceService: RimeUserDBTextSnapshotProviding {
     private let snapshotProvider: any RimeUserDBTextSnapshotSyncProviding
     private var lastSyncAt: Date?
+    private var inFlightSync: (schemaID: String, task: Task<RimeUserDBTextSnapshot, Error>)?
 
     init(snapshotProvider: any RimeUserDBTextSnapshotSyncProviding) {
         self.snapshotProvider = snapshotProvider
@@ -40,11 +41,27 @@ actor RimeMaintenanceService: RimeUserDBTextSnapshotProviding {
         guard now.timeIntervalSince(lastInputAt) >= policy.idleInterval else {
             return try await existingUserDBSnapshot(schemaID: schemaID)
         }
+        if let inFlightSync {
+            if inFlightSync.schemaID == schemaID {
+                return try await inFlightSync.task.value
+            }
+            return try await existingUserDBSnapshot(schemaID: schemaID)
+        }
         if let lastSyncAt,
            now.timeIntervalSince(lastSyncAt) < policy.minimumSyncInterval {
             return try await existingUserDBSnapshot(schemaID: schemaID)
         }
-        let snapshot = try await snapshotProvider.syncedUserDBTextSnapshot(schemaID: schemaID)
+        let provider = snapshotProvider
+        let task = Task<RimeUserDBTextSnapshot, Error> {
+            try await provider.syncedUserDBTextSnapshot(schemaID: schemaID)
+        }
+        inFlightSync = (schemaID: schemaID, task: task)
+        defer {
+            if inFlightSync?.task == task {
+                inFlightSync = nil
+            }
+        }
+        let snapshot = try await task.value
         lastSyncAt = now
         return snapshot
     }

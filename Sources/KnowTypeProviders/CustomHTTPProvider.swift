@@ -13,7 +13,14 @@ public struct CustomHTTPProvider: LLMProvider {
 
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
         try ProviderRequestBudget.validate(request)
-        var urlRequest = URLRequest(url: configuration.baseURL)
+        guard let components = URLComponents(url: configuration.baseURL, resolvingAgainstBaseURL: true),
+              components.scheme?.isEmpty == false,
+              components.host?.isEmpty == false,
+              let endpointURL = components.url else {
+            throw ProviderError.invalidResponse("invalid provider base URL")
+        }
+
+        var urlRequest = URLRequest(url: endpointURL)
         applyCommonHeaders(&urlRequest, configuration: configuration)
         if let apiKey = configuration.apiKey, !apiKey.isEmpty, urlRequest.value(forHTTPHeaderField: "Authorization") == nil {
             urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -34,11 +41,41 @@ public struct CustomHTTPProvider: LLMProvider {
 
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
-        let raw = try JSONSerialization.jsonObject(with: data)
-        let path = configuration.customResponsePath ?? "candidates"
-        let value = ResponseNormalizer.value(at: path.split(separator: ".").map(String.init), in: raw) ?? raw
+        let raw = try decodeJSONObject(from: data)
+
+        let value: Any
+        if let explicitPath = configuration.customResponsePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitPath.isEmpty {
+            let segments = explicitPath.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            guard segments.allSatisfy({ !$0.isEmpty }) else {
+                throw ProviderError.invalidResponse("invalid customResponsePath: \(explicitPath)")
+            }
+            guard let extracted = ResponseNormalizer.value(at: segments, in: raw),
+                  !(extracted is NSNull) else {
+                throw ProviderError.invalidResponse("missing response value at path: \(explicitPath)")
+            }
+            value = extracted
+        } else if request.task == .contextDigest {
+            value = raw
+        } else {
+            value = ResponseNormalizer.value(at: ["candidates"], in: raw) ?? raw
+        }
 
         if let text = value as? String {
+            if request.task == .contextDigest {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw ProviderError.invalidResponse("structured_decode_error: empty text content")
+                }
+                if trimmed.hasPrefix("{") {
+                    return try StructuredResponseNormalizer.normalizeText(trimmed, task: .contextDigest)
+                }
+                if let textData = trimmed.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: textData) {
+                    return try StructuredResponseNormalizer.normalizeValue(parsed, task: .contextDigest)
+                }
+                return LLMResponse(candidates: [LLMCandidate(text: trimmed)])
+            }
             return try StructuredResponseNormalizer.normalizeText(text, task: request.task)
         }
         return try StructuredResponseNormalizer.normalizeValue(

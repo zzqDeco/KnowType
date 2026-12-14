@@ -15,6 +15,9 @@ the standalone app, preference pane, and IMK preferences window.
 
 - The root view should keep provider, input behavior, privacy, lexicon, and
   debug install areas available from all settings hosts.
+- Default ViewModel parameters use `= nil` so default instances are created
+  lazily inside `@StateObject(wrappedValue:)` autoclosures rather than eagerly
+  at parent call sites.
 - Keep user-facing copy concise and current-state focused.
 
 ## Tests

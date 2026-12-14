@@ -48,7 +48,8 @@ public struct TraditionalInputLexiconResourceLoader: Sendable {
 
     public func loadJSON(_ data: Data) throws -> [TraditionalInputLexiconEntry] {
         do {
-            let entries = try JSONDecoder().decode([TraditionalInputLexiconEntry].self, from: data)
+            let cleanData = Self.strippingUTF8BOM(from: data)
+            let entries = try JSONDecoder().decode([TraditionalInputLexiconEntry].self, from: cleanData)
             return try normalized(entries)
         } catch let error as TraditionalInputLexiconResourceError {
             throw error
@@ -58,12 +59,17 @@ public struct TraditionalInputLexiconResourceLoader: Sendable {
     }
 
     public func loadTSV(_ data: Data) throws -> [TraditionalInputLexiconEntry] {
-        guard let text = String(data: data, encoding: .utf8) else {
+        let cleanData = Self.strippingUTF8BOM(from: data)
+        guard let text = String(data: cleanData, encoding: .utf8) else {
             throw TraditionalInputLexiconResourceError.invalidUTF8
         }
+        let normalizedText = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
 
         var entries: [TraditionalInputLexiconEntry] = []
-        for (offset, rawLine) in text.components(separatedBy: .newlines).enumerated() {
+        for (offset, rawLineSubstring) in normalizedText.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            let rawLine = String(rawLineSubstring)
             let lineNumber = offset + 1
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") {
@@ -105,6 +111,13 @@ public struct TraditionalInputLexiconResourceLoader: Sendable {
         }
 
         return try normalized(entries)
+    }
+
+    private static func strippingUTF8BOM(from data: Data) -> Data {
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return Data(data.dropFirst(3))
+        }
+        return data
     }
 
     private func normalized(_ entries: [TraditionalInputLexiconEntry]) throws -> [TraditionalInputLexiconEntry] {

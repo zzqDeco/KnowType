@@ -17,6 +17,8 @@ user-installed macOS PreferencePane.
   macOS does not provide a public API for embedding third-party IME controls in
   the Keyboard/Input Sources detail page.
 - It must load without requiring nib-backed settings resources.
+- The root hosting view uses a `668×560` initial frame with `.frame(minHeight: 480)`
+  (and no `minWidth: 840`) so it fits inside macOS System Settings pane widths.
 
 ## Tests
 

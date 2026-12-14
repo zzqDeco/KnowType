@@ -23,8 +23,10 @@
 
 ## Behavior Notes
 
-- Inventory entries are shared by normalized file path and are rescanned only
-  when file metadata no longer matches the cached snapshot. If an existing file
+- Inventory entries are shared by normalized file path with non-optional file
+  metadata (missing files evict the cache entry rather than caching `nil`, so
+  unavailable metadata can never produce a `nil == nil` false cache hit) and
+  are rescanned only when file metadata no longer matches the cached snapshot. If an existing file
   already exceeds 1 MiB, recovery first reads only a bounded suffix and rewrites
   the retained tail before inventory decoding; an oversized legacy line inside
   the 1 MiB hard limit is retained for bounded local prefix archive rather than

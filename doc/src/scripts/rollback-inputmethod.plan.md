@@ -23,7 +23,9 @@ uninstall scripts.
   specific backup.
 - `--dry-run` shows target app/prefPane paths and refresh steps without changing
   files or input-source state.
-- Schema `2` rollback preflight requires complete app and optional pane
+- Schema `2` rollback preflight materializes archived (`KnowType.app.zip` /
+  `KnowType.prefPane.zip`) or legacy unpacked backup bundles into a temporary
+  directory and requires complete app and optional pane
   checksum, bundle ID, short version/build, signing requirement, and signing
   identity metadata. It compares every field to the backup, runs
   `codesign --verify --deep --strict`, tests the recorded requirement, and
@@ -50,7 +52,9 @@ uninstall scripts.
   `install-state.json`. The running-host check matches the full process command
   basename rather than a truncated process name.
 - Rollback never executes the restored bundle's main IMK executable directly;
-  provider compatibility and TIS bootstrap both stay in the standalone helper.
+  provider compatibility and TIS bootstrap both stay in the standalone helper,
+  cached once in the parent shell via `ensure_provider_profile_tool` and reused
+  across switch-away, provider storage downgrade/migration, and bootstrap.
 - Rollback does not start the restored input-method host or initialize Rime user
   data; the user still verifies real typing after selecting KnowType manually.
 

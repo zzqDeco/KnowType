@@ -16,9 +16,9 @@ Current behavior:
   every list position, including clamped boundaries; changed selection updates
   the same symbol marked range, while an unchanged revision performs no
   duplicate marked-text write and never moves the host caret or selection
-- cancels an active symbol session before returning `false` for a
-  Command/Control host shortcut, preventing the next Space from committing a
-  stale symbol while preserving host handling
+- cancels an active text or symbol session before returning `false` for a
+  `.keyDown` `.hostShortcut` or `.ignored` event, preventing stale compositions
+  from surviving host shortcuts while keeping `.keyUp` as a pure no-op
 - delegates mutually exclusive text/symbol ownership, monotonic ids, symbol
   selection, and value-only symbol transitions to
   `InputActiveSessionRuntime`; text storage remains in
@@ -31,11 +31,16 @@ Current behavior:
   and deactivate only when the current host snapshot matches the latest
   successful presentation snapshot; focus lifecycle synchronizes the shared
   mode generation before this decision, while reset, close, missing or changed
-  host context, host shortcut, and mode-generation transitions clear/cancel
-- captures the current host client once during controller close and passes that
-  client through symbol and text lifecycle cleanup, so a matching owned mark is
-  cleared before ownership is released while a missing or changed host remains
-  write-isolated
+  host context, host shortcut, and mode-generation transitions clear/cancel;
+  when no symbol session is active, `hidePalettes` and `deactivateServer` skip
+  `hostCursorSnapshot` (`selectedRange`, `markedRange`, and `bundleIdentifier`)
+  so idle focus switches never make synchronous reverse-XPC queries back into a
+  transitioning host responder
+- queries `host.currentClient` during controller close only when an active
+  symbol, text, or native composition needs cleanup, passing that captured
+  client through symbol and text lifecycle cleanup so a matching owned mark is
+  cleared before ownership is released while an idle, missing, or changed host
+  remains write- and XPC-isolated
 - preserves the active symbol projection across external runtime-preference
   refreshes instead of replacing it with a normal suggestion frame, and keeps
   the panel on the page size captured when the symbol session began
@@ -100,7 +105,7 @@ Current behavior:
 - passes idle printable ASCII back to compatibility hosts when no composition is
   active; native candidate-only snapshots still count as active composition for
   number selection
-- maps Option+/ to the shared Chinese/ASCII transition, which also restores
+- maps Option+/ to commit any active raw composition before the shared Chinese/ASCII transition, which also restores
   linked Chinese/English punctuation; app bundle changes do not reload mode
 - maps Option+. to a Chinese-mode-only manual punctuation override; ASCII mode
   keeps English punctuation and only republishes status
@@ -118,7 +123,7 @@ Current behavior:
 - when native Rime is active, arrow navigation moves inside the current page first, then maps right/down at the page edge to Rime `.pageDown` plus row 1 highlight and left/up at the page edge to Rime `.pageUp` plus previous-page last-row highlight
 - if native highlight is unavailable, arrow navigation falls back to local panel selection and Space explicitly selects that Rime current-page index before generic native Space
 - handles Rime's default paging punctuation (`-`/`=`, `,`/`.`) before symbol commit fallback, but falls back to punctuation when the native snapshot does not change so page-boundary punctuation is not swallowed
-- offers composing ASCII symbols to Rime before punctuation fallback so schema keys such as apostrophe, semicolon, and slash stay available to the engine
+- offers composing ASCII symbols except `"` to Rime before punctuation fallback so schema keys such as apostrophe, semicolon, and slash stay available to the engine; `"` always uses local quote pairing, and Rime-emitted curly single quotes synchronize local single-quote parity; symbol commits finalize active native compositions via `.commitComposition` (concatenating incremental partial commits) instead of falling back to raw text
 - requests the character before a collapsed caret only for Chinese half-width
   quote keys; English and full-width quote output skips document context;
   the recorded prior insertion keeps ASCII-origin digits followed by `.`
@@ -248,7 +253,7 @@ Current behavior:
 - emits privacy-safe IMK write diagnostics with
   `KNOWTYPE_CLIENT_WRITE_DEBUG=1`; logs include bundle id, write mode,
   handled/pass-through state, write kind, and reasons, never user text
-- explicitly hides and invalidates the candidate panel on deactivate, close, reset, and native composition end because the panel uses `hidesOnDeactivate = false`
+- explicitly hides and invalidates the candidate panel (and cancels pending `.modeStatusClear` tasks with zero reverse-XPC queries when idle) on deactivate, close, reset, and native composition end because the panel uses `hidesOnDeactivate = false`; `cancelComposition` cancels active text compositions as well as active symbol sessions, and IMK candidate callbacks (`candidates`, `candidateSelectionChanged`, `candidateSelected`) handle active symbol sessions without trapping
 - keeps Rime/native candidate navigation authoritative through
   `InputNativeCandidateNavigationRuntime`; panel publication helpers live in
   `InputCandidatePanelPublicationRuntime`, while commit decisions and native
@@ -262,7 +267,8 @@ Current behavior:
 - flushes user selection history through `InputLexicalCommitRuntime` on
   deactivate and close; deactivate falls back
   to the current IMK client before committing active raw composition through the
-  normal clear-owned-marked-text plus insert path
+  normal clear-owned-marked-text plus insert path without reading
+  `selectedRange` for post-insert punctuation context on the deactivating host
 - clears KnowType-owned marked text when native handled/no-commit output ends
   with no active raw/preedit, because composition ended without inserted text
 - asks `InputCandidatePanelPublicationRuntime` to schedule delayed candidate
@@ -276,5 +282,7 @@ Current behavior:
 - keeps suggestion freshness checks guarded by `SuggestionPublicationGuard`
   through `InputSuggestionStateRuntime`
 - suppresses AI recommendation while the composition is only partially resolved, so half-pinyin marked text is not sent as a locked prefix
+- isolates legacy `CompositionBuffer` resolved-segment fallback paths into guard-first helpers (`legacyResolvedCompositionCommitText`, `legacyResolutionFlags`, `legacyPartialSegmentedSymbolCommitResult`, `legacySegmentedSymbolFallbackCommitResult`, and `legacySegmentedSuggestionIfNeeded`) that return `nil` or fast-path on the Rime-only hot path (`!compositionBuffer.hasResolvedSegments`), avoiding redundant `SuggestionResponse` reconstruction while preserving compatibility with segment-candidate unit tests
+- confines mutable coordinator and child-runtime state to the main thread / `MainActor`; asynchronous callbacks (AI state updates via `@MainActor applyAIRecommendationStateUpdate(_:)`, delayed re-anchor, and post-insert caret verification via `performOnMainThreadOrMainActor`) hop onto `MainActor` before reading or mutating coordinator state
 
 The coordinator remains IMK-free. Production host/client adapters live beside the IMK wrapper, while tests use fake clients, fake host scheduling, fake panel capture, and fake history persistence.

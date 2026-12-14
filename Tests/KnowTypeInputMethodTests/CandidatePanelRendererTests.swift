@@ -195,6 +195,25 @@ final class CandidatePanelRendererTests: XCTestCase {
         XCTAssertEqual(rendered.rows[1].accessibilityLabel, "符号，2，/")
     }
 
+    func testSymbolCandidatesOnSecondPageUsePageLocalVoiceOverAccessibilityLabels() {
+        let symbols = ["、", "/", "／", "÷", "—", "…", "·", "￥"]
+        let viewModel = CandidatePanelViewModel(
+            rawInput: "",
+            prefixCandidates: [],
+            continuationCandidates: [],
+            symbolCandidates: symbols.map { InputSymbolCandidate(text: $0) }
+        )
+
+        let rendered = CandidatePanelRenderer(locale: .zhCN).render(
+            viewModel,
+            selected: .symbolCandidate(6),
+            paging: CandidatePanelPagingState(currentPage: 1, pageSize: 6)
+        )
+
+        XCTAssertEqual(rendered.rows.map(\.shortcutLabel), ["1", "2"])
+        XCTAssertEqual(rendered.rows.map(\.accessibilityLabel), ["符号，1，·", "符号，2，￥"])
+    }
+
     func testPreeditRowDoesNotConsumeCandidatePagingSlots() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "hou xuan",

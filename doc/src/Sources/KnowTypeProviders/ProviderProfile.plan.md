@@ -18,9 +18,24 @@
   without that field decode as revision `0`. Unknown future schemas are rejected
   instead of partially decoded.
 - `FileProviderProfileStore` coordinates readers and writers with the
-  `providers.v2.json.lock` sidecar. Mutations reload under an exclusive `flock`,
-  compare the expected revision, atomically replace JSON, and increment the
-  revision exactly once.
+  `providers.v2.json.lock` sidecar. Read-only `loadProfiles()` opens `.lock`
+  with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` (double-checked on `ENOENT`) so cold
+  reads never create `.lock` and succeed in `0500` read-only directories.
+  Mutations reload under an exclusive `flock`, compare the expected revision,
+  write mode-`0600` temp files plus atomic rename (eliminating any `0644`
+  window), and increment the revision exactly once.
+- Post-commit claim cleanup (`finishLegacyFilePreparation` and obsolete snapshot
+  removal) runs best-effort outside rollback `do/catch` blocks so cleanup errors
+  never roll back or destroy committed canonical or legacy files.
+- Exclusive legacy creation and claim restoration use `renamex_np(..., RENAME_EXCL)`
+  (with hard-link fallback on `ENOTSUP`) to prevent pre-v2 writer TOCTOU
+  overwrites.
+- `DistributedProviderProfileRevisionSignal.validatedRevision(from:)` rejects
+  `CFBoolean`, floating-point, and negative values via `JSONValueTyping` before
+  yielding revisions.
+- `ProviderProfileResolver` trims resolved Keychain secrets (rejecting
+  whitespace-only values as `.missingAPIKey`) and requires finite positive
+  `timeoutSeconds`.
 - `providers.v2.json` is canonical. The installer migrates numeric legacy
   `providers.json`, snapshots its exact bytes to `providers.legacy.json`, rekeys
   available credentials to fresh immutable Keychain references, and leaves an

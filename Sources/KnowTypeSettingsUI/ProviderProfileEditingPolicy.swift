@@ -259,7 +259,8 @@ enum ProviderProfileEditingPolicy {
 
     static func canReuseExistingSecret(for profile: ProviderProfile, existingProfile: ProviderProfile?) -> Bool {
         guard let existingProfile,
-              profile.secretName == existingProfile.secretName else {
+              let existingSecretName = existingProfile.secretName,
+              profile.secretName == existingSecretName else {
             return false
         }
         return profile.kind == existingProfile.kind

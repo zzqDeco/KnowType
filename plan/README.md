@@ -115,6 +115,7 @@ when converting a shipped plan into a short record.
 | [ai-remove-candidate-hints-bias.plan.md](ai-remove-candidate-hints-bias.plan.md) | Remove current-page Rime candidate hints from real-time AI continuation context | Active |
 | [ai-trigger-stability-no-hints.plan.md](ai-trigger-stability-no-hints.plan.md) | Stabilize three-character raw-input AI triggers without reintroducing candidate hints | Active |
 | [ai-accepted-learning.plan.md](ai-accepted-learning.plan.md) | Locally record accepted AI recommendations and summarize them into the bounded lexical profile | Active |
+| [learning-integrity-and-url-protection.plan.md](learning-integrity-and-url-protection.plan.md) | Review failed-clear recovery, failure-path invalidations, undecodable-history preservation, and bare `.bar` URL protection; CI pending | Active |
 | [accepted-learning-lexical-profile-refresh.plan.md](accepted-learning-lexical-profile-refresh.plan.md) | Refresh persistent lexical profile after accepted-AI summary rebuilds become ready | Active |
 | [accepted-learning-controls.plan.md](accepted-learning-controls.plan.md) | Local status, rebuild, and clear controls for accepted AI learning | Active |
 | [ai-accepted-feedback-learning.plan.md](ai-accepted-feedback-learning.plan.md) | Learn only from verified edits inside recently accepted AI text spans | Active |
@@ -152,6 +153,13 @@ when converting a shipped plan into a short record.
 
 | Document | Purpose | Status |
 |---|---|---|
+| [providers-protocol-http-and-storage.plan.md](providers-protocol-http-and-storage.plan.md) | Fix Gemini/Anthropic native protocols, 3-tier structured fallback, dynamic token budgets, HTTP redirect/error security, model discovery TTL/invalidation, and transactional provider profile/Keychain storage (#241) | Delivered |
+| [settings-ui-and-packaging-scripts-hardening.plan.md](settings-ui-and-packaging-scripts-hardening.plan.md) | Fix Settings UI main-thread stalls, Keychain draft kind-toggle safety, PreferencePane minos/width, test bundle exclusion, and install/rollback/uninstall/Rime/diagnostic scripts (#244) | Delivered |
+| [ai-concurrency-gate-and-storage.plan.md](ai-concurrency-gate-and-storage.plan.md) | Fix `AIContextMemoryRuntime` reentrancy and `UInt64` overflow, `ProviderRequestGate` generation adoption, `AIRecommendationRuntime` bounded LRU cache, and shared `AIStoragePrimitives` lock/JSONL/lexical resilience (#243) | Delivered |
+| [imk-rime-panel-and-feedback-fixes.plan.md](imk-rime-panel-and-feedback-fixes.plan.md) | Fix IMK `markedRange` offsets, AI feedback tracking, candidate panel paging/lifecycle, coordinator/key-mapping edge cases, and Rime session/C-bridge concurrency (#242) | Delivered |
+| [privacy-core-and-preference-safety.plan.md](privacy-core-and-preference-safety.plan.md) | Harden secret privacy guardrails, core/offline sanitization, and fail-closed system preference plist and TIS/LaunchServices handling (Issue #240) | Delivered |
+| [imk-idle-deactivate-and-archived-backups.plan.md](imk-idle-deactivate-and-archived-backups.plan.md) | Avoid idle IMK lifecycle reverse-XPC deadlocks on focus changes and store install backups as `ditto` zip archives so LaunchServices cannot register backup `.app` bundles | Delivered |
+| [text-protection-bare-url-regex.plan.md](text-protection-bare-url-regex.plan.md) | Tighten bare-domain URL matching to recognized TLDs so dotted code identifiers do not trigger Level 0 protection | Delivered |
 | [context-digest-backlog-performance.plan.md](context-digest-backlog-performance.plan.md) | Earlier backlog bounds now absorbed by the Issue #212 request-amplification contract | Absorbed |
 | [option-r-polish-removal.plan.md](option-r-polish-removal.plan.md) | Remove the Option+R rewrite workflow and make locked-prefix rewriting unsupported | Delivered |
 | [release-0.2.11.plan.md](release-0.2.11.plan.md) | Prepare and publish the KnowType v0.2.11 Developer Preview release | Delivered |
@@ -163,24 +171,27 @@ when converting a shipped plan into a short record.
 | [release-0.2.5.plan.md](release-0.2.5.plan.md) | Prepare and publish the KnowType v0.2.5 Developer Preview release | Delivered |
 | [release-0.2.4.plan.md](release-0.2.4.plan.md) | Prepare and publish the KnowType v0.2.4 Developer Preview release | Delivered |
 | [release-0.2.3.plan.md](release-0.2.3.plan.md) | Prepare and publish the KnowType v0.2.3 Developer Preview release | Delivered |
-| [ai-recommendation-cancellation-sequencing.plan.md](ai-recommendation-cancellation-sequencing.plan.md) | Restore best-effort cancellation for stale started AI transports without poisoning provider health, validated by local debug-log summary | Delivered |
+| [ai-recommendation-cancellation-sequencing.plan.md](ai-recommendation-cancellation-sequencing.plan.md) | Cancel in-flight AI transport on session-ending resets, debounce trailing dispatch, and remove double-debounce defaults | Delivered |
 | [input-commit-decision-runtime-refactor.plan.md](input-commit-decision-runtime-refactor.plan.md) | Extract Space, Tab, Option-number, selected-row, AI acceptance, and prefix-learning commit decisions from the coordinator | Delivered |
 | [ai-recommendation-stability-latency.plan.md](ai-recommendation-stability-latency.plan.md) | Original AI dispatch debounce and stale-drop stabilization; later follow-up restores stale transport cancellation | Delivered |
 | [input-composition-lifecycle-runtime-refactor.plan.md](input-composition-lifecycle-runtime-refactor.plan.md) | Extract composition begin/finish lifecycle planning and trace-once state from the coordinator | Delivered |
 | [input-commit-application-runtime-refactor.plan.md](input-commit-application-runtime-refactor.plan.md) | Extract commit-result planning and side-effect context construction from the coordinator | Delivered |
 | [input-refactor-regression-audit.plan.md](input-refactor-regression-audit.plan.md) | Lock coordinator-level behavior after the input-method runtime extraction sequence | Delivered |
 | [input-composition-state-runtime-refactor.plan.md](input-composition-state-runtime-refactor.plan.md) | Extract raw input, composition buffer, composition id/revision, and delete-count state from the coordinator | Delivered |
+| [rime-session-lifecycle-and-bypass.plan.md](rime-session-lifecycle-and-bypass.plan.md) | Reuse prewarmed `NativeRimeSession` instances, keep raw-input mirrors synchronized across non-ASCII bypass, and read unsynced userdb snapshots without creating Rime sessions | Delivered |
 | [input-suggestion-state-runtime-refactor.plan.md](input-suggestion-state-runtime-refactor.plan.md) | Extract current suggestion state, commit snapshots, and no-provider fallback cleanup from the coordinator | Delivered |
 | [input-lexical-commit-runtime-refactor.plan.md](input-lexical-commit-runtime-refactor.plan.md) | Extract local lexical commit, selection-history, refresh scheduling, and event payload orchestration from the coordinator | Delivered |
 | [input-native-candidate-navigation-runtime-refactor.plan.md](input-native-candidate-navigation-runtime-refactor.plan.md) | Extract Rime/native candidate selection, highlight, paging, and panel-selection mapping from the coordinator | Delivered |
 | [input-candidate-panel-publication-runtime-refactor.plan.md](input-candidate-panel-publication-runtime-refactor.plan.md) | Extract candidate-panel publication, visibility, async refresh, and delayed re-anchor lifecycle from the coordinator | Delivered |
 | [input-ai-acceptance-runtime-refactor.plan.md](input-ai-acceptance-runtime-refactor.plan.md) | Extract post-commit AI acceptance learning and feedback side effects from the coordinator | Delivered |
+| [accepted-learning-store-cap.plan.md](accepted-learning-store-cap.plan.md) | Enforce sliding-window capacity retention and JSONL compaction in `AIAcceptedLearningStore` | Delivered |
 | [input-ai-recommendation-runtime-refactor.plan.md](input-ai-recommendation-runtime-refactor.plan.md) | Extract real-time AI recommendation request lifecycle from the coordinator | Delivered |
 | [input-ai-recommendation-schedule-policy-refactor.plan.md](input-ai-recommendation-schedule-policy-refactor.plan.md) | Extract real-time AI recommendation schedule eligibility from the coordinator | Delivered |
 | [input-method-decouple-host-carrier.plan.md](input-method-decouple-host-carrier.plan.md) | Decouple code-app input defaults from host marked-text carrier selection and remove Codex carrier remnants | Delivered |
 | [input-client-host-profile-preedit.plan.md](input-client-host-profile-preedit.plan.md) | Host profile carrier table and commit-only candidate-panel preedit row | Delivered |
 | [input-client-placeholder-composition.plan.md](input-client-placeholder-composition.plan.md) | Commit-only host placeholder composition and owned marked-text cleanup | Delivered |
 | [imk-server-stable-connection.plan.md](imk-server-stable-connection.plan.md) | Stable IMK server connection name aligned across plist, Swift constants, shell scripts, and installed endpoint verification | Delivered |
+| [inputmethod-legacy-cleanup-and-isolation.plan.md](inputmethod-legacy-cleanup-and-isolation.plan.md) | Isolate legacy `CompositionBuffer` segment branches from the Rime-only hot path and harden main-thread callback confinement | Delivered |
 | [imk-session-architecture.plan.md](imk-session-architecture.plan.md) | Thin IMK controller and explicit session separation | Delivered |
 | [inputmethod-native-candidates-fix.plan.md](inputmethod-native-candidates-fix.plan.md) | Native-style candidate panel behavior | Delivered |
 | [native-candidate-panel-style.plan.md](native-candidate-panel-style.plan.md) | Compact macOS candidate panel styling | Delivered |

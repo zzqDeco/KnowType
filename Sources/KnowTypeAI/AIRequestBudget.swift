@@ -23,4 +23,43 @@ public enum AIRequestBudget {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
     }
+
+    static func truncatedToUTF8Bytes(
+        _ text: String,
+        maxBytes: Int,
+        ellipsis: String = "..."
+    ) -> String {
+        guard maxBytes > 0 else { return "" }
+        if text.utf8.count <= maxBytes {
+            return text
+        }
+        let ellipsisBytes = ellipsis.utf8.count
+        if ellipsisBytes > 0, maxBytes > ellipsisBytes {
+            let contentLimit = maxBytes - ellipsisBytes
+            var result = ""
+            var usedBytes = 0
+            for character in text {
+                let charBytes = character.utf8.count
+                guard usedBytes + charBytes <= contentLimit else {
+                    break
+                }
+                result.append(character)
+                usedBytes += charBytes
+            }
+            if !result.isEmpty {
+                return result + ellipsis
+            }
+        }
+        var fallback = ""
+        var usedBytes = 0
+        for character in text {
+            let charBytes = character.utf8.count
+            guard usedBytes + charBytes <= maxBytes else {
+                break
+            }
+            fallback.append(character)
+            usedBytes += charBytes
+        }
+        return fallback
+    }
 }

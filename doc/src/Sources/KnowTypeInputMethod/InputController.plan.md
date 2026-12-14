@@ -14,7 +14,9 @@ Current behavior:
   pass-through
 - uses current-client fallback for lifecycle-style callbacks such as explicit
   commit, candidate selection, deactivate, and close where finishing or
-  clearing an existing composition is safer than dropping state
+  clearing an existing composition is safer than dropping state; `deactivateServer`
+  forwards only the callback sender adapter and lets the coordinator query
+  `currentClient` lazily only when an active symbol or text composition exists
 - returns exactly the `keyDown` mask from `recognizedEvents(_:)`, allowing
   InputMethodKit to retain its default click-outside composition commit;
   modifier-dependent shortcuts read flags from key-down events and do not
@@ -22,9 +24,11 @@ Current behavior:
 - overrides `didCommand(by:client:)` so responder-chain directional and paging
   selectors use the coordinator's candidate-navigation path; it returns the
   coordinator result unchanged and logs only selector name plus handled state
-- overrides parameterless `cancelComposition()` only to let the coordinator
-  clear an active symbol session and its owned mark; non-symbol cancellation
-  remains the superclass behavior
+- overrides parameterless `cancelComposition()` to let the coordinator clear
+  active text or symbol compositions and owned marks before falling back to the
+  superclass behavior
+- guards `.flagsChanged` in `handle(_:client:)` (`inputKeyStroke(from:)`) so
+  `NSEvent.characters` is never read on modifier-only events
 - forwards IMK text, key event, candidate, commit, palette, deactivate, and close callbacks into `InputControllerCoordinator`
 - keeps AppKit/InputMethodKit imports guarded by `canImport(InputMethodKit)`
 - owns the production `CandidatePanelWindowController` and exposes it through the host seam
@@ -50,7 +54,10 @@ Current behavior:
 - injects one process-wide `AIContextMemoryRuntime` actor into every controller,
   so multiple IMK sessions cannot digest or archive the same pending context
   snapshot independently
-- overrides `showPreferences(_:)` and retains `KnowTypePreferencesWindowController`, so the input-method menu opens the SwiftUI settings window without relying on InputMethodKit's default nib-backed preferences loader
+- overrides `showPreferences(_:)` and reuses the process-shared
+  `KnowTypePreferencesWindowController.shared`, so the input-method menu opens a
+  single SwiftUI settings window across IMK controller sessions without relying
+  on InputMethodKit's default nib-backed preferences loader
 - builds its input-method menu through `KnowTypeInputMethodMenuBuilder`:
   localized AI continuation, current shared input-mode status,
   log/support/Rime folders, settings, and About items

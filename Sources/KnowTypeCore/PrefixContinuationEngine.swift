@@ -13,6 +13,9 @@ public final class PrefixContinuationEngine: Sendable {
         lengthLevel: ContinuationLengthLevel = .medium,
         maxCandidates: Int = 3
     ) async -> [ContinuationCandidate] {
+        guard maxCandidates > 0 else {
+            return []
+        }
         if let provider {
             if TextProtection.containsSecretLikeContent(lockedPrefix.text) {
                 return []
@@ -88,8 +91,9 @@ public final class PrefixContinuationEngine: Sendable {
         var repaired = false
         if candidate.hasPrefix(prefix) {
             candidate.removeFirst(prefix.count)
-            candidate = trimProtocolJoiners(candidate)
+            candidate = trimLeadingProtocolJoiners(candidate)
             candidate = removingDuplicateBoundaryPunctuation(candidate, lockedPrefix: prefix)
+            candidate = stripLeadingProtocolSeparatorIfPresent(candidate)
             repaired = true
         }
 
@@ -100,10 +104,7 @@ public final class PrefixContinuationEngine: Sendable {
             return ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
         }
 
-        if candidate.hasPrefix("|") || candidate.hasPrefix("｜") {
-            candidate.removeFirst()
-            candidate = trimProtocolJoiners(candidate)
-        }
+        candidate = stripLeadingProtocolSeparatorIfPresent(candidate)
 
         guard !candidate.isEmpty else {
             return ContinuationSanitizationResult(text: nil, reason: .noUsableSuffix)
@@ -138,6 +139,9 @@ public final class PrefixContinuationEngine: Sendable {
         lengthLevel: ContinuationLengthLevel,
         maxCandidates: Int
     ) -> [ContinuationCandidate] {
+        guard maxCandidates > 0 else {
+            return []
+        }
         let zh = prefix.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         let texts: [String]
 
@@ -255,12 +259,41 @@ public struct ContinuationSanitizationResult: Codable, Sendable, Equatable {
 }
 
 private let protocolSeparatorCharacters: Set<Character> = ["|", "｜"]
-private let suffixBoundaryPunctuation: Set<Character> = ["，", ",", "。", ".", "；", ";", "：", ":"]
+private let suffixBoundaryPunctuation: Set<Character> = [
+    "，", ",", "。", ".", "；", ";", "：", ":", "！", "!", "？", "?", "、"
+]
 
-private func trimProtocolJoiners(_ value: String) -> String {
-    value.trimmingCharacters(
-        in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "|｜"))
-    )
+private func trimTrailingWhitespaceAndNewlines(_ value: String) -> String {
+    var end = value.endIndex
+    while end > value.startIndex {
+        let previous = value.index(before: end)
+        let character = value[previous]
+        guard character.isWhitespace || character.isNewline else {
+            break
+        }
+        end = previous
+    }
+    return String(value[..<end])
+}
+
+private func trimLeadingProtocolJoiners(_ value: String) -> String {
+    let withoutLeading = value.drop { character in
+        character.isWhitespace
+            || character.isNewline
+            || protocolSeparatorCharacters.contains(character)
+    }
+    return trimTrailingWhitespaceAndNewlines(String(withoutLeading))
+}
+
+private func stripLeadingProtocolSeparatorIfPresent(_ value: String) -> String {
+    let afterWhitespace = value.drop { character in
+        character.isWhitespace || character.isNewline
+    }
+    guard let firstNonWhitespace = afterWhitespace.first,
+          protocolSeparatorCharacters.contains(firstNonWhitespace) else {
+        return value
+    }
+    return trimLeadingProtocolJoiners(String(afterWhitespace))
 }
 
 private func removingDuplicateBoundaryPunctuation(_ value: String, lockedPrefix: String) -> String {

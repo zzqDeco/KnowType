@@ -226,7 +226,7 @@ private enum TextInputSourceActivation {
     private static func disableInstalledInputSource() {
         switchAwayFromKnowType()
 
-        let sources = TISSupport.deduplicatedActivationSources(TISSupport.inputSources(bundleID: parentInputSourceID))
+        let sources = TISSupport.inputSources(bundleID: parentInputSourceID)
             .sorted(by: TISSupport.disableModesBeforeParent)
         var disabledCount = 0
         for source in sources {
@@ -264,10 +264,13 @@ private enum TextInputSourceActivation {
         }
 
         let status = TISSelectInputSource(source)
+        let currentID: String
         if status == noErr {
             TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
+            currentID = TISSupport.waitForCurrentInputSourceID(activeInputSourceID, timeout: 2.0) ?? "<unknown>"
+        } else {
+            currentID = TISSupport.currentInputSourceID() ?? "<unknown>"
         }
-        let currentID = TISSupport.waitForCurrentInputSourceID(activeInputSourceID, timeout: 2.0) ?? "<unknown>"
         inputMethodLogger.notice("Selected KnowType input source from app context status=\(status, privacy: .public) current=\(currentID, privacy: .public)")
         print("select.status=\(status)")
         print("select.current=\(currentID)")
@@ -279,7 +282,7 @@ private enum TextInputSourceActivation {
 
         var disabled = 0
         for modeID in legacyModeInputSourceIDs {
-            for source in TISSupport.deduplicatedActivationSources(TISSupport.inputSources(id: modeID)) {
+            for source in TISSupport.inputSources(id: modeID) {
                 guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled) else {
                     continue
                 }
@@ -290,6 +293,9 @@ private enum TextInputSourceActivation {
                     fputs("Warning: TISDisableInputSource(\(modeID)) returned \(status)\n", stderr)
                 }
             }
+        }
+        if disabled > 0 {
+            TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
         }
         return disabled
     }
@@ -366,6 +372,16 @@ final class KnowTypeAppDelegate: NSObject, NSApplicationDelegate {
         let connectionName = bundle.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String
             ?? KnowTypeInputSourceIDs.connectionName
         server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
+        guard server != nil else {
+            inputMethodLogger.fault(
+                "KnowTypeInputMethodApp failed to create IMKServer bundle=\(bundleIdentifier, privacy: .public) connection=\(connectionName, privacy: .public)"
+            )
+            fputs(
+                "KnowTypeInputMethodApp failed to create IMKServer for bundle=\(bundleIdentifier) connection=\(connectionName)\n",
+                stderr
+            )
+            exit(1)
+        }
         inputMethodLogger.notice(
             "KnowTypeInputMethodApp launched bundle=\(bundleIdentifier, privacy: .public) connection=\(connectionName, privacy: .public)"
         )

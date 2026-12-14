@@ -26,10 +26,12 @@ Installs the locally built KnowType input method bundle into
 - Release archive provenance is accepted only when the extracted archive has a
   single unambiguous `release-manifest.json`; older archives may still use one
   sibling manifest beside the zip.
-- Before replacing an existing app, it creates an install-artifact backup under
+- Before replacing an existing app, it archives any legacy unpacked managed
+  backups in place and creates an install-artifact backup under
   `~/Library/Application Support/KnowType/Backups/` unless `--no-backup` is
-  passed. Backups contain `KnowType.app`, optional `KnowType.prefPane`, and a
-  manifest; they do not contain user data.
+  passed. New backups store `KnowType.app.zip`, optional `KnowType.prefPane.zip`,
+  and a manifest so LaunchServices never re-indexes unpacked backup `.app`
+  bundles; they do not contain user data.
 - New backups use manifest schema `2` and record complete app and optional pane
   checksum, bundle identity, short version/build, and signing
   requirement/identity metadata. Backup creation fails rather than writing an
@@ -99,7 +101,14 @@ Installs the locally built KnowType input method bundle into
   fails after quiescing, the failure trap re-registers/re-enables the existing
   canonical install, unregisters non-canonical LaunchServices records, and
   repairs scoped preferences. A failed local build or bad release archive must
-  not leave the previously working input source disabled.
+  not leave the previously working input source disabled. Once `TARGET_REPLACED=1`
+  is set without a verified backup, failed-install recovery refuses to register
+  the unverified replacement bundle.
+- Non-dry-run `--from-bundle` installs stage the source bundle into
+  `SOURCE_TEMP_DIR` before removing existing or duplicate bundles under
+  `~/Library/Input Methods/`.
+- `ensure_inputsource_tool` resolves and caches `INPUTSOURCE_TOOL` in the parent
+  shell so `knowtype-inputsource-tool` is resolved at most once per install.
 - Local installs inject a timestamp `CFBundleVersion` by default so
   LaunchServices and TIS do not keep reusing stale metadata from a previous
   development build with the same source-controlled version. The installer

@@ -68,6 +68,59 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         XCTAssertEqual(store.loadPreferences(), .standard)
     }
 
+    func testMutablePropertiesAndCodableDecodingClampOutOfRangeValues() throws {
+        var preferences = InputMethodRuntimePreferences.standard
+        preferences.candidatePageSize = -5
+        XCTAssertEqual(preferences.candidatePageSize, 1)
+        preferences.candidatePageSize = 50
+        XCTAssertEqual(preferences.candidatePageSize, 9)
+
+        preferences.maxContinuationCandidates = 0
+        XCTAssertEqual(preferences.maxContinuationCandidates, 1)
+        preferences.maxContinuationCandidates = 50
+        XCTAssertEqual(preferences.maxContinuationCandidates, 6)
+
+        let json = """
+        {
+          "inputScheme": "fullPinyin",
+          "candidatePageSize": -10,
+          "candidateLayoutMode": "verticalPreferred",
+          "cloudContinuationEnabled": true,
+          "localContinuationEnabledWhenNoProvider": false,
+          "continuationLengthLevel": "short",
+          "maxContinuationCandidates": 42
+        }
+        """
+        let decoded = try JSONDecoder().decode(InputMethodRuntimePreferences.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.candidatePageSize, 1)
+        XCTAssertEqual(decoded.maxContinuationCandidates, 6)
+    }
+
+    func testStoreRejectsWrongUserDefaultsValueTypesAndFallsBackToStandard() {
+        let suiteName = "KnowTypeInputMethodRuntimePreferencesTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = UserDefaultsInputMethodRuntimePreferenceStore(defaults: defaults)
+
+        // Wrong types: string/bool/float for ints, string/int for bools, int for string.
+        defaults.set(123, forKey: "runtime.input.scheme")
+        defaults.set("not-a-number", forKey: "runtime.candidates.pageSize")
+        defaults.set(3.5, forKey: "runtime.ai.maxContinuationCandidates")
+        defaults.set("not-a-bool", forKey: "runtime.ai.cloudContinuationEnabled")
+        defaults.set(0, forKey: "runtime.ai.localContinuationEnabledWhenNoProvider")
+
+        XCTAssertEqual(store.loadPreferences(), .standard)
+
+        // Boolean stored in integer key must also fall back to standard.
+        defaults.set(true, forKey: "runtime.candidates.pageSize")
+        defaults.set(false, forKey: "runtime.ai.maxContinuationCandidates")
+        XCTAssertEqual(store.loadPreferences().candidatePageSize, InputMethodRuntimePreferences.standard.candidatePageSize)
+        XCTAssertEqual(
+            store.loadPreferences().maxContinuationCandidates,
+            InputMethodRuntimePreferences.standard.maxContinuationCandidates
+        )
+    }
+
     private func makeStore() -> UserDefaultsInputMethodRuntimePreferenceStore {
         let suiteName = "KnowTypeInputMethodRuntimePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

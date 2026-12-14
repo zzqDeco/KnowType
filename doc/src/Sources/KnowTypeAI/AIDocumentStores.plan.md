@@ -30,9 +30,13 @@ Maintains bounded, canonical local AI context documents under `~/.knowtype`.
   after removing only their canonical separator newlines, so 4,096 body bytes
   are accepted and 4,097 are rejected without changing the 8 KiB ENV cap.
 - `CorrectionInstructionStore` owns `CORRECTION.md` creation and loading; reads
-  use a file handle capped at 4 KiB plus one detection byte and reject excess
-  content without allocating the whole file. Creation and existing-file loads
-  force mode 0600; temporary and final permission failures are fail-closed.
+  use a file handle capped at 4 KiB plus one detection byte, reject excess
+  content with `EnvironmentDocumentError.userNotesTooLarge` without allocating
+  the whole file, and reject invalid UTF-8 within 4 KiB with
+  `EnvironmentDocumentError.invalidUTF8`. Creation and atomic rewrites in both
+  stores route through `AIStoragePrimitives.secureAtomicWrite` (mode `0600`
+  private temp file + POSIX `rename(2)`), and existing-file loads force mode
+  `0600` fail-closed.
 - `AIUserDirectory` also exposes the readable accepted-learning mirror path
   `~/.knowtype/ACCEPTED_AI_LEARNING.md`; canonical accepted-learning JSON files
   live under Application Support.

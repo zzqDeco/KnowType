@@ -461,9 +461,7 @@ public actor ProviderRequestGate {
         guard isPersistenceAvailable else {
             return .persistenceBlocked(retryAt: persistenceRetryAt)
         }
-        if states[key] == nil, persistedEntries[key] != nil {
-            state.generation = generation
-        }
+        adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         if generation < state.generation { return .staleGeneration }
         if generation > state.generation {
             state.generation = generation
@@ -474,6 +472,7 @@ public actor ProviderRequestGate {
             state.timedOutAttemptID = nil
             states[key] = state
             clearPersistedEntry(for: key)
+            resumeAvailabilityWaiters(for: key)
             guard isPersistenceAvailable else {
                 return .persistenceBlocked(retryAt: persistenceRetryAt)
             }
@@ -504,12 +503,17 @@ public actor ProviderRequestGate {
                 identityHash: key,
                 generation: generation
             ) else { return }
-            let state = state(for: key)
+            var state = state(for: key)
             guard isPersistenceAvailable else { return }
+            adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
             if generation < state.generation {
                 return
             }
-            if !state.inFlight &&
+            if generation > state.generation {
+                if !state.inFlight {
+                    return
+                }
+            } else if !state.inFlight &&
                 (state.cooldownUntil == nil || state.cooldownUntil ?? .distantPast <= now()) {
                 if state.rateLimitWithoutHintCount == 0,
                    persistedEntries[key] != nil {
@@ -655,9 +659,7 @@ public actor ProviderRequestGate {
         guard isPersistenceAvailable else {
             throw ProviderRequestGatePersistenceError.blocked
         }
-        if states[key] == nil, persistedEntries[key] != nil {
-            state.generation = generation
-        }
+        adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         if generation < state.generation { throw ProviderRequestGateError.staleGeneration }
         if generation > state.generation {
             state.generation = generation
@@ -666,7 +668,9 @@ public actor ProviderRequestGate {
             state.cooldownUntil = nil
             state.failureClass = nil
             state.timedOutAttemptID = nil
+            states[key] = state
             clearPersistedEntry(for: key)
+            resumeAvailabilityWaiters(for: key)
             guard isPersistenceAvailable else {
                 throw ProviderRequestGatePersistenceError.blocked
             }
@@ -873,22 +877,29 @@ public actor ProviderRequestGate {
         failure: Error,
         forcedClass: ProviderRequestFailureClass? = nil
     ) {
+        guard !(failure is ProviderRequestBudgetError),
+              !Self.isCancellation(failure),
+              !Self.isStale(failure) else {
+            return
+        }
         let key = Self.identityHash(providerIdentity)
         guard ensurePersistenceAvailable(
             forceRecovery: generation > states[key, default: State()].generation,
             identityHash: key,
             generation: generation
         ) else { return }
-        if failure is ProviderRequestBudgetError { return }
         var state = state(for: key)
         guard isPersistenceAvailable else { return }
-        guard state.generation <= generation,
-              !Self.isCancellation(failure),
-              !Self.isStale(failure) else { return }
+        adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
+        guard state.generation <= generation else { return }
         if generation > state.generation {
             state.generation = generation
             state.failureCount = 0
             state.rateLimitWithoutHintCount = 0
+            state.cooldownUntil = nil
+            state.failureClass = nil
+            state.timedOutAttemptID = nil
+            states[key] = state
             clearPersistedEntry(for: key)
             guard isPersistenceAvailable else { return }
         }
@@ -990,6 +1001,17 @@ public actor ProviderRequestGate {
 
     private static func defaultPersistenceURL() -> URL {
         AIUserDirectory.defaultDirectory().rootURL.appendingPathComponent("provider-request-gate.json")
+    }
+
+    private func adoptPersistedGenerationIfNeeded(
+        for key: String,
+        state: inout State,
+        generation: UInt64
+    ) {
+        if states[key] == nil, persistedEntries[key] != nil {
+            state.generation = generation
+            states[key] = state
+        }
     }
 
     private func state(for key: String) -> State {
@@ -1354,38 +1376,31 @@ public actor ProviderRequestGate {
         guard data.count <= Self.maximumPersistenceByteCount else {
             throw CocoaError(.fileWriteOutOfSpace)
         }
-        let directory = persistenceURL.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporaryURL = directory.appendingPathComponent(
-            "." + persistenceURL.lastPathComponent + "." + UUID().uuidString + ".tmp"
-        )
-        do {
-            if testProbe?.shouldFailWrite() == true {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            try data.write(to: temporaryURL, options: .atomic)
-            try setSecurePermissions(of: temporaryURL)
-            let destinationExists: Bool
-            do {
-                let attributes = try fileManager.attributesOfItem(atPath: persistenceURL.path)
-                guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
-                    throw ProviderRequestGatePersistenceError.blocked
+        try secureAtomicWrite(
+            data,
+            to: persistenceURL,
+            fileManager: fileManager,
+            beforeWrite: {
+                if self.testProbe?.shouldFailWrite() == true {
+                    throw CocoaError(.fileWriteUnknown)
                 }
-                destinationExists = true
-            } catch {
-                guard Self.isExplicitMissingFileError(error) else { throw error }
-                destinationExists = false
+            },
+            beforePermissions: {
+                if self.testProbe?.shouldFailPermissionChange() == true {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+            },
+            beforeRename: {
+                do {
+                    let attributes = try self.fileManager.attributesOfItem(atPath: persistenceURL.path)
+                    guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
+                        throw ProviderRequestGatePersistenceError.blocked
+                    }
+                } catch {
+                    guard Self.isExplicitMissingFileError(error) else { throw error }
+                }
             }
-            if destinationExists {
-                _ = try fileManager.replaceItemAt(persistenceURL, withItemAt: temporaryURL)
-            } else {
-                try fileManager.moveItem(at: temporaryURL, to: persistenceURL)
-            }
-            try setSecurePermissions(of: persistenceURL)
-        } catch {
-            try? fileManager.removeItem(at: temporaryURL)
-            throw error
-        }
+        )
         pendingPersistedEntryClears.removeAll()
     }
 
@@ -1526,14 +1541,29 @@ public actor ProviderRequestGate {
             continuation.resume()
             return
         }
-        let state = state(for: key)
-        if generation < state.generation ||
-            (!state.inFlight && (state.cooldownUntil == nil || state.cooldownUntil ?? .distantPast <= now())) {
+        var state = state(for: key)
+        adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
+        if generation < state.generation {
+            continuation.resume()
+            return
+        }
+        if generation > state.generation {
+            if !state.inFlight {
+                continuation.resume()
+                return
+            }
+            availabilityWaiters[key, default: [:]][id] = AvailabilityWaiter(
+                continuation: continuation,
+                deadlineTask: nil
+            )
+            return
+        }
+        if !state.inFlight && (state.cooldownUntil == nil || state.cooldownUntil ?? .distantPast <= now()) {
             continuation.resume()
             return
         }
         let deadlineTask: Task<Void, Never>?
-        if let deadline = state.cooldownUntil, deadline > now() {
+        if !state.inFlight, let deadline = state.cooldownUntil, deadline > now() {
             let delay = Self.nanoseconds(until: deadline, now: now())
             deadlineTask = Task { [weak self] in
                 do {

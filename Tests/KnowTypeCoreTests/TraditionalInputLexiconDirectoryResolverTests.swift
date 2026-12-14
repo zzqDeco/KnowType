@@ -64,4 +64,30 @@ final class TraditionalInputLexiconDirectoryResolverTests: XCTestCase {
             "/tmp/two"
         ])
     }
+
+    func testEnvironmentDirectoriesExpandTildeAndDeduplicateCanonicalSymlinkedPaths() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KnowTypeDirResolver-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let custom = root.appendingPathComponent("custom", isDirectory: true)
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: custom)
+
+        let directories = TraditionalInputLexiconDirectoryResolver.defaultDirectories(
+            environment: [
+                TraditionalInputLexiconDirectoryResolver.environmentDirectoryKey: "~/custom",
+                TraditionalInputLexiconDirectoryResolver.environmentDirectoriesKey: "\(alias.path):~/Library/Application Support/KnowType/Lexicons"
+            ],
+            homeDirectory: root
+        )
+
+        XCTAssertEqual(directories.count, 2)
+        XCTAssertEqual(directories[0].resolvingSymlinksInPath().path, custom.resolvingSymlinksInPath().path)
+        XCTAssertEqual(
+            directories[1].resolvingSymlinksInPath().path,
+            TraditionalInputLexiconDirectoryResolver.applicationSupportLexiconDirectory(homeDirectory: root)
+                .resolvingSymlinksInPath().path
+        )
+    }
 }

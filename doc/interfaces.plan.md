@@ -41,21 +41,37 @@ LLMResponse {
 Provider adapters must not expose native OpenAI, Anthropic, Gemini, Ollama, or custom HTTP response shapes outside `KnowTypeProviders`.
 
 Provider adapters use a shared structured-output contract where the endpoint supports it. Candidate tasks
-(`correction` and `continuation`) use a `candidates` array with `text`, `confidence`, and `reason`.
-`contextDigest` uses a separate `{ markdown: string }` response and is normalized into an `LLMResponse` candidate
-only after strict decoding. OpenAI Chat and Responses prefer `json_schema` with `strict=true`; OpenAI-compatible
-endpoints that reject schema fields fall back once to JSON mode and report `structured_schema_unsupported` in
-`LLMResponse.diagnostics`. Gemini and Anthropic send native schema hints and also fall back when the endpoint
-rejects those fields. Ollama and custom HTTP do not claim provider-enforced schema, but their outputs still pass
-through strict local decoding instead of line-based candidate extraction.
+(`correction` and `continuation`) use a `candidates` array with `text`, `confidence`, and `reason`
+(accepting explicit JSON `null` for optional `confidence`/`reason` and validating numeric vs boolean
+types with CoreFoundation type checks). `contextDigest` uses a separate `{ markdown: string }` response
+and is normalized into an `LLMResponse` candidate only after strict decoding. Native adapters compute
+task- and length-aware output token limits (`4096` for `contextDigest`, `512...1536` for `correction`,
+and `352...2048` for `continuation`). OpenAI Chat and Responses prefer `json_schema` with `strict=true`
+and cascade through `.jsonSchema -> .jsonObject -> .promptOnly` on structured-output capability failures,
+reporting `structured_schema_unsupported` (or `structured_schema_unsupported_cached`) in
+`LLMResponse.diagnostics`. Gemini strips `additionalProperties` from `generationConfig.responseSchema`,
+sends system prompts via top-level `systemInstruction`, authenticates with the `x-goog-api-key` header,
+and skips `thought: true` response parts. Anthropic sends `output_config.format = { type, schema }` and
+collects only `type == "text"` content blocks (skipping `thinking`/`redacted_thinking`). Ollama and
+custom HTTP do not claim provider-enforced schema; custom HTTP throws when an explicit
+`customResponsePath` is missing and supports plain markdown strings for `contextDigest` while preserving
+JSON-in-string schema validation. All six adapters and model discovery map HTTP 200 non-JSON bodies to
+`ProviderError.invalidResponse`.
 
 Raw OpenAI Responses payloads are accepted only after the adapter confirms a
 completed response, traverses every `message` output and `output_text` content
-item, and rejects any refusal or incomplete message. All collected text is
+item (falling back to `output_text` when `output` is omitted or `null`), and
+rejects any refusal or incomplete message. All collected text is
 decoded as one structured value, so a valid-looking partial item cannot be
 accepted independently. Anthropic Messages requests omit `temperature`,
 `top_p`, and `top_k` by default; ordinary completion and Settings connection
-diagnostics use the same adapter request builder.
+diagnostics use the same adapter request builder. `URLSessionHTTPClient` uses a
+shared `.ephemeral` session (no cookies, no URL cache, 120s resource timeout)
+that blocks HTTP redirects, scrubs query/userinfo from thrown `URLError`s while
+preserving `URLError.code`, and truncates non-429 error bodies to 8 KiB on a
+valid UTF-8 boundary. `ProviderConnectionDiagnostic` returns the sanitized
+suffix from `PrefixContinuationEngine.sanitizeContinuation` in
+`firstCandidateText`.
 
 Real-time AI recommendation requests use `task: continuation`, `rawInput`, app context, and `contextDocuments["ENV.md"]` / `contextDocuments["CORRECTION.md"]`. `lockedPrefix` is present only for text the user has already confirmed or resolved; unselected Rime candidates are not sent to the provider and must not be promoted into a locked prefix. Background memory updates use `task: contextDigest` with the pending event batch in `rawInput` and the current `ENV.md` as a context document.
 
@@ -207,13 +223,20 @@ ProviderProfilesFile {
 ```
 
 Default file-backed profile storage writes canonical `providers.v2.json` under
-the user's Application Support `KnowType` directory only on explicit save.
+the user's Application Support `KnowType` directory only on explicit save,
+publishing mode-`0600` temp files via atomic rename so no `0644` window occurs.
 During upgrade, numeric legacy `providers.json` is copied exactly to
 `providers.legacy.json`, available credentials are rekeyed, and the legacy path
-becomes an incompatible tombstone. Schema-v1 files decode at revision `0`;
-unknown future schemas fail closed. Production mutations hold a sidecar `flock`, compare the ViewModel's
-expected revision, increment once, and atomically replace the file. Successful
-commits emit a privacy-safe cross-process revision signal. Runtime cold-start
+becomes an incompatible tombstone via exclusive rename (`renamex_np(..., RENAME_EXCL)`
+with hard-link fallback). Schema-v1 files decode at revision `0`;
+unknown future schemas fail closed. Read-only `loadProfiles()` joins an existing
+sidecar lock with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` (double-checked on `ENOENT`)
+without creating `.lock`, allowing reads in `0500` read-only directories.
+Production mutations hold an exclusive sidecar `flock`, compare the ViewModel's
+expected revision, increment once, atomically replace the file, and run post-commit
+claim cleanup outside rollback handlers so cleanup errors never undo a committed
+state. Successful commits emit a privacy-safe cross-process revision signal whose
+receiver rejects booleans, floats, and negative values. Runtime cold-start
 paths use the no-create loader, so a genuinely absent provider profile does not
 create `Application Support/KnowType` merely because the IMK host was launched.
 The process-level runtime registry observes the signal and returns leases with
@@ -270,13 +293,12 @@ nonstandard ports, and non-exact model IDs are preserved.
 Settings validation rules:
 
 - display name cannot be empty
-- base URL must be HTTP(S) with a host and cannot include userinfo or a fragment;
+- base URL must be HTTP(S) with a host, optional port within `1...65535`, and cannot include userinfo or a fragment;
   query parameters remain accepted for runtime compatibility
-- provider-specific paths are appended before preserved query items; Gemini
-  replaces only its own `key` item
-- timeout must be positive
+- provider-specific paths are appended via `percentEncodedPath` (deduplicating `/v1`, `/v1beta`, `/api` and preserving `%2F`) before preserved query items; Gemini authenticates via the `x-goog-api-key` header rather than `?key=`
+- timeout must be finite and positive
 - remote OpenAI-compatible profiles require an explicit model ID
-- local OpenAI-compatible profiles may leave model blank for `/v1/models` discovery
+- local OpenAI-compatible profiles may leave model blank for `/v1/models` discovery (SHA-256 cache keys, 300s TTL, invalidated on 404/model-not-found)
 - cloud profiles require a new key or an existing non-empty secret
 - custom HTTP profiles require body template and response path, but may omit the API key
 - custom HTTP placeholders are rendered in one pass over the original template;
@@ -291,11 +313,11 @@ Settings connection tests:
 
 - build a transient `ProviderConfiguration` from the current draft
 - use a non-blank draft API key for the test request only
-- reuse an existing saved `secretName` value only when the draft key is blank and the saved secret still belongs to the same provider kind and endpoint credential scope
+- reuse an existing saved `secretName` value only when the draft key is blank and the saved secret still belongs to the same provider kind and endpoint credential scope (and `existingProfile.secretName != nil`)
 - fail before sending a request when a required key is missing
-- publish current field validation errors before failing an invalid test request while preserving save-only validation errors
+- publish current field validation errors before failing an invalid draft test request while preserving save-only validation errors; saved-service connection tests report errors only to `savedConnectionStatus` without mutating draft `validationErrors`
 - do not write provider JSON or mutate `SecretStore`
-- clear stale status when draft fields change
+- clear stale status when draft fields change, and clear transient `draft.apiKey` whenever `changeDraftKind` switches provider kinds (restoring saved transport fields and `secretName` when switching back to `existingProfile.kind`) so a key typed for another provider never leaks to or overwrites the saved profile's credential
 - ignore in-flight results for superseded draft/profile snapshots
 - keep transient diagnostic failures out of the persistent save/load error slot
 - preserve existing save/load errors after diagnostic success
@@ -478,7 +500,7 @@ rendering:
 - full candidates cover the entire raw buffer and commit as complete Chinese text
 - segment candidates are retired from the production IMK path
 - legacy continuation candidates remain in core/session tests; provider-backed IMK continuation uses the AI slot instead
-- rows are paged through `CandidatePanelPagingState`; adaptive layout uses up to 6 visible rows per page, while vertical-list mode may use up to 9
+- rows are paged through row-aware `CandidatePanelPagingState` helpers; adaptive layout uses up to 6 visible rows per page (expanding page 0 by 1 when an AI slot row is present so no prefix candidate is evicted, and expanding to match native Rime pages up to 9 candidates so native pages never split), while vertical-list mode may use up to 9
 - production IMK key handling first shows raw marked text, then publishes current-page Rime candidates synchronously while the AI slot resolves separately
 - no-provider fallback continuation rows are not added synchronously to the IMK panel
 
@@ -502,7 +524,7 @@ keyboard commits. Disabled/status rows have no press action.
 - `ConversionEngineSnapshot.suggestionResponse` maps only the current Rime page into prefix candidates; full candidate-list iteration is not part of the key path.
 - Numeric shortcuts select the displayed current-page candidate with `select_candidate_on_current_page`.
 - Marked text mirrors `ConversionEngineSnapshot.preedit` while Rime has composition. If Rime commits part of a long input and keeps composition active, KnowType inserts the commit text and keeps showing the remaining Rime preedit instead of reverting to raw pinyin.
-- Ordinary digits `1...9` select Rime current-page candidates whenever native composition is active, even if the custom panel is hidden or the native snapshot currently has candidates without raw/preedit text. Out-of-range digits are consumed by the active composition and do not commit AI or append a literal digit.
+- Ordinary digits `1...9` (including numeric keypad keyCodes) select the visible current-page candidate WYSIWYG when the candidate panel is visible, and select Rime current-page candidates directly whenever native composition is active even if the custom panel is hidden or the native snapshot currently has candidates without raw/preedit text. Out-of-range digits are consumed by the active composition and do not commit AI or append a literal digit.
 - With no active text/native composition, ordinary Space and `0...9` are direct passthrough text insertions at the current cursor. They ignore lingering host `markedRange` values and use `NSNotFound`; stale candidate-panel or AI state must not capture those keys.
 - `InputNativeCandidateNavigationRuntime` is the owner of Rime navigation
   decisions above the engine boundary. It may call highlight, current-page
@@ -538,7 +560,7 @@ Current write contract:
   without logging user text
 - Arrow navigation updates Rime's current-page highlight. Right/down at the current page end moves to the next page and highlights row 1; left/up at the current page start moves to the previous page and highlights its last row.
 - Rime-compatible paging punctuation (`-`/`=`, `,`/`.`) first attempts `.pageUp`/`.pageDown`; when the native snapshot does not change, comma and period fall back to the local punctuator commit path so page shortcuts do not swallow `，`/`。` at page boundaries.
-- Other composing ASCII symbols are offered to Rime before KnowType punctuation fallback so schema keys such as apostrophe, semicolon, and slash can be handled by the engine.
+- Other composing ASCII symbols except `"` are offered to Rime before KnowType punctuation fallback so schema keys such as apostrophe, semicolon, and slash can be handled by the engine; `"` always runs through KnowType's local quote pairing, and when Rime emits a curly single quote for `'` KnowType synchronizes local quote parity.
 - Explicit `PageUp`/`PageDown` are forwarded to the native engine whenever composition is active, even if the custom panel is hidden because anchoring failed.
 - Rime initialization failure produces `engineName: rime-unavailable` and no candidates. The coordinator keeps raw input and raw commit usable instead of falling back to the retired local converter.
 - xctest processes use temporary Rime user/log directories so tests do not lock or mutate the user's live Rime DB.
@@ -624,7 +646,7 @@ reason; they do not include user text or raw geometry.
 - `1...9` select Rime current-page candidates during native composition, independent of candidate-panel visibility.
 - with no active composition, `0...9` are inserted as half-width or full-width digits according to the process width and do not open the candidate panel.
 - `Return` / `Enter` commits the original raw composition.
-- `Tab` commits the AI recommendation only when the AI slot is ready; pending, unavailable, disabled, or ineligible AI keeps the composition.
+- `Tab` (unmodified; `Shift + Tab` / `\u{19}` is ignored and passed through) commits the AI recommendation only when the AI slot is ready; pending, unavailable, disabled, or ineligible AI keeps the composition.
 - `Tab` does not trigger AI continuation while the composition is in a legacy partial-segment state.
 - `0` commits raw composition when correction candidates are visible.
 - visible numeric shortcuts commit rows on the current Rime candidate page only; after the AI slot, native alternatives keep their visible row numbers.
@@ -681,14 +703,11 @@ reason; they do not include user text or raw geometry.
   clears the matching mark and inserts one symbol; cancellation clears without
   insertion. A stale transition or changed client cannot clear a newer or
   different host composition.
-- Command/Control key-down is a host-shortcut intent. If a symbol-candidate
-  session is active, KnowType cancels its session and overlay before returning
-  the key to the host; key-up remains ignored and flags-changed remains a
-  separate non-commit intent.
-- `Option + .` toggles a manual Chinese/English punctuation override only while
+- Command/Control key-down is a host-shortcut intent. When a `.keyDown` event maps to `.hostShortcut` or `.ignored`, KnowType cancels any active text or symbol composition before returning the key to the host; `.keyUp` remains a no-op and `.flagsChanged` remains a separate non-commit intent that never reads `NSEvent.characters`.
+- `Option + .` (exact `[.option]` modifier) toggles a manual Chinese/English punctuation override only while
   process-wide text mode is Chinese. In ASCII mode it is a state no-op that
   republishes the current status.
-- `Option + /` toggles process-wide Chinese/ASCII text mode, synchronizes
+- `Option + /` (exact `[.option]` modifier) commits any active raw composition before toggling process-wide Chinese/ASCII text mode, synchronizes
   punctuation to Chinese/English, clears the manual override, and publishes a
   transient mode-status row shared across apps.
 - `Shift + Space` toggles process-wide half-width/full-width characters without
@@ -745,13 +764,26 @@ Runtime behavior is represented by `InputMethodRuntimePreferences`: legacy input
   while repeated preflights remain disk-free until the shared retry deadline
 - includes `LEXICAL_PROFILE.md` when the coordinator provides a lexical snapshot
 - creates default documents when missing
-- uses one 450 ms debounce before provider calls; newer input replaces the
-  debounce request and leaves at most one trailing revision after transport
-  starts
+- defaults `debounceMilliseconds` to `0` so provider dispatch does not stack a
+  second debounce on top of `InputAIRecommendationRuntime`'s 450 ms input-method
+  debounce (callers may still pass an explicit positive `debounceMilliseconds`
+  when standalone runtime debouncing is desired); during non-empty
+  `input_changed` updates `InputAIRecommendationRuntime` leaves an already-admitted
+  transport running as stale and keeps at most one trailing revision that
+  re-enters the 450 ms `startDeferred` debounce on completion, whereas
+  pre-admission requests still waiting for gate drainage and session-ending
+  resets (`reset`, empty input, commit, Escape, deactivate, or close) cancel the
+  in-flight transport task immediately
+- propagates waiter cancellation to the underlying attempt task when the final
+  waiter cancels, tracks the cancelling attempt before resuming the waiter, and
+  drains any tracked cancelling attempt after a cache miss (before gate
+  admission/dispatch) so a cancelled session's transport releases the shared
+  `ProviderRequestGate` lease without blocking cache hits or new sessions
 - returns a caller-visible hard timeout after 10 seconds by default, independent
-  of the provider profile's network timeout; the shared-gate lease remains held
-  until cancellation-resistant provider transport actually finishes, and the
-  late completion does not erase the recorded timeout cooldown
+  of the provider profile's network timeout; for an uncancelled request that
+  exceeds the hard timeout, the shared-gate lease remains held until
+  cancellation-resistant provider transport actually finishes, and the late
+  completion does not erase the recorded timeout cooldown
 - caches by the actual budgeted provider payload fingerprint plus generation,
   rather than by unbounded source strings
 - rejects stale results at the coordinator boundary
@@ -914,32 +946,81 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
 
 `AIAcceptedLearningStore`:
 
-- appends full accepted AI commit history to
-  `~/Library/Application Support/KnowType/AI/accepted-ai-learning.jsonl`
+- appends accepted AI commit history to
+  `~/Library/Application Support/KnowType/AI/accepted-ai-learning.jsonl` under a
+  bounded sliding window (`defaultMaxRecordCount = 500`, clamped to at least 1)
+  and records SHA-256 digests of evicted commit text variants in
+  `~/Library/Application Support/KnowType/AI/accepted-ai-learning.evicted-commits.json`
+  (bounded to the latest 4,096 entries during ordinary compaction; clear can
+  temporarily fold in active-record digests, but retry protection lives in the
+  clear marker rather than depending on this rotating ledger; new entries are
+  SHA-256 digests, not raw text)
 - writes bounded language-habit summary JSON to
   `~/Library/Application Support/KnowType/AI/accepted-ai-summary.json`
 - mirrors summary diagnostics to `~/.knowtype/ACCEPTED_AI_LEARNING.md`
 - skips records containing secret-like raw input, locked prefix, or accepted text
 - feeds only bounded summary terms and recent short accepted commits into
   `LEXICAL_PROFILE.md`; it never writes Rime userdb or calls `sync_user_data`
-- emits summary-ready metadata after a delayed summary rebuild is persisted; the
-  event contains only schema id, history hash, and counts, not user text
-- emits summary-ready metadata only for schemas changed by the current rebuild
+- requires every nonblank JSONL row to decode before append, startup cap, or
+  delayed rebuild; a malformed or forward-incompatible complete row preserves
+  the original history bytes and blocks those writes until repaired, rather
+  than rewriting only the decoded subset. Cached state survives failed reads;
+  cold-start repair retries after repaired file metadata changes. Blank and
+  whitespace-only lines are ignored, and diagnostics do not include row text
+- accepts a complete final JSON row without LF. Under the file lock, fast
+  append prefixes its new row with LF when needed, preserving existing bytes;
+  a truncated EOF row is undecodable and remains untouched, not auto-repaired
+- emits summary-ready metadata after persisted rebuilds and applied external
+  history changes, only for changed schemas. Events contain schema id, history
+  hash, and counts, never user text; they cover nonempty surviving schemas and
+  zero-count invalidations when a schema's last record is evicted
+- delivers already-applied external invalidations even if the following local
+  append or compaction fails. Callbacks run outside both the store lock and the
+  interprocess file lock, may reenter snapshot reads, and are not replayed merely
+  because later reads see already-current disk metadata
 
 `knowtype-accepted-learning-tool` and `scripts/accepted-learning.sh`:
 
 - expose read-only `status`, explicit `rebuild`, and guarded `clear --yes`
   maintenance commands for accepted AI learning
 - report only paths, counts, hashes, mtimes, and freshness state; they never
-  print raw input, accepted text, locked prefix, or full history
-- `clear --yes` deletes only `accepted-ai-learning.jsonl`,
-  `accepted-ai-summary.json`, and `ACCEPTED_AI_LEARNING.md`, writes a clear
-  marker for running stores, and scrubs accepted-AI terms/source lines and
-  matching accepted recent commits from the persistent lexical profile while
-  preserving non-AI recent commits and tone data; when accepted history is
-  unavailable, markdown-only scrub removes accepted-AI marker/source lines but
-  preserves unknown recent commits; it does not delete ENV, CORRECTION,
-  provider profiles, Keychain secrets, or Rime userdb
+  print raw input, accepted text, locked prefix, or history records
+- `rebuild` refuses nonblank undecodable accepted-history rows with
+  `AIAcceptedLearningMaintenance.Error.undecodableHistoryRows` before changing
+  history, ledger, or summaries. `status` still reports
+  `invalid_history_lines:<count>`; restoring decodable history permits ordinary
+  bounded rebuild again
+- `clear --yes` remains explicitly destructive: it removes accepted-learning
+  and feedback history, summary, and mirror files, including undecodable
+  history rows. It writes a clear marker for running stores and scrubs
+  accepted-AI terms/source lines and matching accepted recent commits
+  (including eviction-ledger and pinned-retry matches even after `accepted-ai`
+  markers have disappeared) from the persistent lexical profile while preserving
+  non-AI recent commits and tone data; when accepted history, the ledger, and
+  pinned retry entries are unavailable, markdown-only scrub removes accepted-AI
+  marker/source lines but preserves unknown recent commits; it does not delete
+  ENV, CORRECTION, provider profiles, Keychain secrets, or Rime userdb
+- retry protection extends the existing `accepted-ai-learning.clear.json`
+  marker, not a new sidecar. Schema version remains `1`, with `clearedAt` and
+  optional `[String]` field `pendingEvictedCommitEntries`. Before changing the
+  ledger or deleting history, clear atomically pins the union of prior pending
+  entries, the pre-clear ledger, and active-record commit digests. Pin-write
+  failure leaves ledger/history and other learning files unchanged; no new
+  durable protection can be assumed against future ordinary rotation. Once the pin
+  is durable, later failures still synchronize peers with actual disk history
+  outside the file lock. New entries are digests; inherited legacy ledger
+  entries retain their matching semantics
+- ordinary append/compaction never rewrites the clear marker, so required
+  scrub inputs remain available even after more accepts rotate the ledger back
+  to 4,096 entries. Retry reloads those pins from disk. Only after lexical
+  JSON/markdown scrub succeeds is the eviction ledger removed and the marker
+  rewritten without the pending field; a failure finalizing the marker retains
+  the pins for another retry
+- old schema-version-1 markers without the optional field remain readable as
+  having no pending entries. Unreadable retry entries abort clear before history
+  deletion. Old maintenance writers do not retain the new field when replacing
+  the marker; mixed old/new writers are not guaranteed to preserve pending
+  scrub inputs, so use the current maintenance writer for clear retries
 - runtime and maintenance writes, including startup summary repair, use a shared
   lock file so rebuild, clear, startup repair, and accepted-record appends do not
   publish stale summaries across processes
@@ -990,7 +1071,15 @@ the input-method menu as the primary user entry point. The localized settings
 menu item maps to `showPreferences(_:)`, which creates or reuses
 `KnowTypePreferencesWindowController` and hosts the shared SwiftUI settings root.
 The opened window uses a macOS-native sidebar/detail layout with grouped form
-rows. Settings resources resolve through `SettingsLocalization`: default UI
+rows. Settings ViewModels are constructed lazily via `@StateObject(wrappedValue:)`
+autoclosures, with `ProviderProfilesViewModel` and `RuntimePreferencesViewModel`
+owned by `KnowTypeSettingsRootView` and shared via `@ObservedObject`. Overview
+and Advanced Diagnostics share one `InstallationDiagnosticsViewModel` that loads
+`InstallationDiagnosticsStatus` off the main thread (`Task.detached` with a
+generation guard). The Input Experience page's Restore Defaults action resets
+only `InputModePreferences` (punctuation and character-width preferences) and
+leaves `InputMethodRuntimePreferences` (AI continuation and candidate settings)
+unchanged. Settings resources resolve through `SettingsLocalization`: default UI
 lookup checks `zh-Hans.lproj` first, then preferred languages, then `en.lproj`.
 Explicit English locale queries still return the English resource path. The
 input-method menu also exposes localized AI continuation, log/support folder
@@ -1077,11 +1166,22 @@ block: only secret-like raw input or confirmed locked prefixes produce
 
 Level 0 includes:
 
-- URL-like input
+- URL-like input, including bare domains across general ASCII, Punycode IDN,
+  and local/reserved TLDs. Bare `.bar` hosts such as `nic.bar`, `cocktail.bar`,
+  and subdomains match `reason: "url"` both alone and in prose; case, ports,
+  paths, and queries after a path retain their existing coverage. Unschemed,
+  pathless, portless known code-prefix tokens such as `foo.bar`, `user.bar`,
+  and `self.coordinator` remain excluded. A following `(`, including after
+  whitespace, makes a bare dotted `.bar` call code-like rather than a URL.
+  Explicit schemes, `www.`, paths, and ports keep URL precedence, including
+  `https://foo.bar` and `foo.bar/menu?lang=en`. This is lexical disambiguation,
+  not DNS or intent validation: unrecognized `venue.bar` favors a domain,
+  whereas known code prefixes and `nic.bar (details)` favor code. Inner
+  `camelCase`/`snake_case` protection is unchanged
 - email-like input
 - file paths
 - command-like input
-- code-like snippets
+- code-like snippets (including callable expressions such as `console.log("x")` and `System.out.println()`)
 - protected Terminal, iTerm, and Xcode contexts
 
 Technical-token preservation is separate from Level 0 routing. A mixed prose input can preserve `API` or `macOS` while still being eligible for provider continuation.

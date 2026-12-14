@@ -168,6 +168,65 @@ final class InputDebugDiagnosticsTests: XCTestCase {
         XCTAssertTrue(line.contains("reason=offscreen"))
         XCTAssertFalse(line.contains("malicious-user-text"))
     }
+
+    func testTraceFastPathEmitsNothingWhenDiagnosticsDisabled() {
+        let output = DiagnosticOutputBox()
+        let latencyValue = InputDebugDiagnostics.trace(
+            category: .inputLatency,
+            stage: "disabled_latency",
+            budgetMilliseconds: 0,
+            environment: [:],
+            stderrSink: { output.append($0) }
+        ) {
+            7
+        }
+        let perfValue = InputDebugDiagnostics.trace(
+            category: .performance,
+            stage: "disabled_perf",
+            environment: [:],
+            stderrSink: { output.append($0) }
+        ) {
+            9
+        }
+
+        XCTAssertEqual(latencyValue, 7)
+        XCTAssertEqual(perfValue, 9)
+        XCTAssertEqual(output.value, "")
+    }
+
+    func testInvalidLatencyBudgetsFallBackToDefaultEightMilliseconds() {
+        for raw in ["NaN", "inf", "-inf", "-5", "abc"] {
+            XCTAssertEqual(
+                InputDebugDiagnostics.latencyBudgetMilliseconds(
+                    environment: [InputDebugDiagnostics.latencyBudgetEnvironmentKey: raw]
+                ),
+                InputDebugDiagnostics.defaultLatencyBudgetMilliseconds,
+                "Budget '\(raw)' should fall back to default"
+            )
+        }
+
+        XCTAssertFalse(
+            InputDebugDiagnostics.shouldEmitLatency(
+                elapsedMilliseconds: 5,
+                budgetMilliseconds: .nan,
+                environment: ["KNOWTYPE_INPUT_LATENCY_DEBUG": "1"]
+            )
+        )
+        XCTAssertTrue(
+            InputDebugDiagnostics.shouldEmitLatency(
+                elapsedMilliseconds: 9,
+                budgetMilliseconds: .nan,
+                environment: ["KNOWTYPE_INPUT_LATENCY_DEBUG": "1"]
+            )
+        )
+        XCTAssertFalse(
+            InputDebugDiagnostics.shouldEmitLatency(
+                elapsedMilliseconds: 5,
+                budgetMilliseconds: -1,
+                environment: ["KNOWTYPE_INPUT_LATENCY_DEBUG": "1"]
+            )
+        )
+    }
 }
 
 private final class DiagnosticOutputBox: @unchecked Sendable {

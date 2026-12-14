@@ -12,7 +12,12 @@ provider adapters.
 
 ## Behavior Notes
 
-- Endpoint normalization handles base URLs with or without trailing `/v1`.
+- `endpoint(path:)` throws `ProviderError.invalidResponse` instead of force
+  unwrapping, resolves relative URLs (`resolvingAgainstBaseURL: true`),
+  manipulates `percentEncodedPath` to preserve encoded `%2F` segments, and
+  deduplicates `/v1`, `/v1beta`, and `/api` base prefixes.
+- `ProviderRateLimitError` and `ProviderRequestBudgetError` conform to
+  `LocalizedError`.
 - Timeout, model, headers, base URL, API key, and custom HTTP mapping are
   resolved before the adapter runs.
 

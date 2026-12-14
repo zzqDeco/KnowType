@@ -129,7 +129,7 @@ public struct CandidatePanelRowBuilder: Sendable {
                     kind: .symbolCandidate,
                     text: candidate.label,
                     visualRole: .symbolCandidate,
-                    accessibilityLabel: "符号，\(index + 1)，\(candidate.label)",
+                    accessibilityLabel: nil,
                     isNumberShortcutEligible: true
                 )
             }

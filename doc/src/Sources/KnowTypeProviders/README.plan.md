@@ -24,9 +24,10 @@ Runtime provider loading is profile-based:
 - `ProviderProfileResolver` resolves `secretName` through `SecretStore`.
 - `KeychainSecretStore` is the macOS secret-store implementation.
 - `ProviderFactory` maps `ProviderKind` to the concrete adapter.
-- `ProviderConnectionDiagnostic` builds a provider and sends a small prefix-locked continuation request to verify the configured endpoint.
-- `ProviderConfiguration.endpoint(path:)` normalizes OpenAI-compatible `/v1` base URLs with or without a trailing slash before appending adapter paths.
-- `OpenAICompatibleModelDiscovery` may resolve blank or placeholder model IDs only for local OpenAI-compatible runtimes, and skips model IDs that are clearly not completion-capable.
+- `ProviderConnectionDiagnostic` builds a provider, sends a small prefix-locked continuation request, and returns the sanitized suffix to verify the configured endpoint.
+- `ProviderConfiguration.endpoint(path:)` resolves relative base URLs, deduplicates `/v1`, `/v1beta`, and `/api`, preserves `%2F` via `percentEncodedPath`, and throws on invalid URLs instead of force unwrapping.
+- `OpenAICompatibleModelDiscovery` may resolve blank or placeholder model IDs only for local OpenAI-compatible runtimes, caches results under SHA-256 keys with a 300s TTL, invalidates cached entries on 404/model-not-found errors, and skips model IDs that are clearly not completion-capable.
+- `JSONValueTyping` and `ProviderCredentialFingerprint` provide Darwin-safe boolean/number discrimination and SHA-256 credential/endpoint hashing across adapters, HTTP parsing, and storage.
 
 Profile JSON must not store API key values represented by `secretName`. Custom headers are written to JSON as configured and should not contain secrets in the MVP.
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 #if canImport(AppKit)
@@ -53,6 +54,11 @@ protocol CandidatePanelContentRendering: AnyObject {
     var interactionHandler: CandidatePanelContentInteractionHandling? { get set }
 
     func update(model: CandidatePanelRenderModel, layoutPlan: CandidatePanelLayoutPlan)
+    func prepareForHide()
+}
+
+extension CandidatePanelContentRendering {
+    func prepareForHide() {}
 }
 
 @MainActor
@@ -202,6 +208,7 @@ final class CandidatePanelWindowController: CandidatePanelContentInteractionHand
     }
 
     private func orderOutPanel(_ panel: CandidatePanelWindowOperating?) {
+        contentView.prepareForHide()
         panel?.orderOut(nil)
         isPanelOrderedVisible = false
         lastPresentationSignature = nil
@@ -312,37 +319,68 @@ private struct CandidatePanelPresentationSignature: Equatable {
     var screens: [CandidateAnchorScreen]
 }
 
-private final class CachingCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
-    private let base: AppKitCandidatePanelTextMeasurer
-    private var textWidthCache: [TextWidthKey: CGFloat] = [:]
-    private var shortcutWidthCache: [String: CGFloat] = [:]
+final class CachingCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
+    static let maxTextWidthEntries = 256
+    static let maxShortcutWidthEntries = 64
 
-    init(appearance: CandidatePanelAppearance = .native) {
-        self.base = AppKitCandidatePanelTextMeasurer(appearance: appearance)
+    private let base: any CandidatePanelTextMeasuring
+    private var textWidthCache: [TextWidthKey: CGFloat] = [:]
+    private var textWidthOrder: [TextWidthKey] = []
+    private var shortcutWidthCache: [SHA256.Digest: CGFloat] = [:]
+    private var shortcutWidthOrder: [SHA256.Digest] = []
+
+    convenience init(appearance: CandidatePanelAppearance = .native) {
+        self.init(base: AppKitCandidatePanelTextMeasurer(appearance: appearance))
+    }
+
+    init(base: any CandidatePanelTextMeasuring) {
+        self.base = base
+    }
+
+    var cachedTextWidthCount: Int {
+        textWidthCache.count
+    }
+
+    var cachedShortcutWidthCount: Int {
+        shortcutWidthCache.count
     }
 
     func textWidth(for row: CandidatePanelRenderRow) -> CGFloat {
-        let key = TextWidthKey(text: row.text, role: row.visualRole)
+        let key = TextWidthKey(
+            textDigest: SHA256.hash(data: Data(row.text.utf8)),
+            role: row.visualRole
+        )
         if let width = textWidthCache[key] {
             return width
         }
         let width = base.textWidth(for: row)
+        if textWidthCache.count >= Self.maxTextWidthEntries, !textWidthOrder.isEmpty {
+            let evicted = textWidthOrder.removeFirst()
+            textWidthCache.removeValue(forKey: evicted)
+        }
         textWidthCache[key] = width
+        textWidthOrder.append(key)
         return width
     }
 
     func shortcutWidth(for label: String) -> CGFloat {
-        if let width = shortcutWidthCache[label] {
+        let key = SHA256.hash(data: Data(label.utf8))
+        if let width = shortcutWidthCache[key] {
             return width
         }
         let width = base.shortcutWidth(for: label)
-        shortcutWidthCache[label] = width
+        if shortcutWidthCache.count >= Self.maxShortcutWidthEntries, !shortcutWidthOrder.isEmpty {
+            let evicted = shortcutWidthOrder.removeFirst()
+            shortcutWidthCache.removeValue(forKey: evicted)
+        }
+        shortcutWidthCache[key] = width
+        shortcutWidthOrder.append(key)
         return width
     }
 }
 
 private struct TextWidthKey: Hashable {
-    var text: String
+    var textDigest: SHA256.Digest
     var role: CandidatePanelVisualRole
 }
 
@@ -464,6 +502,7 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
     private let panelAppearance: CandidatePanelAppearance
     private var rowHitTargets: [CandidatePanelRowHitTarget] = []
     private var accessibilityRows: [CandidatePanelAccessibilityRow] = []
+    private var activeSpinners: [NSProgressIndicator] = []
     private var hoverSelection: CandidatePanelSelection?
     private var mouseDownSelection: CandidatePanelSelection?
     private var trackingArea: NSTrackingArea?
@@ -520,6 +559,8 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
 
     func update(model: CandidatePanelRenderModel, layoutPlan: CandidatePanelLayoutPlan) {
         accessibilityRenderGeneration &+= 1
+        stopAndClearSpinners()
+        mouseDownSelection = nil
         stackView.arrangedSubviews.forEach {
             stackView.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -552,11 +593,29 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
                 )
             )
         }
+        if let currentHover = hoverSelection,
+           !rowHitTargets.contains(where: { $0.isEnabled && $0.selection == currentHover }) {
+            hoverSelection = nil
+        }
         rebuildAccessibilityRows()
 
         needsLayout = true
         layoutSubtreeIfNeeded()
         updateTrackingAreas()
+    }
+
+    func prepareForHide() {
+        stopAndClearSpinners()
+        hoverSelection = nil
+        mouseDownSelection = nil
+        scrollPagingState = CandidatePanelScrollPagingState()
+    }
+
+    private func stopAndClearSpinners() {
+        for spinner in activeSpinners {
+            spinner.stopAnimation(nil)
+        }
+        activeSpinners.removeAll(keepingCapacity: true)
     }
 
     private func setup() {
@@ -675,6 +734,7 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
         spinner.widthAnchor.constraint(equalToConstant: panelAppearance.accessoryWidth).isActive = true
         spinner.heightAnchor.constraint(equalToConstant: panelAppearance.accessoryWidth).isActive = true
         spinner.startAnimation(nil)
+        activeSpinners.append(spinner)
         return spinner
     }
 

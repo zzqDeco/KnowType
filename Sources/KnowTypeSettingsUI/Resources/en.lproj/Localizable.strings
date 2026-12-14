@@ -20,6 +20,7 @@
 "settings.overview.input" = "Input Method";
 "settings.overview.input.installed" = "Installed %@";
 "settings.overview.input.needsCheck" = "Needs install check";
+"settings.overview.input.checking" = "Checking...";
 "settings.overview.ai" = "AI Continuation";
 "settings.overview.ai.enabled" = "Enabled: %@";
 "settings.overview.ai.needsService" = "Enabled, but no service is configured";
@@ -158,6 +159,7 @@
 "settings.provider.noProfiles.userFacing" = "No AI service has been configured. Save a default template or add a custom endpoint in advanced service configuration.";
 "settings.provider.currentProfile" = "Current Service";
 "settings.provider.editProfile" = "Edit Profile";
+"settings.provider.unsavedDraft" = "Unsaved";
 "settings.provider.add" = "Add Provider";
 "settings.provider.serviceSummary" = "Service Summary";
 "settings.provider.serviceSummary.empty" = "No service configured";

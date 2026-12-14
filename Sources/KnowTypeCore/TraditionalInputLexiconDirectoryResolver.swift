@@ -44,11 +44,11 @@ public struct TraditionalInputLexiconDirectoryResolver: Sendable, Equatable {
     public static func uniqueDirectories(_ directories: [URL]) -> [URL] {
         var seen = Set<String>()
         return directories.filter { directory in
-            let path = directory.standardizedFileURL.path
-            guard !seen.contains(path) else {
+            let canonicalPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+            guard !seen.contains(canonicalPath) else {
                 return false
             }
-            seen.insert(path)
+            seen.insert(canonicalPath)
             return true
         }
     }
@@ -64,6 +64,17 @@ public struct TraditionalInputLexiconDirectoryResolver: Sendable, Equatable {
         return paths
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .map { URL(fileURLWithPath: $0) }
+            .map(expandedDirectoryURL(for:))
+    }
+
+    private func expandedDirectoryURL(for rawPath: String) -> URL {
+        if rawPath == "~" {
+            return homeDirectory.standardizedFileURL
+        }
+        if rawPath.hasPrefix("~/") {
+            let relativePath = String(rawPath.dropFirst(2))
+            return homeDirectory.appendingPathComponent(relativePath).standardizedFileURL
+        }
+        return URL(fileURLWithPath: rawPath).standardizedFileURL
     }
 }

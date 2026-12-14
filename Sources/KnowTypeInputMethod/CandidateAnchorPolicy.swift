@@ -5,10 +5,10 @@ public enum CandidateAnchorPolicy {
     public static let maximumLineHeightProbes = 4
 
     public static func characterRange(for selectedRange: NSRange) -> NSRange? {
-        guard isKnown(selectedRange) else {
+        guard let endLocation = selectedRange.safeEndLocation else {
             return nil
         }
-        return NSRange(location: selectedRange.location + selectedRange.length, length: 0)
+        return NSRange(location: endLocation, length: 0)
     }
 
     public static func characterRange(selectedRange: NSRange, markedRange: NSRange?) -> NSRange {
@@ -25,18 +25,18 @@ public enum CandidateAnchorPolicy {
         markedRange: NSRange?
     ) -> [CandidateAnchorCharacterRange] {
         var ranges: [NSRange] = []
-        if isKnown(selectedRange) {
+        if let selectedEnd = selectedRange.safeEndLocation {
             appendUnique(
-                NSRange(location: selectedRange.location + selectedRange.length, length: 0),
+                NSRange(location: selectedEnd, length: 0),
                 to: &ranges
             )
         }
-        if let markedRange, isKnown(markedRange) {
-            let markedEnd = NSRange(location: markedRange.location + markedRange.length, length: 0)
-            insertUnique(markedEnd, at: 0, in: &ranges)
+        if let markedRange, let markedEnd = markedRange.safeEndLocation {
+            let markedEndRange = NSRange(location: markedEnd, length: 0)
+            insertUnique(markedEndRange, at: 0, in: &ranges)
             appendUnique(NSRange(location: markedRange.location, length: 0), to: &ranges)
         }
-        if isKnown(selectedRange) {
+        if selectedRange.safeEndLocation != nil {
             appendUnique(NSRange(location: selectedRange.location, length: 0), to: &ranges)
         }
         if ranges.isEmpty {
@@ -55,14 +55,14 @@ public enum CandidateAnchorPolicy {
         markedRange: NSRange?
     ) -> [Int] {
         var indexes: [Int] = []
-        guard let markedRange, isKnown(markedRange) else {
+        guard let markedRange, markedRange.safeEndLocation != nil else {
             return [0]
         }
 
         appendUnique(lastInlineCharacterIndex(for: markedRange), to: &indexes)
-        if isKnown(selectedRange) {
+        if let selectedEnd = selectedRange.safeEndLocation {
             appendInlineIndex(
-                selectedRange.location + selectedRange.length,
+                selectedEnd,
                 markedRange: markedRange,
                 to: &indexes
             )
@@ -78,16 +78,16 @@ public enum CandidateAnchorPolicy {
         markedRange: NSRange?
     ) -> CandidateAnchorSource {
         if let markedRange,
-           isKnown(markedRange),
-           range.location == markedRange.location + markedRange.length {
+           let markedEnd = markedRange.safeEndLocation,
+           range.location == markedEnd {
             return .firstRectMarkedEnd
         }
-        if isKnown(selectedRange),
-           range.location == selectedRange.location + selectedRange.length {
+        if let selectedEnd = selectedRange.safeEndLocation,
+           range.location == selectedEnd {
             return .firstRectSelectedEnd
         }
         if let markedRange,
-           isKnown(markedRange),
+           markedRange.safeEndLocation != nil,
            range.location == markedRange.location {
             return .firstRectMarkedStart
         }
@@ -117,8 +117,8 @@ public enum CandidateAnchorPolicy {
         markedRange: NSRange,
         to indexes: inout [Int]
     ) {
-        let markedEnd = markedRange.location + markedRange.length
-        guard documentIndex >= markedRange.location,
+        guard let markedEnd = markedRange.safeEndLocation,
+              documentIndex >= markedRange.location,
               documentIndex <= markedEnd else {
             return
         }
@@ -131,9 +131,5 @@ public enum CandidateAnchorPolicy {
 
     private static func lastInlineCharacterIndex(for markedRange: NSRange) -> Int {
         max(0, markedRange.length - 1)
-    }
-
-    private static func isKnown(_ range: NSRange) -> Bool {
-        range.location != NSNotFound && range.length != NSNotFound
     }
 }

@@ -5,20 +5,213 @@ public protocol HTTPClient: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+private final class RedirectBlockingSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        nil
+    }
+}
+
 public struct URLSessionHTTPClient: HTTPClient {
-    public init() {}
+    static let resourceTimeoutSeconds: TimeInterval = 120
+    private static let redirectBlockingDelegate = RedirectBlockingSessionDelegate()
+    static let sharedSession: URLSession = makeSession()
+
+    private static let embeddedURLRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s"'<>)\]]+"#,
+        options: [.caseInsensitive]
+    )
+
+    private let session: URLSession
+
+    public init() {
+        self.session = Self.sharedSession
+    }
+
+    init(session: URLSession) {
+        self.session = session
+    }
+
+    static func makeSession(
+        configuration baseConfiguration: URLSessionConfiguration = .ephemeral
+    ) -> URLSession {
+        let configuration = (baseConfiguration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForResource = resourceTimeoutSeconds
+        return URLSession(
+            configuration: configuration,
+            delegate: redirectBlockingDelegate,
+            delegateQueue: nil
+        )
+    }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw Self.sanitizedTransportError(error)
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw ProviderError.invalidResponse("missing HTTPURLResponse")
         }
         return (data, httpResponse)
     }
+
+    static func sanitizedTransportError(_ error: Error) -> Error {
+        if error is CancellationError {
+            return error
+        }
+        if let urlError = error as? URLError {
+            let scrubbed = sanitizedUserInfo(urlError.errorUserInfo, depth: 0)
+            return URLError(urlError.code, userInfo: scrubbed)
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            let scrubbed = sanitizedUserInfo(nsError.userInfo, depth: 0)
+            return NSError(domain: nsError.domain, code: nsError.code, userInfo: scrubbed)
+        }
+        return error
+    }
+
+    private static func sanitizedUserInfo(_ userInfo: [String: Any], depth: Int) -> [String: Any] {
+        guard depth <= 5 else {
+            return [:]
+        }
+        var rawURLStrings: [String] = []
+        for key in [
+            NSURLErrorFailingURLStringErrorKey,
+            "NSErrorFailingURLStringKey"
+        ] {
+            if let value = userInfo[key] as? String {
+                rawURLStrings.append(value)
+            }
+        }
+        for key in [
+            NSURLErrorFailingURLErrorKey,
+            "NSErrorFailingURLKey"
+        ] {
+            if let value = userInfo[key] as? URL {
+                rawURLStrings.append(value.absoluteString)
+            }
+        }
+
+        var result: [String: Any] = [:]
+        result.reserveCapacity(userInfo.count)
+        for (key, value) in userInfo {
+            switch key {
+            case NSURLErrorFailingURLErrorKey, "NSErrorFailingURLKey":
+                if let url = value as? URL {
+                    result[key] = sanitizedURL(url)
+                }
+            case NSURLErrorFailingURLStringErrorKey, "NSErrorFailingURLStringKey":
+                if let rawString = value as? String {
+                    result[key] = sanitizedURLString(rawString)
+                }
+            case NSUnderlyingErrorKey:
+                if let underlying = value as? NSError {
+                    result[key] = sanitizedNSError(underlying, depth: depth + 1)
+                }
+            case NSMultipleUnderlyingErrorsKey:
+                if let underlyingList = value as? [NSError] {
+                    result[key] = underlyingList.map { sanitizedNSError($0, depth: depth + 1) }
+                }
+            default:
+                if let url = value as? URL {
+                    result[key] = sanitizedURL(url)
+                } else if let text = value as? String {
+                    result[key] = scrubSensitiveURLs(in: text, rawURLStrings: rawURLStrings)
+                } else if let nestedError = value as? NSError {
+                    result[key] = sanitizedNSError(nestedError, depth: depth + 1)
+                } else {
+                    result[key] = value
+                }
+            }
+        }
+        return result
+    }
+
+    private static func sanitizedNSError(_ error: NSError, depth: Int) -> NSError {
+        let scrubbed = sanitizedUserInfo(error.userInfo, depth: depth)
+        return NSError(domain: error.domain, code: error.code, userInfo: scrubbed)
+    }
+
+    private static func sanitizedURL(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else {
+            return URL(string: "https://redacted.invalid")!
+        }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.url ?? URL(string: "https://redacted.invalid")!
+    }
+
+    private static func sanitizedURLString(_ raw: String) -> String {
+        if let url = URL(string: raw) {
+            return ProviderEndpointURLPolicy.privacySafeSummary(url)
+        }
+        return "<invalid endpoint>"
+    }
+
+    private static func scrubSensitiveURLs(in text: String, rawURLStrings: [String]) -> String {
+        var sanitized = text
+        for rawURL in rawURLStrings where !rawURL.isEmpty {
+            if sanitized.contains(rawURL) {
+                sanitized = sanitized.replacingOccurrences(
+                    of: rawURL,
+                    with: sanitizedURLString(rawURL)
+                )
+            }
+        }
+        let matches = embeddedURLRegex.matches(
+            in: sanitized,
+            options: [],
+            range: NSRange(sanitized.startIndex..<sanitized.endIndex, in: sanitized)
+        )
+        guard !matches.isEmpty else {
+            return sanitized
+        }
+        var output = sanitized
+        for match in matches.reversed() {
+            guard let range = Range(match.range, in: output) else {
+                continue
+            }
+            let candidate = String(output[range])
+            guard let url = URL(string: candidate),
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+                  components.user != nil
+                    || components.password != nil
+                    || components.percentEncodedQuery != nil
+                    || components.fragment != nil else {
+                continue
+            }
+            output.replaceSubrange(range, with: ProviderEndpointURLPolicy.privacySafeSummary(url))
+        }
+        return output
+    }
+}
+
+let maximumHTTPErrorBodyByteCount = 8 * 1_024
+
+func sanitizedTimeoutSeconds(_ value: TimeInterval) -> TimeInterval {
+    guard value.isFinite, value > 0 else {
+        return 20
+    }
+    return min(value, URLSessionHTTPClient.resourceTimeoutSeconds)
 }
 
 func applyCommonHeaders(_ request: inout URLRequest, configuration: ProviderConfiguration) {
-    request.timeoutInterval = configuration.timeoutSeconds
+    request.timeoutInterval = sanitizedTimeoutSeconds(configuration.timeoutSeconds)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     for (key, value) in configuration.headers {
@@ -37,8 +230,61 @@ func validateHTTPResponse(_ response: HTTPURLResponse, data: Data) throws {
                 bodyByteCount: data.count
             )
         }
-        let body = String(data: data, encoding: .utf8) ?? ""
+        let body = truncatedErrorBody(from: data, maxBytes: maximumHTTPErrorBodyByteCount)
         throw ProviderError.httpStatus(response.statusCode, body)
+    }
+}
+
+func truncatedErrorBody(from data: Data, maxBytes: Int = maximumHTTPErrorBodyByteCount) -> String {
+    guard !data.isEmpty, maxBytes > 0 else {
+        return ""
+    }
+    let slice: Data
+    if data.count <= maxBytes {
+        slice = data
+    } else {
+        let prefix = data.prefix(maxBytes)
+        let boundary = validUTF8PrefixLength(in: prefix)
+        slice = prefix.prefix(boundary)
+    }
+    return String(data: slice, encoding: .utf8) ?? ""
+}
+
+private func validUTF8PrefixLength(in data: Data) -> Int {
+    guard !data.isEmpty else {
+        return 0
+    }
+    let count = data.count
+    var leadIndex = count - 1
+    var inspected = 0
+    while leadIndex > 0 && (data[data.index(data.startIndex, offsetBy: leadIndex)] & 0xC0) == 0x80 && inspected < 3 {
+        leadIndex -= 1
+        inspected += 1
+    }
+
+    let leadByte = data[data.index(data.startIndex, offsetBy: leadIndex)]
+    let expectedLength: Int
+    if (leadByte & 0x80) == 0x00 {
+        expectedLength = 1
+    } else if (leadByte & 0xE0) == 0xC0 {
+        expectedLength = 2
+    } else if (leadByte & 0xF0) == 0xE0 {
+        expectedLength = 3
+    } else if (leadByte & 0xF8) == 0xF0 {
+        expectedLength = 4
+    } else {
+        return leadIndex
+    }
+
+    let available = count - leadIndex
+    return available >= expectedLength ? count : leadIndex
+}
+
+func decodeJSONObject(from data: Data) throws -> Any {
+    do {
+        return try JSONSerialization.jsonObject(with: data)
+    } catch {
+        throw ProviderError.invalidResponse("response body is not valid JSON")
     }
 }
 
@@ -106,12 +352,10 @@ private func finiteNumericValue(for key: String, in root: Any) -> TimeInterval? 
         guard depth <= 8, remainingNodeCount > 0 else { return nil }
         remainingNodeCount -= 1
         if let dictionary = value as? [String: Any] {
-            if let candidate = dictionary[key], !(candidate is Bool),
-               let number = candidate as? NSNumber {
-                let numericValue = number.doubleValue
-                if numericValue.isFinite, numericValue >= 0 {
-                    return numericValue
-                }
+            if let candidate = dictionary[key],
+               let numericValue = JSONValueTyping.finiteDouble(candidate),
+               numericValue >= 0 {
+                return numericValue
             }
             for nestedKey in dictionary.keys.sorted() {
                 guard let nested = dictionary[nestedKey] else { continue }

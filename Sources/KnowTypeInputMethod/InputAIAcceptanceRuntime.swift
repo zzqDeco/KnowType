@@ -27,6 +27,15 @@ struct InputAIAcceptanceCommitEffects: Equatable {
     var shouldRecordLexicalCommit: Bool
 }
 
+/// Coordinates AI accepted-feedback span tracking, accepted-learning records, and typing-event side effects.
+///
+/// Concurrency contract:
+/// - Main-thread / `MainActor` confined for mutable state (`runtimePreferences` and `feedbackTracker`).
+/// - Asynchronous persistence and context-event tasks (`Task.detached`) capture only immutable
+///   value snapshots (`AITypingEvent`, `AIAcceptedLearningRecord`) and `Sendable` recorder protocols,
+///   never mutating `self` off the main thread.
+/// - Marked `@unchecked Sendable` so `InputControllerCoordinator` can invoke post-insert caret
+///   verification from `MainActor` callbacks without breaking synchronous IMK callers.
 final class InputAIAcceptanceRuntime: @unchecked Sendable {
     private let contextEventRecorder: (any AIContextEventRecording)?
     private let acceptedLearningRecorder: (any AIAcceptedLearningRecording)?
@@ -245,20 +254,29 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
         text: String,
         acceptedAIRecommendation candidate: AIRecommendationCandidate
     ) -> (text: String, offsetUTF16: Int) {
-        let prefix = candidate.prefixText
         guard candidate.continuationText != nil,
-              !prefix.isEmpty,
-              text.hasPrefix(prefix) else {
+              let slice = generatedContinuationSlice(in: text, prefix: candidate.prefixText) else {
             return (text, 0)
         }
-        let prefixLength = (prefix as NSString).length
-        guard prefixLength < (text as NSString).length else {
-            return (text, 0)
+        return slice
+    }
+
+    static func generatedContinuationSlice(
+        in text: String,
+        prefix: String
+    ) -> (text: String, offsetUTF16: Int)? {
+        guard !prefix.isEmpty,
+              text.hasPrefix(prefix),
+              let splitIndex = text.index(text.startIndex, offsetBy: prefix.count, limitedBy: text.endIndex),
+              splitIndex < text.endIndex,
+              text[..<splitIndex] == prefix else {
+            return nil
         }
-        let generatedText = (text as NSString).substring(from: prefixLength)
+        let generatedText = String(text[splitIndex...])
         guard !generatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return (text, 0)
+            return nil
         }
-        return (generatedText, prefixLength)
+        let offsetUTF16 = text.utf16.distance(from: text.startIndex, to: splitIndex)
+        return (generatedText, offsetUTF16)
     }
 }

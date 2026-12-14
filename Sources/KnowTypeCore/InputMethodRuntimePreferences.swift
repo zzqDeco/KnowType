@@ -10,12 +10,36 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     public static let maximumCandidatePageSize = 9
 
     public var inputScheme: TraditionalInputEngine.Scheme
-    public var candidatePageSize: Int
+    public var candidatePageSize: Int {
+        didSet {
+            let clamped = Self.clampedCandidatePageSize(candidatePageSize)
+            if candidatePageSize != clamped {
+                candidatePageSize = clamped
+            }
+        }
+    }
     public var candidateLayoutMode: CandidatePanelLayoutMode
     public var cloudContinuationEnabled: Bool
     public var localContinuationEnabledWhenNoProvider: Bool
     public var continuationLengthLevel: ContinuationLengthLevel
-    public var maxContinuationCandidates: Int
+    public var maxContinuationCandidates: Int {
+        didSet {
+            let clamped = Self.clampedContinuationCandidateCount(maxContinuationCandidates)
+            if maxContinuationCandidates != clamped {
+                maxContinuationCandidates = clamped
+            }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case inputScheme
+        case candidatePageSize
+        case candidateLayoutMode
+        case cloudContinuationEnabled
+        case localContinuationEnabledWhenNoProvider
+        case continuationLengthLevel
+        case maxContinuationCandidates
+    }
 
     public init(
         inputScheme: TraditionalInputEngine.Scheme = .fullPinyin,
@@ -33,6 +57,34 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
         self.localContinuationEnabledWhenNoProvider = localContinuationEnabledWhenNoProvider
         self.continuationLengthLevel = continuationLengthLevel
         self.maxContinuationCandidates = Self.clampedContinuationCandidateCount(maxContinuationCandidates)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let standard = Self.standard
+        let inputScheme = try container.decodeIfPresent(TraditionalInputEngine.Scheme.self, forKey: .inputScheme)
+            ?? standard.inputScheme
+        let candidatePageSize = try container.decodeIfPresent(Int.self, forKey: .candidatePageSize)
+            ?? standard.candidatePageSize
+        let candidateLayoutMode = try container.decodeIfPresent(CandidatePanelLayoutMode.self, forKey: .candidateLayoutMode)
+            ?? standard.candidateLayoutMode
+        let cloudContinuationEnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudContinuationEnabled)
+            ?? standard.cloudContinuationEnabled
+        let localContinuationEnabledWhenNoProvider = try container.decodeIfPresent(Bool.self, forKey: .localContinuationEnabledWhenNoProvider)
+            ?? standard.localContinuationEnabledWhenNoProvider
+        let continuationLengthLevel = try container.decodeIfPresent(ContinuationLengthLevel.self, forKey: .continuationLengthLevel)
+            ?? standard.continuationLengthLevel
+        let maxContinuationCandidates = try container.decodeIfPresent(Int.self, forKey: .maxContinuationCandidates)
+            ?? standard.maxContinuationCandidates
+        self.init(
+            inputScheme: inputScheme,
+            candidatePageSize: candidatePageSize,
+            candidateLayoutMode: candidateLayoutMode,
+            cloudContinuationEnabled: cloudContinuationEnabled,
+            localContinuationEnabledWhenNoProvider: localContinuationEnabledWhenNoProvider,
+            continuationLengthLevel: continuationLengthLevel,
+            maxContinuationCandidates: maxContinuationCandidates
+        )
     }
 
     public static let standard = InputMethodRuntimePreferences()
@@ -107,20 +159,29 @@ public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimeP
     }
 
     private func stringValue(forKey key: String) -> String? {
-        defaults.string(forKey: key)
+        defaults.object(forKey: key) as? String
     }
 
     private func intValue(forKey key: String) -> Int? {
-        guard defaults.object(forKey: key) != nil else {
+        guard let raw = defaults.object(forKey: key) as? NSNumber else {
             return nil
         }
-        return defaults.integer(forKey: key)
+        let cfValue: CFTypeRef = raw
+        guard CFGetTypeID(cfValue) == CFNumberGetTypeID(),
+              !CFNumberIsFloatType(raw as CFNumber) else {
+            return nil
+        }
+        return raw.intValue
     }
 
     private func boolValue(forKey key: String) -> Bool? {
-        guard defaults.object(forKey: key) != nil else {
+        guard let raw = defaults.object(forKey: key) as? NSNumber else {
             return nil
         }
-        return defaults.bool(forKey: key)
+        let cfValue: CFTypeRef = raw
+        guard CFGetTypeID(cfValue) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return raw.boolValue
     }
 }

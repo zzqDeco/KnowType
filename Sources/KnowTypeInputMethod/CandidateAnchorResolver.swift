@@ -126,17 +126,11 @@ public enum CandidateAnchorValidation {
         if rect.isInfinite {
             return .infiniteRect
         }
-        guard rect.minX.isFinite,
-              rect.minY.isFinite,
-              rect.width.isFinite,
-              rect.height.isFinite else {
+        guard rect.hasAllFiniteGeometry else {
             return .nonFiniteCoordinate
         }
         let normalizedRect = normalized(rect)
-        guard normalizedRect.minX.isFinite,
-              normalizedRect.minY.isFinite,
-              normalizedRect.width.isFinite,
-              normalizedRect.height.isFinite else {
+        guard normalizedRect.hasAllFiniteGeometry else {
             return .nonFiniteCoordinate
         }
         if normalizedRect.height <= minimumCaretHeight {
@@ -161,15 +155,11 @@ public enum CandidateAnchorCoordinateConverter {
         fromAccessibilityRect rect: CGRect,
         screens: [CandidateAnchorScreen]
     ) -> CGRect? {
-        guard !rect.isNull,
-              !rect.isInfinite,
-              rect.minX.isFinite,
-              rect.minY.isFinite,
-              rect.width.isFinite,
-              rect.height.isFinite else {
+        guard rect.hasAllFiniteGeometry else {
             return nil
         }
-        guard let menuBarScreenTop = menuBarScreenTop(in: screens) else {
+        guard let menuBarScreenTop = menuBarScreenTop(in: screens),
+              menuBarScreenTop.isFinite else {
             return nil
         }
 
@@ -179,6 +169,9 @@ public enum CandidateAnchorCoordinateConverter {
             width: rect.width,
             height: rect.height
         )
+        guard converted.hasAllFiniteGeometry else {
+            return nil
+        }
         for screen in screens {
             let point = CGPoint(x: converted.minX, y: converted.midY)
             if screen.frame.insetBy(dx: -2, dy: -2).contains(point) {
@@ -488,8 +481,7 @@ public final class CandidateAnchorResolver {
             return nil
         }
         let visibleFrame = screen.visibleFrame
-        guard visibleFrame.width.isFinite,
-              visibleFrame.height.isFinite,
+        guard visibleFrame.hasAllFiniteGeometry,
               visibleFrame.width > 0,
               visibleFrame.height > CandidateAnchorValidation.minimumCaretHeight else {
             trace(
@@ -674,8 +666,7 @@ struct IMKTextInputGeometryAdapter: InputClientGeometryProviding {
 
     var markedRange: NSRange? {
         let range = client.markedRange()
-        guard range.location != NSNotFound,
-              range.length != NSNotFound else {
+        guard range.safeEndLocation != nil else {
             return nil
         }
         return range

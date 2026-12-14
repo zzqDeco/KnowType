@@ -29,10 +29,13 @@ machine.
   to quit if needed, so an already removed compatibility pane does not remain as
   an unloadable sidebar item. Plain unrelated `KnowType` cache text is left
   untouched.
-- After real removal, it runs scoped input-source preference cleanup with
-  `--remove-parent-anchor` so enabled preferences do not retain KnowType parent
-  anchors pointing at an uninstalled bundle. It still leaves unrelated input
-  sources and KnowType user data untouched.
+- Before killing the host and removing bundles, it resolves `INPUTSOURCE_TOOL`
+  once, calls `switch-away`, and calls `disable` for the KnowType parent bundle.
+- After real removal, it reuses `$INPUTSOURCE_TOOL` to run scoped input-source
+  preference cleanup with `--remove-parent-anchor` so enabled preferences do not
+  retain KnowType parent anchors pointing at an uninstalled bundle, then
+  restarts `cfprefsd`, `TextInputMenuAgent`, and `TextInputSwitcher`. It still
+  leaves unrelated input sources and KnowType user data untouched.
 
 ## Tests
 

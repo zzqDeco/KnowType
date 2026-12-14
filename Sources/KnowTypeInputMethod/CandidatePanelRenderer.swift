@@ -128,7 +128,7 @@ public struct CandidatePanelRenderer: Sendable {
         let rowList = rowBuilder.buildRows(in: viewModel)
         let allRows = rowList.pageableRows
         let paging = explicitPaging ?? pagingState(containing: selection, in: allRows)
-        let visibleRange = paging.visibleRange(totalRows: allRows.count)
+        let visibleRange = paging.visibleRange(in: allRows)
         var nextNumberShortcut = 1
         let rows = rowList.fixedRows.map { renderRow(from: $0, selected: selection, shortcutLabel: nil) }
             + allRows[visibleRange].map { item in
@@ -186,12 +186,14 @@ public struct CandidatePanelRenderer: Sendable {
         containing selection: CandidatePanelSelection?,
         in rows: [CandidatePanelRowItem]
     ) -> CandidatePanelPagingState {
+        let defaultPaging = CandidatePanelPagingState()
         guard let selection,
               let index = rows.firstIndex(where: { $0.selection == selection }) else {
-            return CandidatePanelPagingState()
+            return defaultPaging
         }
         return CandidatePanelPagingState(
-            currentPage: index / CandidatePanelPagingState.defaultPageSize
+            currentPage: defaultPaging.pageIndex(forRowIndex: index, in: rows),
+            pageSize: defaultPaging.pageSize
         )
     }
 

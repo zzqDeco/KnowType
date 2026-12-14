@@ -44,7 +44,10 @@ struct InputPunctuationContextResolver: Sendable {
         hasActiveComposition: Bool,
         readsCharacterBeforeCaret: Bool = true
     ) -> InputPunctuationContextResolution {
-        let didSelectionOrFocusChange = contextDidChange(client: client)
+        let didSelectionOrFocusChange = contextDidChange(
+            client: client,
+            hasActiveComposition: hasActiveComposition
+        )
         guard !hasActiveComposition else {
             return InputPunctuationContextResolution(
                 previousCharacter: InputPreviousCharacterContext(kind: .text, source: .activeComposition),
@@ -55,7 +58,7 @@ struct InputPunctuationContextResolver: Sendable {
             return unavailableResolution(didSelectionOrFocusChange: didSelectionOrFocusChange)
         }
         let selectedRange = client.selectedRange
-        guard Self.isKnownCollapsedRange(selectedRange) else {
+        guard selectedRange.isValidCollapsedRange else {
             return unavailableResolution(didSelectionOrFocusChange: didSelectionOrFocusChange)
         }
         observedClientID = client.feedbackTrackingID
@@ -96,22 +99,30 @@ struct InputPunctuationContextResolver: Sendable {
     mutating func recordInsertion(
         _ text: String,
         client: InputControllerClient?,
-        selectedRangeBeforeInsertion: NSRange?
+        selectedRangeBeforeInsertion: NSRange?,
+        markedRangeBeforeInsertion: NSRange? = nil
     ) {
         guard let client,
               let selectedRangeBeforeInsertion,
-              Self.isKnownRange(selectedRangeBeforeInsertion),
+              let insertionStartLocation = NSRange.safeInsertionStartLocation(
+                  selectedRange: selectedRangeBeforeInsertion,
+                  markedRange: markedRangeBeforeInsertion
+              ),
+              let expectedEndLocation = NSRange.safeOffsetEndLocation(
+                  from: insertionStartLocation,
+                  byUTF16Length: (text as NSString).length
+              ),
               let character = text.last else {
             invalidate()
             return
         }
         recordedInsertion = RecordedInsertion(
             clientID: client.feedbackTrackingID,
-            expectedCaretLocation: selectedRangeBeforeInsertion.location + (text as NSString).length,
+            expectedCaretLocation: expectedEndLocation,
             characterKind: Self.characterKind(character)
         )
         observedClientID = client.feedbackTrackingID
-        expectedCaretLocation = selectedRangeBeforeInsertion.location + (text as NSString).length
+        expectedCaretLocation = expectedEndLocation
     }
 
     mutating func invalidate() {
@@ -120,18 +131,33 @@ struct InputPunctuationContextResolver: Sendable {
         expectedCaretLocation = nil
     }
 
-    private mutating func contextDidChange(client: InputControllerClient?) -> Bool {
+    private mutating func contextDidChange(
+        client: InputControllerClient?,
+        hasActiveComposition: Bool
+    ) -> Bool {
         guard observedClientID != nil || expectedCaretLocation != nil else {
             return false
         }
         guard let client,
               observedClientID == client.feedbackTrackingID,
-              let expectedCaretLocation,
-              Self.isKnownCollapsedRange(client.selectedRange),
-              client.selectedRange.location == expectedCaretLocation else {
-            recordedInsertion = nil
-            observedClientID = nil
-            expectedCaretLocation = nil
+              let expectedCaretLocation else {
+            invalidate()
+            return true
+        }
+        let selectedRange = client.selectedRange
+        let currentLocation: Int?
+        if hasActiveComposition {
+            currentLocation = NSRange.safeInsertionStartLocation(
+                selectedRange: selectedRange,
+                markedRange: client.markedRange
+            )
+        } else if selectedRange.isValidCollapsedRange {
+            currentLocation = selectedRange.location
+        } else {
+            currentLocation = nil
+        }
+        guard currentLocation == expectedCaretLocation else {
+            invalidate()
             return true
         }
         return false
@@ -170,13 +196,5 @@ struct InputPunctuationContextResolver: Sendable {
         default:
             return .text
         }
-    }
-
-    private static func isKnownCollapsedRange(_ range: NSRange) -> Bool {
-        isKnownRange(range) && range.length == 0
-    }
-
-    private static func isKnownRange(_ range: NSRange) -> Bool {
-        range.location != NSNotFound && range.length != NSNotFound
     }
 }

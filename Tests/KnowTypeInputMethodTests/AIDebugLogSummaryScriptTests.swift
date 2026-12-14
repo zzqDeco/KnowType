@@ -73,13 +73,34 @@ final class AIDebugLogSummaryScriptTests: XCTestCase {
         XCTAssertTrue(output.contains("provider_error=0 timeout=0 unavailable=1"), output)
     }
 
+    func testSampleLimitZeroOutputsNoTransportSamples() throws {
+        let rootURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let result = try runSummaryProcess(
+            rootURL: rootURL,
+            fixture: rootURL.appendingPathComponent("Tests/Fixtures/ai-debug-cancellation.log"),
+            extraArguments: ["--sample-limit", "0"]
+        )
+
+        XCTAssertEqual(result.status, 0, result.stderr)
+        XCTAssertTrue(result.stdout.contains("transport_started=2"), result.stdout)
+        XCTAssertTrue(result.stdout.contains("transportSamples:\n  none\n"), result.stdout)
+        XCTAssertFalse(result.stdout.contains("  stage="), result.stdout)
+    }
+
     private func runSummary(rootURL: URL, fixture: URL) throws -> String {
         let result = try runSummaryProcess(rootURL: rootURL, fixture: fixture)
         XCTAssertEqual(result.status, 0, result.stderr)
         return result.stdout
     }
 
-    private func runSummaryProcess(rootURL: URL, fixture: URL) throws -> (
+    private func runSummaryProcess(
+        rootURL: URL,
+        fixture: URL,
+        extraArguments: [String] = []
+    ) throws -> (
         status: Int32,
         stdout: String,
         stderr: String
@@ -87,7 +108,9 @@ final class AIDebugLogSummaryScriptTests: XCTestCase {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [
-            rootURL.appendingPathComponent("scripts/summarize-ai-debug-log.py").path,
+            "-B",
+            rootURL.appendingPathComponent("scripts/summarize-ai-debug-log.py").path
+        ] + extraArguments + [
             fixture.path
         ]
         process.environment = [

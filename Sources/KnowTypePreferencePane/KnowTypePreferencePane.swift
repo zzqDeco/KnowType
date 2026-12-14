@@ -23,9 +23,9 @@ public final class KnowTypePreferencePane: NSPreferencePane {
     private static func makeSettingsView() -> NSView {
         let view = NSHostingView(
             rootView: KnowTypeSettingsRootView()
-                .frame(minWidth: 840, minHeight: 560)
+                .frame(minHeight: 480)
         )
-        view.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
+        view.frame = NSRect(x: 0, y: 0, width: 668, height: 560)
         view.autoresizingMask = [.width, .height]
         return view
     }

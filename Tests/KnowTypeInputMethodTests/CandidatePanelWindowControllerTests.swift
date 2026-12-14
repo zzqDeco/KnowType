@@ -707,6 +707,123 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testHideInvokesPrepareForHideAndCleansUpContentViewSpinners() {
+        let contentView = FakeCandidatePanelContentRenderer()
+        let window = FakeCandidatePanelWindow()
+        let controller = CandidatePanelWindowController(
+            screenProvider: fakeScreenProvider(),
+            contentView: contentView,
+            layoutEngine: layoutEngine(),
+            makePanel: { _ in window }
+        )
+
+        controller.update(
+            state: visibleState(anchor: CGRect(x: 100, y: 400, width: 0, height: 18)),
+            locale: .zhCN
+        )
+        controller.hide()
+
+        XCTAssertEqual(contentView.prepareForHideCount, 1)
+        XCTAssertEqual(window.orderOutCount, 1)
+
+        // Verify real CandidatePanelContentView stops spinners cleanly on prepareForHide and update.
+        let realView = CandidatePanelContentView(appearance: .native)
+        let spinnerModel = CandidatePanelRenderModel(
+            title: "候选",
+            previewText: nil,
+            rows: [
+                CandidatePanelRenderRow(
+                    kind: .aiRecommendation,
+                    selection: nil,
+                    shortcutLabel: nil,
+                    text: "",
+                    isSelected: false,
+                    isEnabled: false,
+                    visualRole: .aiRecommendation,
+                    accessory: .spinner,
+                    accessibilityLabel: "AI 状态，AI 推荐中"
+                )
+            ]
+        )
+        let layoutPlan = CandidatePanelLayoutPlan(
+            orientation: .vertical,
+            verticalPlacement: .visualBelowCaret,
+            panelSize: CGSize(width: 220, height: 34),
+            panelOrigin: .zero,
+            contentInsets: CandidatePanelLayoutInsets(top: 4, left: 5, bottom: 4, right: 5),
+            itemSpacing: 2,
+            items: [
+                CandidatePanelLayoutItem(
+                    rowIndex: 0,
+                    frame: CGRect(x: 5, y: 4, width: 210, height: 26),
+                    textWidthLimit: 180,
+                    isTruncated: false
+                )
+            ]
+        )
+        realView.update(model: spinnerModel, layoutPlan: layoutPlan)
+        realView.prepareForHide()
+        realView.update(model: rawRenderModel(), layoutPlan: layoutPlan)
+        XCTAssertTrue(realView.allDescendants().compactMap { $0 as? NSProgressIndicator }.isEmpty)
+    }
+
+    func testCachingTextMeasurerHashesKeysAndEnforcesBounds() {
+        final class CountingMeasurer: CandidatePanelTextMeasuring {
+            var textCalls = 0
+            var shortcutCalls = 0
+
+            func textWidth(for row: CandidatePanelRenderRow) -> CGFloat {
+                textCalls += 1
+                return CGFloat(row.text.count * 10)
+            }
+
+            func shortcutWidth(for label: String) -> CGFloat {
+                shortcutCalls += 1
+                return CGFloat(label.count * 8)
+            }
+        }
+
+        let base = CountingMeasurer()
+        let measurer = CachingCandidatePanelTextMeasurer(base: base)
+
+        let firstRow = CandidatePanelRenderRow(
+            kind: .prefixCandidate,
+            shortcutLabel: "1",
+            text: "secret-0",
+            isSelected: false,
+            visualRole: .lockedPrefix
+        )
+        XCTAssertEqual(measurer.textWidth(for: firstRow), 80)
+        XCTAssertEqual(measurer.textWidth(for: firstRow), 80)
+        XCTAssertEqual(base.textCalls, 1)
+
+        for index in 1...(CachingCandidatePanelTextMeasurer.maxTextWidthEntries + 10) {
+            let row = CandidatePanelRenderRow(
+                kind: .prefixCandidate,
+                shortcutLabel: "1",
+                text: "secret-\(index)",
+                isSelected: false,
+                visualRole: .lockedPrefix
+            )
+            _ = measurer.textWidth(for: row)
+        }
+        XCTAssertEqual(measurer.cachedTextWidthCount, CachingCandidatePanelTextMeasurer.maxTextWidthEntries)
+        // First entry was evicted once cache exceeded 256.
+        let callsBeforeRequery = base.textCalls
+        _ = measurer.textWidth(for: firstRow)
+        XCTAssertEqual(base.textCalls, callsBeforeRequery + 1)
+
+        XCTAssertEqual(measurer.shortcutWidth(for: "s0"), 16)
+        XCTAssertEqual(measurer.shortcutWidth(for: "s0"), 16)
+        XCTAssertEqual(base.shortcutCalls, 1)
+
+        for index in 1...(CachingCandidatePanelTextMeasurer.maxShortcutWidthEntries + 10) {
+            _ = measurer.shortcutWidth(for: "s\(index)")
+        }
+        XCTAssertEqual(measurer.cachedShortcutWidthCount, CachingCandidatePanelTextMeasurer.maxShortcutWidthEntries)
+    }
+
     private func fakeScreenProvider() -> FakeCandidatePanelScreenProvider {
         FakeCandidatePanelScreenProvider(screens: fakeScreens())
     }
@@ -808,6 +925,7 @@ private final class FakeCandidatePanelContentRenderer: CandidatePanelContentRend
     weak var interactionHandler: CandidatePanelContentInteractionHandling?
     private(set) var models: [CandidatePanelRenderModel] = []
     private(set) var layoutPlans: [CandidatePanelLayoutPlan] = []
+    private(set) var prepareForHideCount = 0
     private let operationLog: CandidatePanelWindowOperationLog?
 
     init(operationLog: CandidatePanelWindowOperationLog? = nil) {
@@ -818,6 +936,11 @@ private final class FakeCandidatePanelContentRenderer: CandidatePanelContentRend
         operationLog?.events.append("contentUpdate")
         models.append(model)
         layoutPlans.append(layoutPlan)
+    }
+
+    func prepareForHide() {
+        operationLog?.events.append("prepareForHide")
+        prepareForHideCount += 1
     }
 }
 

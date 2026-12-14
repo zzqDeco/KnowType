@@ -122,6 +122,17 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
     }
 
     @discardableResult
+    func recordNativeDeleteBackward(snapshot: ConversionEngineSnapshot) -> InputCompositionStateSnapshot {
+        deleteCountBeforeCommit += 1
+        if !snapshot.rawInput.isEmpty, rawInput != snapshot.rawInput {
+            rawInput = snapshot.rawInput
+            compositionBuffer.updateRawInput(rawInput)
+        }
+        rawRevision += 1
+        return currentSnapshot()
+    }
+
+    @discardableResult
     func incrementCompositionIDForAnchorReset() -> InputCompositionStateSnapshot {
         compositionID += 1
         return currentSnapshot()

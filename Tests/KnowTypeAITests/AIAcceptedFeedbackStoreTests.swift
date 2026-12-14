@@ -1,4 +1,6 @@
 import Foundation
+import KnowTypeCore
+import KnowTypeProviders
 import XCTest
 @testable import KnowTypeAI
 
@@ -398,6 +400,204 @@ final class AIAcceptedFeedbackStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: feedbackHistoryURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: feedbackSummaryURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: feedbackMirrorURL.path))
+    }
+
+    func testFeedbackStoreSlidingWindowCapsRecordsAndCompactsOnDisk() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let historyURL = directory.appendingPathComponent("accepted-ai-feedback.jsonl")
+        let summaryURL = directory.appendingPathComponent("accepted-ai-feedback-summary.json")
+        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_FEEDBACK.md")
+        let store = AIAcceptedFeedbackStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            summaryDelayNanoseconds: 0,
+            maxRecordCount: 3
+        )
+
+        for index in 1...5 {
+            await store.recordAcceptedFeedback(
+                AIAcceptedFeedbackRecord(
+                    acceptID: UUID(),
+                    schemaID: "pinyin_simp",
+                    provider: "test-provider",
+                    contextVersion: "ctx",
+                    acceptedTextHash: "hash-\(index)",
+                    deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 4)],
+                    deletedTexts: ["删除词\(index)"],
+                    deletedVisibleCharacterCount: 4,
+                    deletedRatio: 0.5,
+                    strength: .strong,
+                    reason: "delete_idle"
+                )
+            )
+        }
+
+        XCTAssertEqual(store.allRecords().map(\.acceptedTextHash), ["hash-3", "hash-4", "hash-5"])
+        let diskLines = splitJSONLLines(in: try Data(contentsOf: historyURL))
+        XCTAssertEqual(diskLines.count, 3)
+        let reloaded = AIAcceptedFeedbackStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            summaryDelayNanoseconds: 0,
+            maxRecordCount: 3
+        )
+        XCTAssertEqual(reloaded.allRecords().map(\.acceptedTextHash), ["hash-3", "hash-4", "hash-5"])
+    }
+
+    func testFeedbackStoreReloadsCrossProcessAppendsPreservesUnicodeSeparatorsAndHandlesMissingTrailingNewline() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let historyURL = directory.appendingPathComponent("accepted-ai-feedback.jsonl")
+        let summaryURL = directory.appendingPathComponent("accepted-ai-feedback-summary.json")
+        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_FEEDBACK.md")
+
+        let first = AIAcceptedFeedbackRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "first",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 8)],
+            deletedTexts: ["保留\u{2028}分隔\u{2029}符\u{0085}"],
+            deletedVisibleCharacterCount: 8,
+            deletedRatio: 0.5,
+            strength: .medium,
+            reason: "delete_idle"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        // Write without trailing 0x0A.
+        try encoder.encode(first).write(to: historyURL, options: .atomic)
+
+        let storeA = AIAcceptedFeedbackStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            summaryDelayNanoseconds: 0
+        )
+        let storeB = AIAcceptedFeedbackStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            summaryDelayNanoseconds: 0
+        )
+        XCTAssertEqual(storeA.allRecords().first?.deletedTexts, ["保留\u{2028}分隔\u{2029}符\u{0085}"])
+
+        await storeA.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: UUID(),
+                schemaID: "pinyin_simp",
+                provider: "test-provider",
+                contextVersion: "ctx",
+                acceptedTextHash: "second",
+                deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 4)],
+                deletedTexts: ["第二条"],
+                deletedVisibleCharacterCount: 3,
+                deletedRatio: 0.5,
+                strength: .medium,
+                reason: "delete_idle"
+            )
+        )
+        // StoreB had stale in-memory state; appending must reload disk history and preserve both first & second.
+        await storeB.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: UUID(),
+                schemaID: "pinyin_simp",
+                provider: "test-provider",
+                contextVersion: "ctx",
+                acceptedTextHash: "third",
+                deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 4)],
+                deletedTexts: ["第三条"],
+                deletedVisibleCharacterCount: 3,
+                deletedRatio: 0.5,
+                strength: .medium,
+                reason: "delete_idle"
+            )
+        )
+
+        XCTAssertEqual(storeB.allRecords().map(\.acceptedTextHash), ["first", "second", "third"])
+        XCTAssertEqual(storeB.snapshot()?.summary.feedbackCount, 3)
+    }
+
+    func testFeedbackSummaryReplacementPatternsKeepsLatestEightUniqueInChronologicalOrder() async {
+        let store = AIAcceptedFeedbackStore.inMemory()
+        let pairs: [(String, String)] = [
+            ("旧词一", "新词一"),
+            ("旧词二", "新词二"),
+            ("旧词一", "新词一"), // repeated earlier pattern -> refreshed to newer recency
+            ("旧词三", "新词三"),
+            ("旧词四", "新词四"),
+            ("旧词五", "新词五"),
+            ("旧词六", "新词六"),
+            ("旧词七", "新词七"),
+            ("旧词八", "新词八"),
+            ("旧词九", "新词九")
+        ]
+        for (deleted, replacement) in pairs {
+            await store.recordAcceptedFeedback(
+                AIAcceptedFeedbackRecord(
+                    acceptID: UUID(),
+                    schemaID: "pinyin_simp",
+                    provider: "test-provider",
+                    contextVersion: "ctx",
+                    acceptedTextHash: UUID().uuidString,
+                    deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: deleted.count)],
+                    deletedTexts: [deleted],
+                    deletedVisibleCharacterCount: deleted.count,
+                    deletedRatio: 0.5,
+                    strength: .medium,
+                    replacementText: replacement,
+                    reason: "replacement_commit"
+                )
+            )
+        }
+
+        XCTAssertEqual(
+            store.snapshot()?.summary.replacementPatterns,
+            [
+                "旧词一 -> 新词一",
+                "旧词三 -> 新词三",
+                "旧词四 -> 新词四",
+                "旧词五 -> 新词五",
+                "旧词六 -> 新词六",
+                "旧词七 -> 新词七",
+                "旧词八 -> 新词八",
+                "旧词九 -> 新词九"
+            ]
+        )
+    }
+
+    func testFeedbackRenderContextMarkdownStaysWithinUTF8ByteBudgetForMultibyteText() throws {
+        let summary = AIAcceptedFeedbackSummary(
+            generatedAt: Date(timeIntervalSince1970: 0),
+            historyHash: "hash",
+            feedbackCount: 50,
+            strongCount: 30,
+            avoidTerms: (0..<24).map { "多字节避免词👨‍👩‍👧‍👦\($0)" + String(repeating: "冗", count: 40) },
+            styleAdjustments: (0..<8).map { "风格调整建议\($0)：" + String(repeating: "简洁", count: 60) },
+            replacementPatterns: (0..<8).map {
+                "旧表达\($0)" + String(repeating: "长", count: 40) + " -> 新表达\($0)" + String(repeating: "短", count: 40)
+            },
+            sourceSummary: (0..<10).map { "accepted-ai-feedback-summary-\($0): " + String(repeating: "字", count: 50) }
+        )
+
+        let markdown = AIAcceptedFeedbackStore.renderContextMarkdown(summary)
+        XCTAssertLessThanOrEqual(Data(markdown.utf8).count, AIRequestBudget.feedback)
+        XCTAssertTrue(markdown.hasSuffix("\n"))
+        XCTAssertNoThrow(
+            try ProviderRequestBudget.validate(
+                LLMRequest(
+                    task: .continuation,
+                    lockedPrefix: "测试前缀",
+                    rawInput: "jixu",
+                    locale: .mixed,
+                    contextDocuments: ["AI_FEEDBACK.md": markdown]
+                )
+            )
+        )
     }
 
     private func temporaryDirectory() -> URL {

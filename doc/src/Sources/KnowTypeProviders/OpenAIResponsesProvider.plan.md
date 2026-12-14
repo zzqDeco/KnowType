@@ -15,15 +15,17 @@ provider interface.
 
 - The adapter maps task-specific prompts into a non-streaming Responses request.
 - It requires completed output, skips reasoning and other non-message items,
-  traverses every message and `output_text` content item, and decodes the
-  concatenated text once.
+  traverses every message and `output_text` content item, falls through to
+  top-level `output_text` when `output` is absent or JSON `null`, and decodes
+  the concatenated text once.
 - Any refusal, incomplete response, or incomplete message is rejected before
   structured decoding, even if an earlier text item looks parseable.
-- Requests prefer `text.format.type=json_schema` with `strict=true`.
-- If an OpenAI-compatible Responses runtime rejects only `json_schema`, fallback
-  retries once with `text.format.type=json_object`.
-- If the runtime rejects the Responses `text` field itself, fallback retries once
-  without `text.format` and relies on the prompt plus strict local decoding.
+- Requests use dynamic `max_output_tokens` from
+  `LLMOutputContract.maxOutputTokens(for:)` and cascade through
+  `.jsonSchema -> .jsonObject -> .promptOnly` (omitting `text` in `.promptOnly`).
+- HTTP 404 and model-not-found errors invalidate any cached discovered model ID
+  without retrying in place, and HTTP 200 non-JSON responses map to
+  `ProviderError.invalidResponse`.
 
 ## Tests
 

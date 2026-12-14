@@ -540,6 +540,143 @@ final class RimeConversionEngineTests: XCTestCase {
         XCTAssertFalse(RimeConversionEngine.prewarmNativeSession(configuration: nil))
     }
 
+    func testPrewarmCachesAndReusesSessionOnMatchingForegroundCreation() throws {
+        let fileManager = FileManager.default
+        let root = temporaryDirectory(name: "rime-prewarm-cache-reuse")
+        defer {
+            try? fileManager.removeItem(at: root)
+        }
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-librime.dylib"),
+            sharedDataURL: root.appendingPathComponent("share", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user", isDirectory: true),
+            logURL: root.appendingPathComponent("logs", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let counterLock = NSLock()
+        nonisolated(unsafe) var nextTag = 1
+        nonisolated(unsafe) var destroyedTags: [Int] = []
+
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { _ in
+                counterLock.lock()
+                defer { counterLock.unlock() }
+                let tag = nextTag
+                nextTag += 1
+                return OpaquePointer(bitPattern: tag)
+            },
+            destroy: { pointer in
+                counterLock.lock()
+                defer { counterLock.unlock() }
+                destroyedTags.append(Int(bitPattern: pointer))
+            }
+        ) {
+            XCTAssertTrue(RimeConversionEngine.prewarmNativeSession(configuration: configuration))
+            let afterPrewarm = NativeRimeSession.prewarmMetricsForTesting()
+            XCTAssertEqual(afterPrewarm.sessionCreateCalls, 1)
+            XCTAssertEqual(afterPrewarm.prewarmCacheHits, 0)
+            XCTAssertTrue(afterPrewarm.hasCachedSession)
+            XCTAssertTrue(destroyedTags.isEmpty)
+
+            let firstForeground = NativeRimeSession.createForeground(configuration: configuration)
+            guard case .created(let claimedSession) = firstForeground else {
+                XCTFail("Expected foreground creation to claim cached prewarmed session")
+                return
+            }
+            let afterFirstClaim = NativeRimeSession.prewarmMetricsForTesting()
+            XCTAssertEqual(afterFirstClaim.sessionCreateCalls, 1)
+            XCTAssertEqual(afterFirstClaim.prewarmCacheHits, 1)
+            XCTAssertFalse(afterFirstClaim.hasCachedSession)
+            XCTAssertTrue(destroyedTags.isEmpty)
+
+            let secondForeground = NativeRimeSession.createForeground(configuration: configuration)
+            guard case .created(let secondSession) = secondForeground else {
+                XCTFail("Expected second foreground creation to create a new session")
+                return
+            }
+            XCTAssertFalse(claimedSession === secondSession)
+            let afterSecondClaim = NativeRimeSession.prewarmMetricsForTesting()
+            XCTAssertEqual(afterSecondClaim.sessionCreateCalls, 2)
+            XCTAssertEqual(afterSecondClaim.prewarmCacheHits, 1)
+        }
+        XCTAssertEqual(destroyedTags.sorted(), [1, 2])
+    }
+
+    func testDefaultUserDBTextSnapshotProviderReadsSnapshotWithoutCreatingNativeSession() async throws {
+        let fileManager = FileManager.default
+        let root = temporaryDirectory(name: "rime-userdb-no-session")
+        defer {
+            try? fileManager.removeItem(at: root)
+        }
+        let sharedData = root.appendingPathComponent("share", isDirectory: true)
+        let userData = root.appendingPathComponent("user", isDirectory: true)
+        let customSync = root.appendingPathComponent("Rime Sync", isDirectory: true)
+        let installationSync = customSync.appendingPathComponent("mac-local", isDirectory: true)
+        let logs = root.appendingPathComponent("logs", isDirectory: true)
+        try fileManager.createDirectory(at: sharedData, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: userData, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: installationSync, withIntermediateDirectories: true)
+        try """
+        installation_id: "mac-local" # machine id
+        sync_dir: "\(customSync.path)" # shared snapshots
+        """.write(
+            to: userData.appendingPathComponent("installation.yaml"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try """
+        schema:
+          schema_id: custom_schema
+        translator:
+          dictionary: fallback_dict
+          user_dict: "custom_user_dict" # custom dict comment
+        reverse_lookup:
+          dictionary: stroke
+        """.write(
+            to: sharedData.appendingPathComponent("custom_schema.schema.yaml"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let snapshotURL = installationSync.appendingPathComponent("custom_user_dict.userdb.txt")
+        try "ceshi\t测试\tc=8 d=0\n".write(to: snapshotURL, atomically: true, encoding: .utf8)
+
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-librime.dylib"),
+            sharedDataURL: sharedData,
+            userDataURL: userData,
+            logURL: logs,
+            schemaID: "custom_schema"
+        )
+        NativeRimeSession.resetPrewarmStateForTesting()
+        let provider = RimeUserDBTextSnapshotProvider(
+            configuration: configuration
+        )
+
+        let snapshot = try await provider.userDBTextSnapshot(schemaID: "custom_schema")
+        let metrics = NativeRimeSession.prewarmMetricsForTesting()
+
+        XCTAssertEqual(snapshot.fileURL.standardizedFileURL.path, snapshotURL.standardizedFileURL.path)
+        XCTAssertTrue(snapshot.content.contains("测试"))
+        XCTAssertEqual(metrics.sessionCreateCalls, 0)
+        XCTAssertFalse(fileManager.fileExists(atPath: logs.path))
+    }
+
+    func testNativeRawInputMirrorClearsWhenUnhandledNativeActionHasNoComposition() {
+        let emptyResult = ConversionEngineResult(
+            handled: false,
+            snapshot: ConversionEngineSnapshot(rawInput: "", preedit: "", engineName: "rime-native")
+        )
+
+        XCTAssertEqual(
+            NativeRawInputMirrorPolicy.updatedMirror(
+                current: "stale",
+                key: .space,
+                result: emptyResult
+            ),
+            ""
+        )
+    }
+
     func testNativeRimePrewarmKeepsFirstProcessUsableWhenArtifactsAreAvailable() throws {
         let environment = ["KNOWTYPE_RIME_ENABLED": "1"]
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
@@ -552,7 +689,10 @@ final class RimeConversionEngineTests: XCTestCase {
         // librime keeps process-global state after a session is destroyed, so do
         // not remove this sandbox before the test process exits.
 
+        NativeRimeSession.resetPrewarmStateForTesting()
         XCTAssertTrue(RimeConversionEngine.prewarmNativeSession(configuration: configuration))
+        XCTAssertEqual(NativeRimeSession.prewarmMetricsForTesting().sessionCreateCalls, 1)
+        XCTAssertTrue(NativeRimeSession.prewarmMetricsForTesting().hasCachedSession)
 
         var engine = RimeConversionEngine(
             traditionalInputEngine: TraditionalInputEngine(),
@@ -562,6 +702,10 @@ final class RimeConversionEngineTests: XCTestCase {
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
         }
+        let metricsAfterFirstKey = NativeRimeSession.prewarmMetricsForTesting()
+        XCTAssertEqual(metricsAfterFirstKey.sessionCreateCalls, 1)
+        XCTAssertEqual(metricsAfterFirstKey.prewarmCacheHits, 1)
+        XCTAssertFalse(metricsAfterFirstKey.hasCachedSession)
         XCTAssertTrue(engine.process(.text("i")).handled)
         XCTAssertFalse(engine.snapshot.candidates.isEmpty)
     }
@@ -746,6 +890,129 @@ final class RimeConversionEngineTests: XCTestCase {
         XCTAssertTrue(engine.snapshot.candidates.isEmpty)
         XCTAssertEqual(engine.snapshot.engineName, "rime-raw-bypass")
     }
+
+    func testPrewarmReplacementDestroysSupersededBoxPointerExactlyOnce() throws {
+        let root = temporaryDirectory(name: "rime-prewarm-single-owner")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configA = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-a.dylib"),
+            sharedDataURL: root.appendingPathComponent("share-a", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user-a", isDirectory: true),
+            logURL: root.appendingPathComponent("logs-a", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let configB = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-b.dylib"),
+            sharedDataURL: root.appendingPathComponent("share-b", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user-b", isDirectory: true),
+            logURL: root.appendingPathComponent("logs-b", isDirectory: true),
+            schemaID: "luna_pinyin"
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var nextTag = 100
+        nonisolated(unsafe) var destroyedTags: [Int] = []
+
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { _ in
+                lock.lock()
+                defer { lock.unlock() }
+                let tag = nextTag
+                nextTag += 1
+                return OpaquePointer(bitPattern: tag)
+            },
+            destroy: { pointer in
+                lock.lock()
+                defer { lock.unlock() }
+                destroyedTags.append(Int(bitPattern: pointer))
+            }
+        ) {
+            XCTAssertTrue(NativeRimeSession.prewarm(configuration: configA))
+            // Second prewarm with different configuration replaces cached box and destroys old pointer once.
+            XCTAssertTrue(NativeRimeSession.prewarm(configuration: configB))
+            // Claiming cached box transfers ownership to NativeRimeSession without destroying it yet.
+            guard case .created(let claimed) = NativeRimeSession.createForeground(configuration: configB) else {
+                XCTFail("Expected foreground session")
+                return
+            }
+            _ = claimed
+        }
+
+        XCTAssertEqual(destroyedTags.sorted(), [100, 101])
+    }
+
+    func testUserDBSnapshotProviderIgnoresNestedDictionaryKeysInsideTranslatorSubBlocks() async throws {
+        let fileManager = FileManager.default
+        let root = temporaryDirectory(name: "rime-translator-indent")
+        defer { try? fileManager.removeItem(at: root) }
+        let sharedData = root.appendingPathComponent("share", isDirectory: true)
+        let userData = root.appendingPathComponent("user", isDirectory: true)
+        let syncDir = userData.appendingPathComponent("sync/mac-local", isDirectory: true)
+        let logs = root.appendingPathComponent("logs", isDirectory: true)
+        try fileManager.createDirectory(at: sharedData, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: syncDir, withIntermediateDirectories: true)
+        try """
+        installation_id: mac-local
+        """.write(
+            to: userData.appendingPathComponent("installation.yaml"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try """
+        schema:
+          schema_id: nested_schema
+        translator:
+          comment_format:
+            dictionary: wrong_nested_dict
+            user_dict: wrong_nested_user_dict
+          dictionary: real_top_dict
+          nested_after:
+            user_dict: wrong_after_user_dict
+        """.write(
+            to: sharedData.appendingPathComponent("nested_schema.schema.yaml"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let expectedURL = syncDir.appendingPathComponent("real_top_dict.userdb.txt")
+        try "ceshi\t测试\t5\n".write(to: expectedURL, atomically: true, encoding: .utf8)
+
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-librime.dylib"),
+            sharedDataURL: sharedData,
+            userDataURL: userData,
+            logURL: logs,
+            schemaID: "nested_schema"
+        )
+        let provider = RimeUserDBTextSnapshotProvider(configuration: configuration)
+        let snapshot = try await provider.userDBTextSnapshot(schemaID: "nested_schema")
+        XCTAssertEqual(snapshot.fileURL.lastPathComponent, "real_top_dict.userdb.txt")
+    }
+
+    func testMaintenanceServiceCoalescesConcurrentIdleSyncCalls() async throws {
+        let provider = DelayedSyncSnapshotProvider(delayNanoseconds: 80_000_000)
+        let service = RimeMaintenanceService(snapshotProvider: provider)
+        let now = Date()
+        let lastInputAt = now.addingTimeInterval(-120)
+        let policy = RimeMaintenancePolicy(idleInterval: 60, minimumSyncInterval: 600)
+
+        async let first = service.syncUserDataIfIdle(
+            schemaID: "pinyin_simp",
+            lastInputAt: lastInputAt,
+            now: now,
+            policy: policy
+        )
+        async let second = service.syncUserDataIfIdle(
+            schemaID: "pinyin_simp",
+            lastInputAt: lastInputAt,
+            now: now,
+            policy: policy
+        )
+        let (firstResult, secondResult) = try await (first, second)
+
+        XCTAssertEqual(firstResult.schemaID, "pinyin_simp")
+        XCTAssertEqual(secondResult.schemaID, "pinyin_simp")
+        let syncCalls = await provider.syncCount
+        XCTAssertEqual(syncCalls, 1)
+    }
 }
 
 private func temporaryDirectory(name: String) -> URL {
@@ -813,6 +1080,33 @@ private actor CountingSyncSnapshotProvider: RimeUserDBTextSnapshotSyncProviding 
             schemaID: schemaID,
             fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
             content: content
+        )
+    }
+}
+
+private actor DelayedSyncSnapshotProvider: RimeUserDBTextSnapshotSyncProviding {
+    private let delayNanoseconds: UInt64
+    private(set) var syncCount = 0
+
+    init(delayNanoseconds: UInt64) {
+        self.delayNanoseconds = delayNanoseconds
+    }
+
+    func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
+        RimeUserDBTextSnapshot(
+            schemaID: schemaID,
+            fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
+            content: "existing\t已有\t1\n"
+        )
+    }
+
+    func syncedUserDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
+        syncCount += 1
+        try? await Task.sleep(nanoseconds: delayNanoseconds)
+        return RimeUserDBTextSnapshot(
+            schemaID: schemaID,
+            fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
+            content: "synced\t同步\t2\n"
         )
     }
 }

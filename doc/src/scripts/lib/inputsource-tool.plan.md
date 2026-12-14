@@ -30,6 +30,10 @@ repair scripts.
 - Shell scripts should source `inputsource-ids.sh` instead of hardcoding the
   active input-source id, legacy cleanup ids, connection
   name, or fallback keyboard id.
+- When `KNOWTYPE_INPUTSOURCE_TOOL` points to a prebuilt executable (such as on a
+  read-only DMG volume), `knowtype_inputsource_tool` validates that it is
+  executable without invoking `codesign --force`. Signing applies only to
+  freshly built helpers inside the SwiftPM build branch.
 - Failure messages should point users toward diagnostics and manual acceptance
   rather than claiming typing behavior was proven.
 

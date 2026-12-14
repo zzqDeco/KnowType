@@ -10,15 +10,16 @@ knowtype_inputsource_tool() {
     local bin_dir
     bin_dir="$(swift build --package-path "$root_dir" --configuration "$configuration" --show-bin-path 2>/dev/null)"
     tool_path="$bin_dir/knowtype-inputsource-tool"
-  fi
-
-  if [[ ! -x "$tool_path" ]]; then
+    if [[ ! -x "$tool_path" ]]; then
+      echo "error: KnowType input-source helper is missing or not executable: $tool_path" >&2
+      return 1
+    fi
+    if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+      codesign --force --sign "$CODESIGN_IDENTITY" "$tool_path" >/dev/null
+    fi
+  elif [[ ! -x "$tool_path" ]]; then
     echo "error: KnowType input-source helper is missing or not executable: $tool_path" >&2
     return 1
-  fi
-
-  if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-    codesign --force --sign "$CODESIGN_IDENTITY" "$tool_path" >/dev/null
   fi
 
   printf '%s\n' "$tool_path"

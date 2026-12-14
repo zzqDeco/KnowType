@@ -44,10 +44,15 @@ public struct FileUserSelectionHistoryStore: UserSelectionHistoryStoring {
     }
 
     public func loadHistory(maxEntries: Int = 64) throws -> [String] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return []
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch {
+            if isMissingFileError(error) {
+                return []
+            }
+            throw error
         }
-        let data = try Data(contentsOf: fileURL)
         if let file = try? JSONDecoder().decode(UserSelectionHistoryFile.self, from: data) {
             return sanitized(file.history, maxEntries: maxEntries)
         }
@@ -118,10 +123,34 @@ public final class UserSelectionHistoryPersistence: @unchecked Sendable {
         store: any UserSelectionHistoryStoring,
         maxEntries: Int
     ) {
-        let diskHistory = (try? store.loadHistory(maxEntries: maxEntries)) ?? []
+        let diskHistory: [String]
+        do {
+            diskHistory = try store.loadHistory(maxEntries: maxEntries)
+        } catch {
+            guard isMissingFileError(error) else {
+                return
+            }
+            diskHistory = []
+        }
         let merged = sanitized(diskHistory + [selection], maxEntries: maxEntries)
         try? store.saveHistory(merged, maxEntries: maxEntries)
     }
+}
+
+private func isMissingFileError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain,
+       nsError.code == NSFileReadNoSuchFileError {
+        return true
+    }
+    if nsError.domain == NSPOSIXErrorDomain,
+       nsError.code == Int(ENOENT) {
+        return true
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+        return isMissingFileError(underlying)
+    }
+    return false
 }
 
 private func sanitized(_ history: [String], maxEntries: Int) -> [String] {

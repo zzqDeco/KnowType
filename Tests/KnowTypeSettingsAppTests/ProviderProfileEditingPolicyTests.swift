@@ -315,4 +315,39 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
         draft.baseURL = "https://example.com/v1?runtime=compatible"
         XCTAssertTrue(ProviderProfileEditingPolicy.validate(draft).isEmpty)
     }
+
+    func testCanReuseExistingSecretRequiresNonNilExistingSecretName() {
+        let nilSecretExisting = ProviderProfile(
+            id: "local",
+            displayName: "Local",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "",
+            secretName: nil
+        )
+        XCTAssertFalse(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: nilSecretExisting,
+                existingProfile: nilSecretExisting
+            )
+        )
+
+        var existingWithSecret = nilSecretExisting
+        existingWithSecret.secretName = "knowtype.provider.local.credential.00000000-0000-0000-0000-000000000001"
+        XCTAssertTrue(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: existingWithSecret,
+                existingProfile: existingWithSecret
+            )
+        )
+
+        var draftClearedSecret = existingWithSecret
+        draftClearedSecret.secretName = nil
+        XCTAssertFalse(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: draftClearedSecret,
+                existingProfile: existingWithSecret
+            )
+        )
+    }
 }

@@ -13,10 +13,11 @@ actions.
 
 ## Behavior Notes
 
-- `Option + .` toggles process-wide punctuation language while text mode is Chinese.
-- `Option + /` toggles process-wide Chinese/ASCII text mode.
+- `Option + .` (exact `[.option]` modifier) toggles process-wide punctuation language while text mode is Chinese.
+- `Option + /` (exact `[.option]` modifier) toggles process-wide Chinese/ASCII text mode.
 - `Shift + Space` toggles process-wide half-width/full-width characters.
-- `Option + number` maps to continuation shortcuts.
+- `Option + number` (exact `[.option]` modifier) maps to continuation shortcuts; `Shift + Tab` and backtab (`\u{19}`) are ignored and passed through.
+- Top-row and numeric keypad digit keyCodes (`82...89`, `91`, `92`) both map to `.selectCandidate`.
 - Unrecognized Option-modified letter keys are ignored and passed through to
   the host.
 - Command/Control key-down maps to the explicit `hostShortcut` intent so the

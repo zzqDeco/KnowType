@@ -156,8 +156,7 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
 
     var markedRange: NSRange? {
         let range = client.markedRange()
-        guard range.location != NSNotFound,
-              range.length != NSNotFound else {
+        guard range.safeEndLocation != nil else {
             return nil
         }
         return range
@@ -175,17 +174,47 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
 
     func characterBeforeCaret() -> Character? {
         let range = selectedRange
-        guard range.location != NSNotFound,
-              range.length == 0,
+        guard range.isValidCollapsedRange,
               range.location > 0 else {
             return nil
         }
         let requestedRange = NSRange(location: range.location - 1, length: 1)
-        guard let text = client.attributedSubstring(from: requestedRange)?.string,
-              (text as NSString).length == 1 else {
+        guard let text = client.attributedSubstring(from: requestedRange)?.string else {
             return nil
         }
+        let nsText = text as NSString
+        guard nsText.length == 1 else {
+            return nil
+        }
+        let codeUnit = nsText.character(at: 0)
+        if Self.isUTF16LeadSurrogate(codeUnit) {
+            return nil
+        }
+        if Self.isUTF16TrailSurrogate(codeUnit) {
+            guard range.location >= 2 else {
+                return nil
+            }
+            let surrogateRange = NSRange(location: range.location - 2, length: 2)
+            guard let surrogateText = client.attributedSubstring(from: surrogateRange)?.string else {
+                return nil
+            }
+            let nsSurrogate = surrogateText as NSString
+            guard nsSurrogate.length == 2,
+                  Self.isUTF16LeadSurrogate(nsSurrogate.character(at: 0)),
+                  Self.isUTF16TrailSurrogate(nsSurrogate.character(at: 1)) else {
+                return nil
+            }
+            return surrogateText.last
+        }
         return text.first
+    }
+
+    private static func isUTF16LeadSurrogate(_ codeUnit: unichar) -> Bool {
+        (0xD800...0xDBFF).contains(codeUnit)
+    }
+
+    private static func isUTF16TrailSurrogate(_ codeUnit: unichar) -> Bool {
+        (0xDC00...0xDFFF).contains(codeUnit)
     }
 
     func setMarkedText(
