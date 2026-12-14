@@ -101,7 +101,7 @@ fi
 cp "$BIN_DIR/libKnowTypePreferencePane.dylib" "$FRAMEWORKS_DIR/"
 copy_swiftpm_resource_bundle "KnowType_KnowTypeSettingsUI.bundle"
 copy_swiftpm_resource_bundle "KnowType_KnowTypeCore.bundle"
-xcrun clang -bundle -x c /dev/null \
+xcrun clang -bundle -mmacosx-version-min=13.0 -x c /dev/null \
   -o "$MACOS_DIR/KnowTypePreferencePane" \
   -L"$FRAMEWORKS_DIR" \
   -lKnowTypePreferencePane \
@@ -113,7 +113,7 @@ chmod +x "$MACOS_DIR/KnowTypePreferencePane"
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F '"' '/Apple Development/ { print $2; exit }')"
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F '"' '/Apple Development/ { print $2; exit }' || true)"
 fi
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 codesign --force --deep --sign "$SIGN_IDENTITY" "$PANE_DIR" >/dev/null

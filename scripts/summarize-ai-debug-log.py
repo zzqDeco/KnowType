@@ -126,9 +126,10 @@ def summarize(path: Path, sample_limit: int) -> tuple[int, str]:
         )
 
     lines.append("transportSamples:")
-    for sample in cancellation_samples[-sample_limit:]:
+    selected_samples = cancellation_samples[-sample_limit:] if sample_limit > 0 else []
+    for sample in selected_samples:
         lines.append("  " + " ".join(f"{key}={value}" for key, value in sample.items()))
-    if not cancellation_samples:
+    if not selected_samples:
         lines.append("  none")
 
     return 0, "\n".join(lines) + "\n"

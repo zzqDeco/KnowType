@@ -856,8 +856,6 @@ knowtype_create_install_backup() {
   local backup_id
   backup_id="${backup_timestamp}-0000-${version_component}-${build_component}"
   backup_dir="$backup_root/$backup_id"
-  KNOWTYPE_CREATED_BACKUP_ID="$backup_id"
-  KNOWTYPE_CREATED_BACKUP_DIR="$backup_dir"
 
   if [[ "$dry_run" == "1" ]]; then
     echo "[dry-run] Would create install backup: $backup_dir"
@@ -890,8 +888,6 @@ knowtype_create_install_backup() {
     echo "error: failed to allocate a unique KnowType backup directory" >&2
     return 1
   fi
-  KNOWTYPE_CREATED_BACKUP_ID="$backup_id"
-  KNOWTYPE_CREATED_BACKUP_DIR="$backup_dir"
 
   local stage_root
   if ! stage_root="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-backup-create.XXXXXX")"; then
@@ -990,7 +986,8 @@ knowtype_create_install_backup() {
     return 1
   fi
 
-  KNOWTYPE_JSON_PAYLOAD="$(
+  local manifest_json=""
+  if ! manifest_json="$(
     KNOWTYPE_BACKUP_ID="$backup_id" \
     KNOWTYPE_BACKUP_CREATED_AT="$(knowtype_iso_timestamp)" \
     KNOWTYPE_BACKUP_VERSION="$app_short_version" \
@@ -1039,8 +1036,15 @@ payload = {
 }
 print(json.dumps(payload, ensure_ascii=False))
 PY
-  )" knowtype_write_json_file "$backup_dir/manifest.json" env
+  )" || ! KNOWTYPE_JSON_PAYLOAD="$manifest_json" knowtype_write_json_file "$backup_dir/manifest.json" env; then
+    rm -rf -- "$backup_dir"
+    KNOWTYPE_CREATED_BACKUP_ID=""
+    KNOWTYPE_CREATED_BACKUP_DIR=""
+    return 1
+  fi
 
+  KNOWTYPE_CREATED_BACKUP_ID="$backup_id"
+  KNOWTYPE_CREATED_BACKUP_DIR="$backup_dir"
   echo "Created install backup: $backup_dir"
 }
 

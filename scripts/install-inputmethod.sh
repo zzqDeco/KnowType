@@ -187,6 +187,7 @@ SOURCE_RELEASE_MANIFEST_DIGEST=""
 SOURCE_TEMP_DIR=""
 INPUTSOURCE_TOOL=""
 INSTALL_SUCCEEDED=0
+TARGET_REPLACED=0
 BACKUP_ID=""
 BACKUP_DIR=""
 
@@ -234,11 +235,11 @@ prepare_provider_storage_for_source_bundle() {
     local provider_tool=""
     local output=""
     local status=""
-    provider_tool="$(inputsource_tool_path)"
-    if [[ ! -x "$provider_tool" ]]; then
+    if ! ensure_inputsource_tool; then
       echo "error: provider profile helper is unavailable for provider storage downgrade" >&2
       return 1
     fi
+    provider_tool="$INPUTSOURCE_TOOL"
     if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
       [[ -n "$output" ]] && printf '%s\n' "$output" >&2
       echo "error: provider storage downgrade failed; refusing to install a pre-v2 input method" >&2
@@ -273,7 +274,9 @@ rollback_provider_storage_after_failed_install() {
   if (( PROVIDER_MIGRATION_ATTEMPTED != 1 )); then
     return 0
   fi
-  provider_tool="$(inputsource_tool_path)"
+  if ensure_inputsource_tool; then
+    provider_tool="$INPUTSOURCE_TOOL"
+  fi
   local restored_generation=""
   restored_generation="$(provider_storage_generation_for_bundle "$restored_bundle_path" || true)"
   if [[ "$restored_generation" =~ ^[0-9]+$ ]] && (( restored_generation >= 2 )); then
@@ -326,7 +329,9 @@ reapply_provider_migration_best_effort() {
   local provider_tool=""
   local generation=""
   generation="$(provider_storage_generation_for_bundle "$bundle_path" || true)"
-  provider_tool="$(inputsource_tool_path)"
+  if ensure_inputsource_tool; then
+    provider_tool="$INPUTSOURCE_TOOL"
+  fi
   if [[ -x "$provider_tool" && "$generation" =~ ^[0-9]+$ ]] && (( generation >= 2 )); then
     if ! "$provider_tool" migrate-provider-profiles >/dev/null 2>&1; then
       echo "warning: could not reapply provider migration after artifact rollback was abandoned; rerun the installer" >&2
@@ -335,7 +340,7 @@ reapply_provider_migration_best_effort() {
 }
 
 restore_existing_input_source_after_failed_quiesce() {
-  if (( QUIESCE_STARTED != 1 || INSTALL_SUCCEEDED == 1 || DRY_RUN == 1 )); then
+  if (( QUIESCE_STARTED != 1 || INSTALL_SUCCEEDED == 1 || DRY_RUN == 1 || TARGET_REPLACED == 1 )); then
     return 0
   fi
   if [[ ! -d "$TARGET_PATH" ]]; then
@@ -445,10 +450,15 @@ rollback_failed_install() {
     fi
     rm -rf "$backup_materialized_dir"
     if (( restored_app == 1 )); then
+      TARGET_REPLACED=0
       knowtype_register_launchservices_path "$TARGET_PATH" 0
       restore_existing_input_source_after_failed_quiesce
     fi
   else
+    if (( TARGET_REPLACED == 1 )); then
+      echo "Install failed after replacing $TARGET_PATH without a backup; refusing to register the unverified new input method" >&2
+      return 0
+    fi
     if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
       reapply_provider_migration_best_effort "$TARGET_PATH"
     fi
@@ -458,11 +468,11 @@ rollback_failed_install() {
 
 trap 'rollback_failed_install; cleanup_source_temp' EXIT
 
-inputsource_tool_path() {
+ensure_inputsource_tool() {
   if [[ -z "$INPUTSOURCE_TOOL" ]]; then
-    INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+    INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")" || return 1
   fi
-  printf '%s\n' "$INPUTSOURCE_TOOL"
+  [[ -x "$INPUTSOURCE_TOOL" ]]
 }
 
 require_input_method_host_stopped() {
@@ -544,8 +554,8 @@ stop_provider_profile_writer_hosts() {
 }
 
 switch_away_before_replace() {
-  local tool
-  tool="$(inputsource_tool_path)" || return 0
+  ensure_inputsource_tool || return 0
+  local tool="$INPUTSOURCE_TOOL"
   local args=(
     switch-away
     --prefix "$KNOWTYPE_PARENT_INPUT_SOURCE_ID"
@@ -562,11 +572,12 @@ switch_away_before_replace() {
 
 disable_input_sources_before_replace() {
   local tool output count
-  if ! tool="$(inputsource_tool_path)"; then
+  if ! ensure_inputsource_tool; then
     QUIESCE_DISABLE_STATUS="helper-unavailable"
     echo "warning: input-source helper is unavailable; continuing without pre-install disable" >&2
     return 0
   fi
+  tool="$INPUTSOURCE_TOOL"
 
   if output="$("$tool" disable --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" 2>&1)"; then
     count="$(printf '%s\n' "$output" | awk -F= '/^disabled.count=/{print $2; exit}')"
@@ -656,11 +667,11 @@ migrate_provider_profiles() {
     fi
     return 0
   fi
-  provider_tool="$(inputsource_tool_path)"
-  if [[ ! -x "$provider_tool" ]]; then
+  if ! ensure_inputsource_tool; then
     echo "error: provider profile helper is unavailable for migration" >&2
     return 1
   fi
+  provider_tool="$INPUTSOURCE_TOOL"
   stop_provider_profile_writer_hosts
   PROVIDER_MIGRATION_ATTEMPTED=1
   if ! output="$("$provider_tool" migrate-provider-profiles 2>&1)"; then
@@ -676,10 +687,11 @@ migrate_provider_profiles() {
 
 purge_legacy_best_effort() {
   local tool
-  if ! tool="$(inputsource_tool_path)"; then
+  if ! ensure_inputsource_tool; then
     echo "warning: input-source helper is unavailable; continuing without legacy input-source cleanup" >&2
     return 0
   fi
+  tool="$INPUTSOURCE_TOOL"
   if ! "$tool" purge-legacy \
     --path "$TARGET_PATH" \
     --parent-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
@@ -690,10 +702,11 @@ purge_legacy_best_effort() {
 
 bootstrap_input_source_best_effort() {
   local tool
-  if ! tool="$(inputsource_tool_path)"; then
+  if ! ensure_inputsource_tool; then
     echo "warning: input-source helper is unavailable; continuing without input-source bootstrap" >&2
     return 0
   fi
+  tool="$INPUTSOURCE_TOOL"
   if ! "$tool" bootstrap \
     --path "$TARGET_PATH" \
     --parent-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
@@ -704,10 +717,11 @@ bootstrap_input_source_best_effort() {
 
 repair_preferences_best_effort() {
   local tool
-  if ! tool="$(inputsource_tool_path)"; then
+  if ! ensure_inputsource_tool; then
     echo "warning: input-source helper is unavailable; continuing so diagnostics can run" >&2
     return 0
   fi
+  tool="$INPUTSOURCE_TOOL"
   if ! "$tool" repair-preferences \
     --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
     --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
@@ -861,7 +875,19 @@ prepare_source_artifacts() {
       fi
       ;;
     bundle)
-      SOURCE_BUNDLE_PATH="$(knowtype_canonical_bundle_path "$FROM_BUNDLE")"
+      local resolved_source_bundle
+      resolved_source_bundle="$(knowtype_canonical_bundle_path "$FROM_BUNDLE")"
+      if [[ ! -d "$resolved_source_bundle" ]]; then
+        echo "error: source KnowType.app was not found: $FROM_BUNDLE" >&2
+        exit 1
+      fi
+      if (( DRY_RUN == 1 )); then
+        SOURCE_BUNDLE_PATH="$resolved_source_bundle"
+      else
+        SOURCE_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-bundle-install.XXXXXX")"
+        cp -R "$resolved_source_bundle" "$SOURCE_TEMP_DIR/KnowType.app"
+        SOURCE_BUNDLE_PATH="$SOURCE_TEMP_DIR/KnowType.app"
+      fi
       ;;
     release-zip)
       command -v ditto >/dev/null 2>&1 || {
@@ -1058,6 +1084,7 @@ fi
 
 prepare_provider_storage_for_source_bundle
 
+TARGET_REPLACED=1
 if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]]; then
   knowtype_remove_local_inputmethod_bundle_if_safe "$TARGET_PATH" 0
 fi
