@@ -1186,9 +1186,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
     ) -> String? {
         switch (initialCommit, remainingCommit) {
         case (.some(let initial), .some(let remaining)):
-            if remaining.hasPrefix(initial) {
-                return remaining
-            }
             return initial + remaining
         case (.some(let initial), .none):
             return initial

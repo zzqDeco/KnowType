@@ -43,11 +43,13 @@ generation, visibility decisions, and privacy-safe panel diagnostics.
   close.
 - Selection helpers and local mutations (`selectVisibleRow`,
   `selectVisiblePrefixCandidate`, `selectVisibleNumberShortcut`,
-  `moveLocalSelection`, `clearModeStatusText`, and `applyCurrentFrame`) cancel
-  any pending asynchronous `panelUpdateTask` before returning so stale async
-  publishes cannot clobber local selection or mode-status state (without bumping
-  presentation generation when no task is pending), while leaving Rime/native
-  commit and highlight semantics in `InputControllerCoordinator`.
+  `moveLocalSelection`, and `clearModeStatusText`) preserve any pending
+  asynchronous content update (such as an AI `.ready` recommendation) while
+  carrying forward the locally chosen selection and cleared mode-status flag so
+  neither fresh content nor user hover/navigation is lost (`clearModeStatusText`
+  still cancels pending publication when clearing leaves no visible rows),
+  leaving Rime/native commit and highlight semantics in
+  `InputControllerCoordinator`.
 
 ## Tests
 

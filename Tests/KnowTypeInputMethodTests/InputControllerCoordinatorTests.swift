@@ -7121,28 +7121,109 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(host.hideCandidatePanelCount, 1)
     }
 
-    func testCommitSymbolUsesNativeCommitCompositionAndDeduplicatesPartialCommits() {
+    func testCommitSymbolConcatenatesIncrementalNativePartialCommitsIncludingRepeatedText() {
+        // Case 1: selecting non-default candidate index 1 triggers .selectNativeCandidateForCommit
+        // producing incremental partial commit ("我") followed by .commitComposition ("们").
         let client = FakeInputControllerClient()
         let engine = Batch3ScriptedNativeEngine(
-            candidates: ["我", "握"],
+            candidates: ["备选", "我"],
             partialSelectResult: (commitText: "我", remainingRaw: "men", remainingCandidates: ["们"]),
             commitCompositionSequence: [
-                (commitText: "我们", remainingRaw: "", remainingCandidates: [])
+                (commitText: "们", remainingRaw: "", remainingCandidates: [])
             ]
         )
         let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
         withExtendedLifetime(host) {
             XCTAssertTrue(coordinator.handleText("w", client: client))
             XCTAssertTrue(coordinator.handleText("o", client: client))
-            // Explicitly select a displayed candidate so symbol commit enters selectNativeCandidateForCommit
-            // and follows partial commit ("我", remaining "men") with .commitComposition ("我们").
             _ = coordinator.candidates()
             coordinator.candidateSelectionChanged("我")
             XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: ",", keyCode: 43), client: client))
 
-            // Deduplicated overlap ("我" + "我们" -> "我们") combined with "，", never raw "wo".
             XCTAssertEqual(client.insertTextWrites.map(\.text), ["我们，"])
         }
+
+        // Case 2: repeated text across incremental native commits ("哈" + "哈") must not be deduplicated.
+        let repeatClient = FakeInputControllerClient()
+        let repeatEngine = Batch3ScriptedNativeEngine(
+            candidates: ["备选", "哈"],
+            partialSelectResult: (commitText: "哈", remainingRaw: "ha", remainingCandidates: ["哈"]),
+            commitCompositionSequence: [
+                (commitText: "哈", remainingRaw: "", remainingCandidates: [])
+            ]
+        )
+        let (repeatCoordinator, repeatHost, _) = makeCoordinator(client: repeatClient, conversionEngine: repeatEngine)
+        withExtendedLifetime(repeatHost) {
+            XCTAssertTrue(repeatCoordinator.handleText("h", client: repeatClient))
+            XCTAssertTrue(repeatCoordinator.handleText("a", client: repeatClient))
+            _ = repeatCoordinator.candidates()
+            repeatCoordinator.candidateSelectionChanged("哈")
+            XCTAssertTrue(repeatCoordinator.handle(stroke: InputKeyStroke(text: ",", keyCode: 43), client: repeatClient))
+
+            XCTAssertEqual(repeatClient.insertTextWrites.map(\.text), ["哈哈，"])
+        }
+    }
+
+    @MainActor
+    func testHoverOnAlreadyHighlightedNativeCandidatePreservesPendingReadyAIPublication() async {
+        let client = FakeInputControllerClient()
+        client.bundleIdentifier = "com.apple.TextEdit"
+        let host = FakeInputControllerHost()
+        host.currentClientValue = client
+        let returnSignal = RecommendationReturnSignal()
+        let completionSignal = RecommendationReturnSignal()
+        let runtimePrefs = InputMethodRuntimePreferences(cloudContinuationEnabled: true)
+        let coordinator = InputControllerCoordinator(
+            provider: nil,
+            traditionalInputEngine: nil,
+            inputModePreferenceStore: FixedInputModePreferenceStore(preferences: .standard),
+            runtimePreferenceStore: FixedInputMethodRuntimePreferenceStore(preferences: runtimePrefs),
+            initialRuntimePreferences: runtimePrefs,
+            initialAppBundleID: client.bundleIdentifier,
+            userSelectionHistoryPersistence: FakeUserSelectionHistoryPersistence(),
+            aiRecommendationProvider: SignaledAIRecommendationProvider(
+                returnSignal: returnSignal,
+                completionSignal: completionSignal
+            ),
+            aiRecommendationDispatchDebounceMilliseconds: 0,
+            conversionEngine: FixtureNativeConversionEngine(),
+            host: host,
+            anchorResolver: CandidateAnchorResolver(
+                screenProvider: FixedInputControllerScreenProvider(),
+                accessibilityProvider: NoopAccessibilityAnchorProvider(),
+                traceEnabled: false
+            ),
+            enablesAsyncSuggestionRefresh: true
+        )
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        XCTAssertTrue(coordinator.handleText("h", client: client))
+
+        // Wait asynchronously (without blocking MainActor) until provider is in-flight and panel shows pending spinner.
+        let enteredProvider = await waitUntil { returnSignal.isSignaled }
+        XCTAssertTrue(enteredProvider)
+        let pendingVisible = await waitUntil {
+            if case .pending = host.panelStates.last?.windowState.viewModel.aiRecommendation {
+                return true
+            }
+            return false
+        }
+        XCTAssertTrue(pendingVisible)
+        let currentSelection = try! XCTUnwrap(host.panelStates.last?.windowState.selection)
+
+        // Release AI completion and hover the already-highlighted candidate while async panel publication is pending.
+        completionSignal.signal()
+        coordinator.hoverCandidatePanelSelection(currentSelection)
+
+        let readyVisible = await waitUntil {
+            if case .ready = host.panelStates.last?.windowState.viewModel.aiRecommendation {
+                return true
+            }
+            return false
+        }
+        XCTAssertTrue(readyVisible)
+        XCTAssertEqual(host.panelStates.last?.windowState.selection, currentSelection)
     }
 
     func testDoubleQuoteBypassesRimeWhileSingleQuoteSyncsRimeCurlyParity() {

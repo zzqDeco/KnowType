@@ -123,7 +123,7 @@ Current behavior:
 - when native Rime is active, arrow navigation moves inside the current page first, then maps right/down at the page edge to Rime `.pageDown` plus row 1 highlight and left/up at the page edge to Rime `.pageUp` plus previous-page last-row highlight
 - if native highlight is unavailable, arrow navigation falls back to local panel selection and Space explicitly selects that Rime current-page index before generic native Space
 - handles Rime's default paging punctuation (`-`/`=`, `,`/`.`) before symbol commit fallback, but falls back to punctuation when the native snapshot does not change so page-boundary punctuation is not swallowed
-- offers composing ASCII symbols except `"` to Rime before punctuation fallback so schema keys such as apostrophe, semicolon, and slash stay available to the engine; `"` always uses local quote pairing, and Rime-emitted curly single quotes synchronize local single-quote parity; symbol commits finalize active native compositions via `.commitComposition` (deduplicating partial prefix overlaps) instead of falling back to raw text
+- offers composing ASCII symbols except `"` to Rime before punctuation fallback so schema keys such as apostrophe, semicolon, and slash stay available to the engine; `"` always uses local quote pairing, and Rime-emitted curly single quotes synchronize local single-quote parity; symbol commits finalize active native compositions via `.commitComposition` (concatenating incremental partial commits) instead of falling back to raw text
 - requests the character before a collapsed caret only for Chinese half-width
   quote keys; English and full-width quote output skips document context;
   the recorded prior insertion keeps ASCII-origin digits followed by `.`
