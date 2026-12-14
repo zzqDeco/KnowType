@@ -15,6 +15,8 @@ public actor LazyDefaultAIRecommendationRuntime: AIRecommendationProviding {
     private let correctionStore: CorrectionInstructionStore
     private var runtime: AIRecommendationRuntime?
     private var runtimeGeneration: UInt64?
+    private var highestObservedGeneration: UInt64?
+    private var highestInvalidatedGeneration: UInt64?
 
     public init(
         providerRegistry: ProviderRuntimeRegistry = .shared,
@@ -120,10 +122,19 @@ public actor LazyDefaultAIRecommendationRuntime: AIRecommendationProviding {
         registry: ProviderRuntimeRegistry
     ) async -> AIRecommendationState {
         let lease = await registry.leaseForEligibleDispatch()
+        if let observed = highestObservedGeneration, lease.generation < observed {
+            return .stale
+        }
+        if let invalidated = highestInvalidatedGeneration, lease.generation <= invalidated {
+            return .stale
+        }
+        highestObservedGeneration = max(highestObservedGeneration ?? lease.generation, lease.generation)
         guard let provider = lease.provider else {
-            runtime = nil
-            runtimeGeneration = nil
-            providerAvailability.update(.unavailable)
+            if self.runtime == nil || (runtimeGeneration ?? 0) < lease.generation {
+                runtime = nil
+                runtimeGeneration = nil
+                providerAvailability.update(.unavailable)
+            }
             return await makeRuntime(provider: nil).recommendation(for: request)
         }
         providerAvailability.update(.available)
@@ -141,10 +152,20 @@ public actor LazyDefaultAIRecommendationRuntime: AIRecommendationProviding {
             runtimeGeneration = lease.generation
         }
         do {
-            return try await registry.perform(using: lease) { _ in
+            let state = try await registry.perform(using: lease) { _ in
                 await runtime.recommendation(for: request)
             }
+            if case .stale = state {
+                highestInvalidatedGeneration = max(highestInvalidatedGeneration ?? lease.generation, lease.generation)
+                if self.runtime === runtime, runtimeGeneration == lease.generation {
+                    self.runtime = nil
+                    runtimeGeneration = nil
+                    providerAvailability.update(.unknown)
+                }
+            }
+            return state
         } catch ProviderRuntimeRegistryError.staleGeneration {
+            highestInvalidatedGeneration = max(highestInvalidatedGeneration ?? lease.generation, lease.generation)
             if self.runtime === runtime, runtimeGeneration == lease.generation {
                 self.runtime = nil
                 runtimeGeneration = nil
@@ -198,9 +219,14 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
     }
 
     private final class AttemptCompletionSignal: @unchecked Sendable {
+        private struct Waiter {
+            var continuation: CheckedContinuation<Void, Never>
+            var timeoutTask: Task<Void, Never>?
+        }
+
         private let lock = NSLock()
         private var completed = false
-        private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+        private var waiters: [UUID: Waiter] = [:]
         private var cancelledWaiterIDs: Set<UUID> = []
 
         func markCompleted() {
@@ -214,7 +240,10 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             waiters.removeAll()
             cancelledWaiterIDs.removeAll()
             lock.unlock()
-            currentWaiters.forEach { $0.resume() }
+            for waiter in currentWaiters {
+                waiter.timeoutTask?.cancel()
+                waiter.continuation.resume()
+            }
         }
 
         @discardableResult
@@ -228,10 +257,16 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                         continuation.resume()
                         return
                     }
-                    Task {
-                        try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                    let timeoutTask = Task { [weak self] in
+                        do {
+                            try await Task.sleep(nanoseconds: timeoutNanoseconds)
+                        } catch {
+                            return
+                        }
+                        guard !Task.isCancelled, let self else { return }
                         self.removeWaiter(waiterID)?.resume()
                     }
+                    self.attachTimeoutTask(timeoutTask, for: waiterID)
                 }
             } onCancel: {
                 self.cancelWaiter(waiterID)?.resume()
@@ -255,27 +290,40 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 cancelledWaiterIDs.remove(id)
                 return false
             }
-            waiters[id] = continuation
+            waiters[id] = Waiter(continuation: continuation, timeoutTask: nil)
             return true
+        }
+
+        private func attachTimeoutTask(_ task: Task<Void, Never>, for id: UUID) {
+            lock.lock()
+            if var waiter = waiters[id] {
+                waiter.timeoutTask = task
+                waiters[id] = waiter
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+            task.cancel()
         }
 
         private func cancelWaiter(_ id: UUID) -> CheckedContinuation<Void, Never>? {
             lock.lock()
-            defer { lock.unlock() }
-            if let continuation = waiters.removeValue(forKey: id) {
-                return continuation
-            }
-            if !completed {
+            let waiter = waiters.removeValue(forKey: id)
+            if waiter == nil && !completed {
                 cancelledWaiterIDs.insert(id)
             }
-            return nil
+            lock.unlock()
+            waiter?.timeoutTask?.cancel()
+            return waiter?.continuation
         }
 
         private func removeWaiter(_ id: UUID) -> CheckedContinuation<Void, Never>? {
             lock.lock()
-            defer { lock.unlock() }
             cancelledWaiterIDs.remove(id)
-            return waiters.removeValue(forKey: id)
+            let waiter = waiters.removeValue(forKey: id)
+            lock.unlock()
+            waiter?.timeoutTask?.cancel()
+            return waiter?.continuation
         }
     }
 
@@ -535,9 +583,12 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         var payloadFingerprint: String
     }
 
+    static let maximumCacheEntryCount = 256
+
     private struct CacheEntry {
         var candidate: AIRecommendationCandidate
         var expiresAt: Date
+        var lastAccessedOrder: UInt64
     }
 
     private let provider: (any LLMProvider)?
@@ -552,6 +603,7 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
     private let providerIdentity: String
     private let providerGeneration: UInt64
     private var cache: [CacheKey: CacheEntry] = [:]
+    private var cacheAccessSequence: UInt64 = 0
     private var inFlight: [String: InFlightAttempt] = [:]
 
     public init(
@@ -757,9 +809,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 feedbackHash: request.feedbackContext?.sha256 ?? "",
                 payloadFingerprint: payloadFingerprint
             )
-            if let cached = cache[key], cached.expiresAt > Date() {
+            if let cached = cachedCandidate(for: key, now: Date()) {
                 record(.cacheHit, request: request, providerName: provider.providerName, elapsedSince: startedAt, candidateCount: 1, acceptedCount: 1)
-                return .ready(cached.candidate)
+                return .ready(cached)
             }
             record(.cacheMiss, request: request, providerName: provider.providerName, elapsedSince: startedAt)
             var drainedAttemptIDs: Set<UUID> = []
@@ -863,7 +915,7 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 )
                 return .ineligible(reason: "AI 无推荐")
             }
-            cache[key] = CacheEntry(candidate: candidate, expiresAt: Date().addingTimeInterval(cacheTTL))
+            storeCachedCandidate(candidate, for: key, now: Date())
             record(
                 .ready,
                 request: request,
@@ -948,6 +1000,44 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 reason: Self.diagnosticReason(for: error)
             )
             return .unavailable(reason: "AI 暂不可用")
+        }
+    }
+
+    func cacheCountForTesting() -> Int {
+        cache.count
+    }
+
+    private func cachedCandidate(for key: CacheKey, now: Date) -> AIRecommendationCandidate? {
+        guard var entry = cache[key] else {
+            return nil
+        }
+        guard entry.expiresAt > now else {
+            cache.removeValue(forKey: key)
+            return nil
+        }
+        cacheAccessSequence &+= 1
+        entry.lastAccessedOrder = cacheAccessSequence
+        cache[key] = entry
+        return entry.candidate
+    }
+
+    private func storeCachedCandidate(
+        _ candidate: AIRecommendationCandidate,
+        for key: CacheKey,
+        now: Date
+    ) {
+        cache = cache.filter { $0.value.expiresAt > now }
+        cacheAccessSequence &+= 1
+        cache[key] = CacheEntry(
+            candidate: candidate,
+            expiresAt: now.addingTimeInterval(cacheTTL),
+            lastAccessedOrder: cacheAccessSequence
+        )
+        while cache.count > Self.maximumCacheEntryCount {
+            guard let oldestKey = cache.min(by: { $0.value.lastAccessedOrder < $1.value.lastAccessedOrder })?.key else {
+                break
+            }
+            cache.removeValue(forKey: oldestKey)
         }
     }
 

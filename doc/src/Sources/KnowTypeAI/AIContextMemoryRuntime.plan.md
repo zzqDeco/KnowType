@@ -129,8 +129,26 @@
   budget slots remain intact while the normal local commit-failure cooldown path
   handles recovery. Successful commits rearm the one deadline task when a tail
   remains; an empty store cancels it.
+- Provider lease application is strictly monotonic using
+  `invalidatedProviderGeneration` and `providerLeaseHasProvider`, and
+  generation invalidation only clears state when the failing
+  `(requestIdentity, requestGeneration)` still matches the active lease
+  (otherwise it schedules a coalesced rerun).
+- Post-await reentrancy guards re-check `claimRecoveryRetryAt`,
+  `digestInFlight`, and `digestRerunScheduled` in `processIfNeeded` after
+  fetching a lease for `gateWaitKey`, and unify post-await
+  `preparePersistedClaimForRecord` revalidation across both `.ready` and
+  `.appendWithoutProcessing` paths in `record(_:)`.
+- `(requestIdentity, requestGeneration)` is captured before `preflight` and
+  reused across `.busy`, `.cooldown`, and `markDigestFailure`. Transient gate
+  persistence recovery during `scheduleGatePersistenceRetryFromGate()` sets
+  `digestRerunRequested = true` so pending backlog is not stranded.
+- `deadlineNanoseconds` guards `nanoseconds < Double(UInt64.max)` before
+  converting to `UInt64` so `Date.distantFuture` saturates without trapping, and
+  `deinit` cancels any active `deadlineTask`.
 
 ## Tests
 
 - `AIContextMemoryRuntimeTests`
+- `AIStoragePrimitivesTests`
 - `ProviderRuntimeRegistryTests`

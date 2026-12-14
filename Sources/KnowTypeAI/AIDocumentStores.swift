@@ -793,22 +793,16 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
     private func atomicWrite(_ content: String, to url: URL) throws { try atomicWrite(data: Data(content.utf8), to: url) }
 
     private func atomicWrite(data: Data, to url: URL) throws {
-        let directory = url.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporaryURL = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        do {
-            try data.write(to: temporaryURL, options: .atomic)
-            try setSecurePermissions(of: temporaryURL)
-            if fileManager.fileExists(atPath: url.path) {
-                _ = try fileManager.replaceItemAt(url, withItemAt: temporaryURL)
-            } else {
-                try fileManager.moveItem(at: temporaryURL, to: url)
+        try secureAtomicWrite(
+            data,
+            to: url,
+            fileManager: fileManager,
+            beforePermissions: {
+                if self.testProbe?.shouldFailPermissionChange() == true {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
             }
-            try setSecurePermissions(of: url)
-        } catch {
-            try? fileManager.removeItem(at: temporaryURL)
-            throw error
-        }
+        )
     }
 
     private func setSecurePermissions(of url: URL) throws {
@@ -850,9 +844,11 @@ public struct CorrectionInstructionStore: @unchecked Sendable {
             if chunk.isEmpty { break }
             data.append(chunk)
         }
-        guard data.count <= 4 * 1_024,
-              let content = String(data: data, encoding: .utf8) else {
+        guard data.count <= limit else {
             throw EnvironmentDocumentError.userNotesTooLarge
+        }
+        guard let content = String(data: data, encoding: .utf8) else {
+            throw EnvironmentDocumentError.invalidUTF8
         }
         return AIDocumentSnapshot(content: content)
     }
@@ -868,23 +864,7 @@ public struct CorrectionInstructionStore: @unchecked Sendable {
     }
 
     private func atomicWrite(_ data: Data, to url: URL) throws {
-        let directory = url.deletingLastPathComponent()
-        let temporaryURL = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).tmp"
-        )
-        do {
-            try data.write(to: temporaryURL, options: .atomic)
-            try setSecurePermissions(of: temporaryURL)
-            if fileManager.fileExists(atPath: url.path) {
-                _ = try fileManager.replaceItemAt(url, withItemAt: temporaryURL)
-            } else {
-                try fileManager.moveItem(at: temporaryURL, to: url)
-            }
-            try setSecurePermissions(of: url)
-        } catch {
-            try? fileManager.removeItem(at: temporaryURL)
-            throw error
-        }
+        try secureAtomicWrite(data, to: url, fileManager: fileManager)
     }
 
     private func setSecurePermissions(of url: URL) throws {

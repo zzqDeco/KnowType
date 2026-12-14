@@ -222,6 +222,8 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     private var claimBlockedReevaluationScheduled = false
     private var persistedClaimNeedsRecovery = true
     private var providerGeneration: UInt64?
+    private var providerLeaseHasProvider = false
+    private var invalidatedProviderGeneration: UInt64?
     private var deadlineTask: Task<Void, Never>?
     private var scheduledDeadlineAt: Date?
     private var gateWaitKey: GateWaitKey?
@@ -382,14 +384,18 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         self.diagnosticSink = { InputDebugDiagnostics.emit(category: .ai, fields: $0) }
     }
 
+    deinit {
+        deadlineTask?.cancel()
+    }
+
     public func record(_ event: AITypingEvent) async {
         guard claimRecoveryRetryAt == nil else { return }
         if digestInFlight { digestRerunRequested = true }
         var preparation = await preparePersistedClaimForRecord(now: nowProvider())
-        guard preparation != .blocked else { return }
+        guard claimRecoveryRetryAt == nil, preparation != .blocked else { return }
         let sanitizedEvent = sanitized(event)
         var lease: ProviderRuntimeLease? = nil
-        if preparation == .appendWithoutProcessing, let providerRegistry {
+        if let providerRegistry {
             let loaded = await providerRegistry.leaseForEligibleDispatch()
             guard claimRecoveryRetryAt == nil else { return }
             guard loaded.provider != nil else { return }
@@ -397,11 +403,11 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             guard claimRecoveryRetryAt == nil, preparation != .blocked else { return }
             if preparation == .appendWithoutProcessing {
                 applyProviderLease(loaded, preservingGatePersistenceRetry: true)
-            } else {
-                applyProviderLease(loaded)
+            } else if applyProviderLease(loaded) {
                 lease = loaded
             }
         }
+        if digestInFlight { digestRerunRequested = true }
         if preparation == .appendWithoutProcessing {
             do {
                 let prefixProtection = digestClaimProtection.map {
@@ -414,12 +420,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 emitAppendDiagnostics(result)
             } catch {}
             return
-        }
-        if let providerRegistry, lease == nil {
-            let loaded = await providerRegistry.leaseForEligibleDispatch()
-            guard loaded.provider != nil else { return }
-            applyProviderLease(loaded)
-            lease = loaded
         }
         do {
             let prefixProtection = digestClaimProtection.map {
@@ -460,9 +460,18 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 } else {
                     loaded = await providerRegistry.leaseForEligibleDispatch()
                 }
-                applyProviderLease(loaded)
-                dispatchLease = loaded
+                let accepted = applyProviderLease(loaded)
+                dispatchLease = accepted ? loaded : nil
             }
+            guard claimRecoveryRetryAt == nil else { return }
+            if digestInFlight {
+                digestRerunRequested = true
+                if persistedClaimNeedsRecovery, digestClaimRecoveryFlight != nil {
+                    _ = await attemptDigestClaimRecovery(now: now)
+                }
+                return
+            }
+            guard !digestRerunScheduled else { return }
             guard gateWaitKey == nil else {
                 if digestClaimProtection != nil {
                     claimBlockedReevaluationRequested = true
@@ -576,7 +585,10 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 loaded = await providerRegistry.leaseForEligibleDispatch()
             }
             guard let provider = loaded.provider else { return }
-            applyProviderLease(loaded)
+            guard applyProviderLease(loaded) else {
+                digestRerunRequested = true
+                return
+            }
             lease = loaded
             activeProvider = provider
         } else {
@@ -585,16 +597,28 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         }
         guard let activeProvider else { return }
 
+        let requestIdentity = lease?.fingerprint ?? providerIdentity
+        let requestGeneration = lease?.generation ?? (providerGeneration ?? 0)
         let gatePreflight = await requestGate.preflight(
-            providerIdentity: providerIdentity,
-            generation: providerGeneration ?? 0
+            providerIdentity: requestIdentity,
+            generation: requestGeneration
         )
         switch gatePreflight {
         case .available, .busy:
             cancelGatePersistenceRetry()
         case .cooldown(let deadline, _):
             cancelGatePersistenceRetry()
-            scheduleGateAvailabilityWake(observedDeadline: deadline)
+            guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
+                digestRerunRequested = true
+                return
+            }
+            scheduleGateAvailabilityWake(
+                for: GateWaitKey(
+                    identity: requestIdentity,
+                    generation: requestGeneration
+                ),
+                observedDeadline: deadline
+            )
             emitDeferredDiagnostic(
                 inventory: inventory,
                 cooldownRemaining: deadline.timeIntervalSince(now),
@@ -602,10 +626,17 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             )
             return
         case .staleGeneration:
-            invalidateProviderRuntimeState()
+            invalidateProviderRuntimeState(
+                forGeneration: requestGeneration,
+                identity: requestIdentity
+            )
             return
         case .persistenceBlocked(let retryAt):
             scheduleGatePersistenceRetry(at: retryAt)
+            return
+        }
+        guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
+            digestRerunRequested = true
             return
         }
         let localCooldown = digestCooldownRemaining(at: now)
@@ -646,8 +677,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
         var providerGateStarted = false
         var providerGateCompleted = false
-        let requestIdentity = providerIdentity
-        let requestGeneration = providerGeneration ?? 0
         do {
             let currentEnvironment = try environmentStore.loadSnapshot()
             let request = LLMRequest(
@@ -802,10 +831,20 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         } catch is ProviderRequestBudgetError {
             scheduleDeadline(at: now.addingTimeInterval(minimumInterval))
         } catch ProviderRuntimeRegistryError.staleGeneration {
-            invalidateProviderRuntimeState()
+            invalidateProviderRuntimeState(
+                forGeneration: requestGeneration,
+                identity: requestIdentity
+            )
         } catch ProviderRequestGateError.staleGeneration {
-            invalidateProviderRuntimeState()
+            invalidateProviderRuntimeState(
+                forGeneration: requestGeneration,
+                identity: requestIdentity
+            )
         } catch ProviderRequestGateError.cooldown(let deadline, _) {
+            guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
+                digestRerunRequested = true
+                return
+            }
             scheduleGateAvailabilityWake(
                 for: GateWaitKey(
                     identity: requestIdentity,
@@ -819,7 +858,16 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 reason: .providerCooldown
             )
         } catch ProviderRequestGateError.busy {
-            scheduleGateAvailabilityWake()
+            guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
+                digestRerunRequested = true
+                return
+            }
+            scheduleGateAvailabilityWake(
+                for: GateWaitKey(
+                    identity: requestIdentity,
+                    generation: requestGeneration
+                )
+            )
             await testProbe?.pauseAfterGateWaiterInstallIfNeeded()
             return
         } catch ProviderRequestGatePersistenceError.blocked {
@@ -1038,13 +1086,32 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         clearClaimRecoveryBlock()
     }
 
+    @discardableResult
     private func applyProviderLease(
         _ lease: ProviderRuntimeLease,
         preservingGatePersistenceRetry: Bool = false
-    ) {
-        let changed = providerGeneration != lease.generation || providerIdentity != lease.fingerprint
+    ) -> Bool {
+        if let invalidated = invalidatedProviderGeneration,
+           lease.generation <= invalidated {
+            return false
+        }
+        let leaseHasProvider = lease.provider != nil
+        if let currentGeneration = providerGeneration {
+            if lease.generation < currentGeneration {
+                return false
+            }
+            if lease.generation == currentGeneration,
+               providerLeaseHasProvider,
+               !leaseHasProvider {
+                return false
+            }
+        }
+        let changed = providerGeneration != lease.generation
+            || providerIdentity != lease.fingerprint
+            || providerLeaseHasProvider != leaseHasProvider
         providerGeneration = lease.generation
         providerIdentity = lease.fingerprint
+        providerLeaseHasProvider = leaseHasProvider
         if changed {
             resetClaimRecoveryState()
             if !preservingGatePersistenceRetry {
@@ -1054,15 +1121,34 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             lastDigestFailureAt = nil
             deferredDiagnosticKey = nil
         }
+        return true
     }
 
-    private func invalidateProviderRuntimeState() {
+    private func isCurrentProviderAttempt(identity: String, generation: UInt64) -> Bool {
+        if providerRegistry != nil {
+            return providerGeneration == generation && providerIdentity == identity
+        }
+        return (providerGeneration ?? 0) == generation && providerIdentity == identity
+    }
+
+    private func invalidateProviderRuntimeState(
+        forGeneration generation: UInt64,
+        identity: String
+    ) {
+        if providerRegistry != nil {
+            invalidatedProviderGeneration = max(invalidatedProviderGeneration ?? generation, generation)
+        }
+        guard isCurrentProviderAttempt(identity: identity, generation: generation) else {
+            digestRerunRequested = true
+            return
+        }
         resetClaimRecoveryState()
         cancelGatePersistenceRetry()
         cancelGateAvailabilityWait()
         lastDigestFailureAt = nil
         deferredDiagnosticKey = nil
         providerGeneration = nil
+        providerLeaseHasProvider = false
         providerIdentity = "context-digest"
     }
 
@@ -1101,6 +1187,10 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         providerIdentity: String,
         generation: UInt64
     ) async {
+        guard isCurrentProviderAttempt(identity: providerIdentity, generation: generation) else {
+            digestRerunRequested = true
+            return
+        }
         lastDigestFailureAt = now
         deferredDiagnosticKey = nil
         let localDeadline = now.addingTimeInterval(60)
@@ -1108,6 +1198,10 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             providerIdentity: providerIdentity,
             generation: generation
         )
+        guard isCurrentProviderAttempt(identity: providerIdentity, generation: generation) else {
+            digestRerunRequested = true
+            return
+        }
         if let gateDeadline {
             scheduleGateAvailabilityWake(
                 for: GateWaitKey(
@@ -1557,8 +1651,12 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     }
 
     private func scheduleGatePersistenceRetryFromGate() async {
-        if case .persistenceBlocked(let retryAt) = await requestGate.persistencePreflight() {
+        switch await requestGate.persistencePreflight() {
+        case .persistenceBlocked(let retryAt):
             scheduleGatePersistenceRetry(at: retryAt)
+        case .available, .busy, .cooldown, .staleGeneration:
+            cancelGatePersistenceRetry()
+            digestRerunRequested = true
         }
     }
 
@@ -1718,10 +1816,17 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     }
 
     private func deadlineNanoseconds(until deadline: Date, now: Date) -> UInt64 {
+        Self.deadlineNanoseconds(until: deadline, now: now)
+    }
+
+    static func deadlineNanoseconds(until deadline: Date, now: Date) -> UInt64 {
         let interval = deadline.timeIntervalSince(now)
         guard interval.isFinite, interval > 0 else { return 0 }
-        let maximumSeconds = Double(UInt64.max) / 1_000_000_000
-        return UInt64((min(interval, maximumSeconds) * 1_000_000_000).rounded(.up))
+        let nanoseconds = (interval * 1_000_000_000).rounded(.up)
+        guard nanoseconds.isFinite, nanoseconds < Double(UInt64.max) else {
+            return UInt64.max
+        }
+        return UInt64(max(1, nanoseconds))
     }
 
     private static func boundedMinimumInterval(_ interval: TimeInterval) -> TimeInterval {

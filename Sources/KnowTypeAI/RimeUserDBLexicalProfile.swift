@@ -36,13 +36,15 @@ public struct RimeUserDBTextParser: Sendable {
 
     public func parse(_ content: String) -> [LexicalContextTerm] {
         var bestFrequencyByText: [String: Double] = [:]
-        for line in content.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
+        for rawLine in content.unicodeScalars.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let line = String(rawLine)
+            let stripped = line.trimmingCharacters(in: .whitespaces)
+            guard !stripped.isEmpty, !stripped.hasPrefix("#") else {
                 continue
             }
-            let columns = trimmed.split(separator: "\t", omittingEmptySubsequences: false)
+            let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
             guard let row = parsedRow(columns: columns),
+                  row.frequency.isFinite,
                   row.frequency > 0 else {
                 continue
             }
@@ -74,6 +76,8 @@ public struct RimeUserDBTextParser: Sendable {
         }
         let thirdColumn = columns[2].trimmingCharacters(in: .whitespacesAndNewlines)
         if let frequency = Double(thirdColumn),
+           frequency.isFinite,
+           frequency > 0,
            let text = LexicalContextBuilder.sanitizedProfileText(String(columns[0])) {
             return (text, frequency)
         }
@@ -82,6 +86,8 @@ public struct RimeUserDBTextParser: Sendable {
             .map { String($0) }
             .joined(separator: " ")
         guard let frequency = metadataFrequency(metadata),
+              frequency.isFinite,
+              frequency > 0,
               let text = metadataRowText(columns[0], columns[1]) else {
             return nil
         }
@@ -96,7 +102,7 @@ public struct RimeUserDBTextParser: Sendable {
                 guard let text = LexicalContextBuilder.sanitizedProfileText(raw) else {
                     return nil
                 }
-                return (text, metadataTextScore(raw), index)
+                return (text, metadataTextScore(raw, columnIndex: index), index)
             }
             .sorted { lhs, rhs in
                 if lhs.score == rhs.score {
@@ -124,7 +130,7 @@ public struct RimeUserDBTextParser: Sendable {
         }
     }
 
-    private func metadataTextScore(_ value: String) -> Int {
+    private func metadataTextScore(_ value: String, columnIndex: Int) -> Int {
         var score = 0
         if value.range(of: #"\p{Han}"#, options: .regularExpression) != nil {
             score += 6
@@ -132,7 +138,7 @@ public struct RimeUserDBTextParser: Sendable {
         if value.unicodeScalars.contains(where: { $0.value > 127 }) {
             score += 2
         }
-        if looksLikeRimeCode(value) {
+        if columnIndex == 0, looksLikeRimeCode(value) {
             score -= 4
         }
         return score
@@ -143,7 +149,12 @@ public struct RimeUserDBTextParser: Sendable {
             guard token.hasPrefix("c=") else {
                 continue
             }
-            return Double(token.dropFirst(2))
+            guard let frequency = Double(token.dropFirst(2)),
+                  frequency.isFinite,
+                  frequency > 0 else {
+                return nil
+            }
+            return frequency
         }
         return nil
     }
@@ -203,7 +214,12 @@ public final class LexicalProfileStore: @unchecked Sendable {
         self.jsonURL = jsonURL
         self.markdownURL = markdownURL
         self.fileManager = fileManager
-        self.profile = Self.loadProfile(from: jsonURL, fileManager: fileManager)
+        self.profile = (try? withExistingLexicalProfileFileLock(
+            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
+            fileManager: fileManager
+        ) {
+            Self.loadProfile(from: jsonURL, fileManager: fileManager)
+        }) ?? nil
     }
 
     private init(fileManager: FileManager = .default) {
@@ -245,11 +261,17 @@ public final class LexicalProfileStore: @unchecked Sendable {
         guard let jsonURL else {
             return currentProfile()
         }
-        let reloaded = Self.loadProfile(from: jsonURL, fileManager: fileManager)
-        lock.lock()
-        profile = reloaded
-        lock.unlock()
-        return reloaded
+        let reloaded = (try? withExistingLexicalProfileFileLock(
+            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
+            fileManager: fileManager
+        ) {
+            let loaded = Self.loadProfile(from: jsonURL, fileManager: fileManager)
+            lock.lock()
+            profile = loaded
+            lock.unlock()
+            return loaded
+        })
+        return reloaded ?? currentProfile()
     }
 
     @discardableResult
@@ -327,11 +349,16 @@ public final class LexicalProfileStore: @unchecked Sendable {
 
     @discardableResult
     public func commitPreparedSave(_ transaction: LexicalProfileSaveTransaction) throws -> PersistentLexicalProfile {
-        _ = try publish(transaction, shouldContinue: { true })
-        lock.lock()
-        profile = transaction.profile
-        lock.unlock()
-        return transaction.profile
+        try withLexicalProfileFileLock(
+            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
+            fileManager: fileManager
+        ) {
+            lock.lock()
+            defer { lock.unlock() }
+            _ = try publish(transaction, shouldContinue: { true })
+            profile = transaction.profile
+            return transaction.profile
+        }
     }
 
     @discardableResult
@@ -339,17 +366,22 @@ public final class LexicalProfileStore: @unchecked Sendable {
         _ transaction: LexicalProfileSaveTransaction,
         shouldCommit: () -> Bool
     ) throws -> PersistentLexicalProfile? {
-        guard shouldCommit() else {
-            discardPreparedSave(transaction)
-            return nil
+        try withLexicalProfileFileLock(
+            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
+            fileManager: fileManager
+        ) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard shouldCommit() else {
+                discardPreparedSave(transaction)
+                return nil
+            }
+            guard try publish(transaction, shouldContinue: shouldCommit) else {
+                return nil
+            }
+            profile = transaction.profile
+            return transaction.profile
         }
-        guard try publish(transaction, shouldContinue: shouldCommit) else {
-            return nil
-        }
-        lock.lock()
-        profile = transaction.profile
-        lock.unlock()
-        return transaction.profile
     }
 
     public func discardPreparedSave(_ transaction: LexicalProfileSaveTransaction) {
@@ -384,20 +416,17 @@ public final class LexicalProfileStore: @unchecked Sendable {
     }
 
     private func stageWrite(_ data: Data, to url: URL) throws -> StagedLexicalProfileWrite {
-        let directory = url.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporaryURL = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        try data.write(to: temporaryURL, options: .atomic)
+        let temporaryURL = try writePrivateTemporaryFile(
+            data: data,
+            nextTo: url,
+            suffix: "tmp",
+            fileManager: fileManager
+        )
         return StagedLexicalProfileWrite(temporaryURL: temporaryURL, destinationURL: url)
     }
 
     private func promote(_ stagedWrite: StagedLexicalProfileWrite) throws {
-        let url = stagedWrite.destinationURL
-        if fileManager.fileExists(atPath: url.path) {
-            _ = try fileManager.replaceItemAt(url, withItemAt: stagedWrite.temporaryURL)
-        } else {
-            try fileManager.moveItem(at: stagedWrite.temporaryURL, to: url)
-        }
+        try atomicRename(from: stagedWrite.temporaryURL, to: stagedWrite.destinationURL)
     }
 
     private func publish(
@@ -431,22 +460,30 @@ public final class LexicalProfileStore: @unchecked Sendable {
     }
 
     private func backupDestination(_ destinationURL: URL) throws -> PublishedLexicalProfileBackup {
-        guard fileManager.fileExists(atPath: destinationURL.path) else {
-            return PublishedLexicalProfileBackup(destinationURL: destinationURL, backupURL: nil)
+        let existingData: Data
+        do {
+            existingData = try Data(contentsOf: destinationURL)
+        } catch {
+            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: destinationURL.path) {
+                return PublishedLexicalProfileBackup(destinationURL: destinationURL, backupURL: nil)
+            }
+            throw error
         }
-        let directory = destinationURL.deletingLastPathComponent()
-        let backupURL = directory.appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).bak")
-        try fileManager.copyItem(at: destinationURL, to: backupURL)
+        let backupURL = try writePrivateTemporaryFile(
+            data: existingData,
+            nextTo: destinationURL,
+            suffix: "bak",
+            fileManager: fileManager
+        )
         return PublishedLexicalProfileBackup(destinationURL: destinationURL, backupURL: backupURL)
     }
 
     private func rollback(_ backups: [PublishedLexicalProfileBackup]) {
         for backup in backups.reversed() {
-            if fileManager.fileExists(atPath: backup.destinationURL.path) {
-                try? fileManager.removeItem(at: backup.destinationURL)
-            }
             if let backupURL = backup.backupURL {
-                try? fileManager.moveItem(at: backupURL, to: backup.destinationURL)
+                try? atomicRename(from: backupURL, to: backup.destinationURL)
+            } else if fileManager.fileExists(atPath: backup.destinationURL.path) {
+                try? fileManager.removeItem(at: backup.destinationURL)
             }
         }
     }

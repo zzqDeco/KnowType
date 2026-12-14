@@ -89,49 +89,159 @@ public struct LexicalContextSnapshot: Codable, Sendable, Equatable {
         toneProfile: ToneProfile,
         sourceSummary: [String]
     ) -> String {
-        var lines: [String] = [
-            "# KnowType Lexical Profile",
-            "",
-            "This is a top-K local summary for continuation style matching. Do not treat it as text to rewrite.",
-            "",
-            "## Tone",
-            "- Register: \(toneProfile.register)",
-            "- Technical density: \(String(format: "%.2f", toneProfile.technicalDensity))",
-            "- Code switching ratio: \(String(format: "%.2f", toneProfile.codeSwitchingRatio))",
-            "- Punctuation style: \(toneProfile.punctuationStyle)"
-        ]
-        if !toneProfile.connectors.isEmpty {
-            lines.append("- Connectors: \(toneProfile.connectors.joined(separator: ", "))")
-        }
-        if !toneProfile.endings.isEmpty {
-            lines.append("- Common endings: \(toneProfile.endings.joined(separator: ", "))")
-        }
-        lines.append("")
-        lines.append("## Recent Terms")
-        if terms.isEmpty {
-            lines.append("- No stable terms yet.")
-        } else {
-            for term in terms {
-                lines.append("- \(term.text) [\(term.source), \(String(format: "%.2f", term.score))]")
+        let budget = AIRequestBudget.lexical
+        func render(
+            terms: [LexicalContextTerm],
+            recentCommits: [String],
+            toneProfile: ToneProfile,
+            sourceSummary: [String]
+        ) -> String {
+            var lines: [String] = [
+                "# KnowType Lexical Profile",
+                "",
+                "This is a top-K local summary for continuation style matching. Do not treat it as text to rewrite.",
+                "",
+                "## Tone",
+                "- Register: \(toneProfile.register)",
+                "- Technical density: \(String(format: "%.2f", toneProfile.technicalDensity))",
+                "- Code switching ratio: \(String(format: "%.2f", toneProfile.codeSwitchingRatio))",
+                "- Punctuation style: \(toneProfile.punctuationStyle)"
+            ]
+            if !toneProfile.connectors.isEmpty {
+                lines.append("- Connectors: \(toneProfile.connectors.joined(separator: ", "))")
             }
-        }
-        lines.append("")
-        lines.append("## Recent Commits")
-        if recentCommits.isEmpty {
-            lines.append("- No recent committed text yet.")
-        } else {
-            for commit in recentCommits {
-                lines.append("- \(commit)")
+            if !toneProfile.endings.isEmpty {
+                lines.append("- Common endings: \(toneProfile.endings.joined(separator: ", "))")
             }
+            lines.append("")
+            lines.append("## Recent Terms")
+            if terms.isEmpty {
+                lines.append("- No stable terms yet.")
+            } else {
+                for term in terms {
+                    lines.append("- \(term.text) [\(term.source), \(String(format: "%.2f", term.score))]")
+                }
+            }
+            lines.append("")
+            lines.append("## Recent Commits")
+            if recentCommits.isEmpty {
+                lines.append("- No recent committed text yet.")
+            } else {
+                for commit in recentCommits {
+                    lines.append("- \(commit)")
+                }
+            }
+            lines.append("")
+            lines.append("## Sources")
+            if sourceSummary.isEmpty {
+                lines.append("- none")
+            } else {
+                sourceSummary.forEach { lines.append("- \($0)") }
+            }
+            return lines.joined(separator: "\n") + "\n"
         }
-        lines.append("")
-        lines.append("## Sources")
-        if sourceSummary.isEmpty {
-            lines.append("- none")
-        } else {
-            sourceSummary.forEach { lines.append("- \($0)") }
+
+        let initial = render(
+            terms: terms,
+            recentCommits: recentCommits,
+            toneProfile: toneProfile,
+            sourceSummary: sourceSummary
+        )
+        if initial.utf8.count <= budget {
+            return initial
         }
-        return lines.joined(separator: "\n") + "\n"
+
+        var boundedTerms = terms.map { term in
+            LexicalContextTerm(
+                text: AIRequestBudget.truncatedToUTF8Bytes(term.text, maxBytes: 96),
+                score: term.score,
+                source: AIRequestBudget.truncatedToUTF8Bytes(term.source, maxBytes: 40)
+            )
+        }
+        var boundedCommits = recentCommits.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 180)
+        }
+        var boundedTone = toneProfile
+        boundedTone.register = AIRequestBudget.truncatedToUTF8Bytes(boundedTone.register, maxBytes: 32)
+        boundedTone.punctuationStyle = AIRequestBudget.truncatedToUTF8Bytes(boundedTone.punctuationStyle, maxBytes: 32)
+        boundedTone.connectors = boundedTone.connectors.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 48)
+        }
+        boundedTone.endings = boundedTone.endings.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 48)
+        }
+        var boundedSources = sourceSummary.map {
+            AIRequestBudget.truncatedToUTF8Bytes($0, maxBytes: 120)
+        }
+
+        var rendered = render(
+            terms: boundedTerms,
+            recentCommits: boundedCommits,
+            toneProfile: boundedTone,
+            sourceSummary: boundedSources
+        )
+        if rendered.utf8.count <= budget {
+            return rendered
+        }
+
+        while rendered.utf8.count > budget, boundedSources.count > 2 {
+            boundedSources.removeLast()
+            rendered = render(
+                terms: boundedTerms,
+                recentCommits: boundedCommits,
+                toneProfile: boundedTone,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedCommits.isEmpty {
+            boundedCommits.removeFirst()
+            rendered = render(
+                terms: boundedTerms,
+                recentCommits: boundedCommits,
+                toneProfile: boundedTone,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedTerms.isEmpty {
+            boundedTerms.removeLast()
+            rendered = render(
+                terms: boundedTerms,
+                recentCommits: boundedCommits,
+                toneProfile: boundedTone,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedSources.isEmpty {
+            boundedSources.removeLast()
+            rendered = render(
+                terms: boundedTerms,
+                recentCommits: boundedCommits,
+                toneProfile: boundedTone,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedTone.endings.isEmpty {
+            boundedTone.endings.removeLast()
+            rendered = render(
+                terms: boundedTerms,
+                recentCommits: boundedCommits,
+                toneProfile: boundedTone,
+                sourceSummary: boundedSources
+            )
+        }
+        while rendered.utf8.count > budget, !boundedTone.connectors.isEmpty {
+            boundedTone.connectors.removeLast()
+            rendered = render(
+                terms: boundedTerms,
+                recentCommits: boundedCommits,
+                toneProfile: boundedTone,
+                sourceSummary: boundedSources
+            )
+        }
+        if rendered.utf8.count <= budget {
+            return rendered
+        }
+        return AIRequestBudget.truncatedToUTF8Bytes(rendered, maxBytes: budget - 1, ellipsis: "") + "\n"
     }
 
     private static func hash(_ content: String) -> String {

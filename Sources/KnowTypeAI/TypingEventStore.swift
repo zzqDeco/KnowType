@@ -243,7 +243,7 @@ private struct TypingEventFileMetadata: Sendable, Equatable {
 }
 
 private struct TypingEventInventoryCacheEntry: Sendable {
-    var metadata: TypingEventFileMetadata?
+    var metadata: TypingEventFileMetadata
     var inventory: TypingEventInventory
 }
 
@@ -699,10 +699,7 @@ public final class TypingEventStore: @unchecked Sendable {
     ) throws -> TypingEventInventory {
         let key = Self.normalizedPath(for: eventsFileURL)
         guard fileManager.fileExists(atPath: eventsFileURL.path) else {
-            typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
-                metadata: nil,
-                inventory: .empty
-            )
+            typingEventInventoryCache.removeValue(forKey: key)
             testProbe?.recordInventoryScan()
             return .empty
         }
@@ -715,7 +712,9 @@ public final class TypingEventStore: @unchecked Sendable {
             return compaction.inventory
         }
         let metadata = fileMetadata()
-        if let cached = typingEventInventoryCache[key], cached.metadata == metadata {
+        if let metadata,
+           let cached = typingEventInventoryCache[key],
+           cached.metadata == metadata {
             return cached.inventory
         }
         let data = try readPendingFileBounded()
@@ -738,19 +737,28 @@ public final class TypingEventStore: @unchecked Sendable {
             testProbe?.recordInventoryScan()
             return compaction.inventory
         }
-        typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
-            metadata: metadata,
-            inventory: inventory
-        )
+        if let metadata {
+            typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
+                metadata: metadata,
+                inventory: inventory
+            )
+        } else {
+            typingEventInventoryCache.removeValue(forKey: key)
+        }
         testProbe?.recordInventoryScan()
         return inventory
     }
 
     private func cacheInventory(_ inventory: TypingEventInventory) {
-        typingEventInventoryCache[Self.normalizedPath(for: eventsFileURL)] = TypingEventInventoryCacheEntry(
-            metadata: fileMetadata(),
-            inventory: inventory
-        )
+        let key = Self.normalizedPath(for: eventsFileURL)
+        if let metadata = fileMetadata() {
+            typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
+                metadata: metadata,
+                inventory: inventory
+            )
+        } else {
+            typingEventInventoryCache.removeValue(forKey: key)
+        }
     }
 
     private func compactPendingSynchronously(
@@ -1470,24 +1478,16 @@ public final class TypingEventStore: @unchecked Sendable {
     }
 
     private func secureAtomicWrite(_ data: Data, to url: URL) throws {
-        let directory = url.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporaryURL = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).tmp"
-        )
-        do {
-            try data.write(to: temporaryURL, options: .atomic)
-            try setSecurePermissions(of: temporaryURL)
-            if fileManager.fileExists(atPath: url.path) {
-                _ = try fileManager.replaceItemAt(url, withItemAt: temporaryURL)
-            } else {
-                try fileManager.moveItem(at: temporaryURL, to: url)
+        try KnowTypeAI.secureAtomicWrite(
+            data,
+            to: url,
+            fileManager: fileManager,
+            beforePermissions: {
+                if self.testProbe?.shouldFailPermissionChange() == true {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
             }
-            try setSecurePermissions(of: url)
-        } catch {
-            try? fileManager.removeItem(at: temporaryURL)
-            throw error
-        }
+        )
     }
 
     private func setSecurePermissions(of url: URL) throws {

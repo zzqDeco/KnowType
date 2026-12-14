@@ -55,9 +55,17 @@ construction, cache interaction, health reporting, and the final
 - Registry generation changes fence the old runtime operation. A provider that
   ignores cancellation can finish, but its result is `.stale` and is dropped
   before candidate UI publication.
+- `LazyDefaultAIRecommendationRuntime` tracks monotonic
+  `highestObservedGeneration` and `highestInvalidatedGeneration` so out-of-order
+  lower-generation leases or stale completions cannot downgrade a newer runtime.
+- `AIRecommendationRuntime.cache` is bounded to 256 entries with TTL expiry and
+  LRU eviction.
+- `AttemptCompletionSignal.wait` stores its timeout `Task` per waiter and
+  cancels it immediately on completion, cancellation, or timeout removal.
 
 ## Tests
 
 - `AIRecommendationRuntimeTests`
+- `AIStoragePrimitivesTests`
 - `InputAIRecommendationRuntimeTests`
 - `ProviderRuntimeRegistryTests`

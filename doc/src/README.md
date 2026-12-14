@@ -68,6 +68,7 @@ kept in the AI boundary so provider adapters can enforce encoded HTTP limits
 without exposing provider-specific state to the input method.
 
 - [Overview](Sources/KnowTypeAI/README.plan.md)
+- [AIStoragePrimitives](Sources/KnowTypeAI/AIStoragePrimitives.plan.md)
 - [AIRecommendationRuntime](Sources/KnowTypeAI/AIRecommendationRuntime.plan.md)
 - [AIContextMemoryRuntime](Sources/KnowTypeAI/AIContextMemoryRuntime.plan.md)
 - [TypingEventStore](Sources/KnowTypeAI/TypingEventStore.plan.md)

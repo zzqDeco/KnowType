@@ -7,16 +7,31 @@ private enum ExitCode: Int32 {
     case usage = 2
 }
 
+private enum ToolError: LocalizedError {
+    case jsonEncodingUTF8Failed
+
+    var errorDescription: String? {
+        switch self {
+        case .jsonEncodingUTF8Failed:
+            return "failed to encode maintenance status as UTF-8 JSON"
+        }
+    }
+}
+
 @main
 struct KnowTypeAcceptedLearningTool {
     static func main() {
         do {
             let result = try run(arguments: Array(CommandLine.arguments.dropFirst()))
+            if !result.stdout.isEmpty {
+                fputs(result.stdout, stdout)
+            }
+            if !result.stderr.isEmpty {
+                fputs(result.stderr, stderr)
+            }
             if result.exitCode != .ok {
-                fputs(result.output, stderr)
                 Foundation.exit(result.exitCode.rawValue)
             }
-            print(result.output, terminator: result.output.hasSuffix("\n") ? "" : "\n")
         } catch {
             fputs("error: \(error.localizedDescription)\n", stderr)
             Foundation.exit(ExitCode.failure.rawValue)
@@ -25,35 +40,68 @@ struct KnowTypeAcceptedLearningTool {
 
     private static func run(arguments: [String]) throws -> CommandResult {
         if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
-            return CommandResult(output: usage(), exitCode: .ok)
+            return CommandResult(stdout: usage() + "\n", exitCode: .ok)
         }
 
         var values = arguments
         let command = values.removeFirst()
         let json = consumeFlag("--json", from: &values)
-        let yes = consumeFlag("--yes", from: &values)
+        let yes: Bool
+        switch command {
+        case "clear":
+            yes = consumeFlag("--yes", from: &values)
+        case "status", "rebuild":
+            if values.contains("--yes") {
+                return CommandResult(
+                    stderr: "error: --yes is only valid for clear\n\(usage())\n",
+                    exitCode: .usage
+                )
+            }
+            yes = false
+        default:
+            return CommandResult(
+                stderr: "error: unknown command: \(command)\n\(usage())\n",
+                exitCode: .usage
+            )
+        }
         guard values.isEmpty else {
-            return CommandResult(output: "error: unknown argument: \(values[0])\n\(usage())", exitCode: .usage)
+            return CommandResult(
+                stderr: "error: unknown argument: \(values[0])\n\(usage())\n",
+                exitCode: .usage
+            )
         }
 
         let maintenance = AIAcceptedLearningMaintenance()
         switch command {
         case "status":
             let status = maintenance.status()
-            return CommandResult(output: render(status, json: json), exitCode: .ok)
+            return CommandResult(stdout: try render(status, json: json), exitCode: .ok)
         case "rebuild":
             let status = try maintenance.rebuild()
-            return CommandResult(output: render(status, json: json), exitCode: .ok)
+            return CommandResult(stdout: try render(status, json: json), exitCode: .ok)
         case "clear":
             guard yes else {
                 let message = "error: clear requires --yes; accepted AI learning history was not deleted\n"
-                let output = json ? render(maintenance.status(), json: true) : message + renderPlain(maintenance.status())
-                return CommandResult(output: output, exitCode: .usage)
+                let status = maintenance.status()
+                if json {
+                    return CommandResult(
+                        stdout: try renderJSON(status),
+                        stderr: message,
+                        exitCode: .usage
+                    )
+                }
+                return CommandResult(
+                    stderr: message + renderPlain(status) + "\n",
+                    exitCode: .usage
+                )
             }
             let status = try maintenance.clear(confirm: true)
-            return CommandResult(output: render(status, json: json), exitCode: .ok)
+            return CommandResult(stdout: try render(status, json: json), exitCode: .ok)
         default:
-            return CommandResult(output: "error: unknown command: \(command)\n\(usage())", exitCode: .usage)
+            return CommandResult(
+                stderr: "error: unknown command: \(command)\n\(usage())\n",
+                exitCode: .usage
+            )
         }
     }
 
@@ -65,16 +113,16 @@ struct KnowTypeAcceptedLearningTool {
         return true
     }
 
-    private static func render(_ status: AIAcceptedLearningMaintenanceStatus, json: Bool) -> String {
-        json ? renderJSON(status) : renderPlain(status)
+    private static func render(_ status: AIAcceptedLearningMaintenanceStatus, json: Bool) throws -> String {
+        json ? try renderJSON(status) : renderPlain(status) + "\n"
     }
 
-    private static func renderJSON(_ status: AIAcceptedLearningMaintenanceStatus) -> String {
+    private static func renderJSON(_ status: AIAcceptedLearningMaintenanceStatus) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(status),
-              let text = String(data: data, encoding: .utf8) else {
-            return "{}\n"
+        let data = try encoder.encode(status)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ToolError.jsonEncodingUTF8Failed
         }
         return text + "\n"
     }
@@ -126,6 +174,7 @@ struct KnowTypeAcceptedLearningTool {
 }
 
 private struct CommandResult {
-    var output: String
+    var stdout: String = ""
+    var stderr: String = ""
     var exitCode: ExitCode
 }
