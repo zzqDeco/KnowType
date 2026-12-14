@@ -2059,20 +2059,46 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func sanitized(_ event: AITypingEvent) -> AITypingEvent {
         var event = event
-        if event.commitKind == .externalDelete, event.rawInput == nil, event.committedText == nil,
+        let originalRawInput = event.rawInput
+        let originalCommittedText = event.committedText
+
+        if event.commitKind == .externalDelete, originalRawInput == nil, originalCommittedText == nil,
            TextProtection.requiresNoCorrection("knowtype", appBundleID: event.appBundleID) {
             event.rawInput = "protected:delete"
             event.committedText = "protected:delete"
             event.candidateSource = "protected"
             return event
         }
-        if let rawInput = event.rawInput, TextProtection.requiresNoCorrection(rawInput, appBundleID: event.appBundleID) {
-            event.rawInput = protectedLabel(for: rawInput)
-            event.committedText = event.rawInput
+
+        let rawIsSecret = originalRawInput.map(TextProtection.containsSecretLikeContent) ?? false
+        let committedIsSecret = originalCommittedText.map(TextProtection.containsSecretLikeContent) ?? false
+        if rawIsSecret || committedIsSecret {
+            event.rawInput = "protected:secret"
+            event.committedText = "protected:secret"
             event.candidateSource = "protected"
+            return event
         }
-        if let committedText = event.committedText, TextProtection.requiresNoCorrection(committedText, appBundleID: event.appBundleID) {
-            event.committedText = protectedLabel(for: committedText)
+
+        let rawIsProtected = originalRawInput.map {
+            TextProtection.requiresNoCorrection($0, appBundleID: event.appBundleID)
+        } ?? false
+        let committedIsProtected = originalCommittedText.map {
+            TextProtection.requiresNoCorrection($0, appBundleID: event.appBundleID)
+        } ?? false
+        let appIsProtected = TextProtection.requiresNoCorrection("knowtype", appBundleID: event.appBundleID)
+
+        if rawIsProtected || committedIsProtected || appIsProtected {
+            let labelSource: String
+            if rawIsProtected, let originalRawInput {
+                labelSource = originalRawInput
+            } else if committedIsProtected, let originalCommittedText {
+                labelSource = originalCommittedText
+            } else {
+                labelSource = originalRawInput ?? originalCommittedText ?? ""
+            }
+            let label = protectedLabel(for: labelSource)
+            event.rawInput = label
+            event.committedText = label
             event.candidateSource = "protected"
         }
         return event
@@ -2080,9 +2106,11 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func protectedLabel(for text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.contains("://") { return "protected:url" }
-        if trimmed.contains("/") { return "protected:path" }
-        if trimmed.contains("@") { return "protected:email" }
+        if TextProtection.containsSecretLikeContent(trimmed) { return "protected:secret" }
+        let reasons = Set(TextProtection.detectProtectedRanges(in: trimmed).map(\.reason))
+        if trimmed.contains("://") || reasons.contains("url") { return "protected:url" }
+        if trimmed.contains("/") || reasons.contains("file_path") { return "protected:path" }
+        if trimmed.contains("@") || reasons.contains("email") { return "protected:email" }
         return "protected:command"
     }
 }

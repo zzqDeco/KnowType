@@ -22,7 +22,12 @@ continuation is considered.
 - `InputContext.userSelectionHistory` can boost already-generated local
   candidates, but it must not manufacture candidates or leave the local process.
 - Technical tokens such as `API`, `JSON`, `macOS`, `snake_case`, and
-  `camelCase` must be preserved.
+  `camelCase`, multi-character acronyms (such as `HTTP`, `P95`), and dotted
+  technical identifiers (such as `System.out`, `self.coordinator`) are preserved
+  even when wrapped in outer punctuation, and `protectedRanges` are recomputed
+  against normalized spellcheck output rather than stale raw offsets.
+- Cloud correction candidates are trimmed, empty candidates are dropped, and
+  non-finite or out-of-range confidences are normalized into `0...1`.
 
 ## Tests
 

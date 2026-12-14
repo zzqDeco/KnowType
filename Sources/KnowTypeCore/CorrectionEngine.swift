@@ -71,14 +71,23 @@ public final class CorrectionEngine: Sendable {
                 maxCandidates: 6
             )
             if let cloud = try? await cloudProvider.complete(request) {
-                let cloudCandidates = cloud.candidates.map {
-                    let confidence = $0.confidence ?? 0.62
+                let cloudCandidates = cloud.candidates.compactMap { candidate -> CorrectionCandidate? in
+                    let text = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else {
+                        return nil
+                    }
+                    let confidence: Double
+                    if let provided = candidate.confidence, provided.isFinite {
+                        confidence = min(1.0, max(0.0, provided))
+                    } else {
+                        confidence = 0.62
+                    }
                     return CorrectionCandidate(
-                        text: $0.text,
+                        text: text,
                         source: cloudProvider.providerName,
                         confidence: usesPinyinCompletionFallback ? max(confidence, 0.64) : confidence,
                         correctionLevel: usesPinyinCompletionFallback ? .contextual : .strongAlternative,
-                        protectedRanges: TextProtection.detectProtectedRanges(in: $0.text)
+                        protectedRanges: TextProtection.detectProtectedRanges(in: text)
                     )
                 }
                 candidates.append(contentsOf: cloudCandidates)
@@ -175,7 +184,7 @@ public final class CorrectionEngine: Sendable {
                     source: "local-spellcheck",
                     confidence: 0.88,
                     correctionLevel: .light,
-                    protectedRanges: protectedRanges
+                    protectedRanges: TextProtection.detectProtectedRanges(in: normalizedInput)
                 )
             )
             return candidates
@@ -222,7 +231,7 @@ public final class CorrectionEngine: Sendable {
                     source: "local-spellcheck",
                     confidence: 0.88,
                     correctionLevel: .light,
-                    protectedRanges: protectedRanges
+                    protectedRanges: TextProtection.detectProtectedRanges(in: english)
                 )
             )
         }
@@ -380,31 +389,76 @@ private func tokenizeWords(_ raw: String) -> [String] {
         .map(String.init)
 }
 
+private let outerTokenPunctuation = CharacterSet(charactersIn: "()[]{}<>\"'`.,!?;:，。！？；：、")
+
+private func splitOuterPunctuation(_ token: String) -> (leading: String, core: String, trailing: String) {
+    var start = token.startIndex
+    var end = token.endIndex
+    while start < end,
+          token[start].unicodeScalars.allSatisfy({ outerTokenPunctuation.contains($0) }) {
+        start = token.index(after: start)
+    }
+    while end > start {
+        let previous = token.index(before: end)
+        guard token[previous].unicodeScalars.allSatisfy({ outerTokenPunctuation.contains($0) }) else {
+            break
+        }
+        end = previous
+    }
+    return (
+        leading: String(token[..<start]),
+        core: String(token[start..<end]),
+        trailing: String(token[end...])
+    )
+}
+
 private func normalizeToken(_ token: String, locale: KnowTypeLocale) -> String {
-    if token == "I" {
+    let parts = splitOuterPunctuation(token)
+    guard !parts.core.isEmpty else {
+        return token
+    }
+    return parts.leading + normalizeCoreToken(parts.core, locale: locale) + parts.trailing
+}
+
+private func normalizeCoreToken(_ core: String, locale: KnowTypeLocale) -> String {
+    if core == "I" {
         return "I"
     }
-    if let technical = TextProtection.canonicalTechnicalToken(token) {
+    if let technical = TextProtection.canonicalTechnicalToken(core) {
         return technical
     }
-    if preservesCodeLikeToken(token) {
-        return token
+    if preservesCodeLikeToken(core) {
+        return core
     }
 
-    let lower = token.lowercased()
+    let lower = core.lowercased()
     if let correction = spellingCorrections[lower] {
-        return applyCapitalization(from: token, to: correction)
+        return applyCapitalization(from: core, to: correction)
     }
-    if preservesCapitalizedPinyin(locale: locale), preservesCapitalizedWord(token) {
-        return token
+    if preservesTechnicalAcronymOrDottedToken(core) {
+        return core
+    }
+    if preservesCapitalizedPinyin(locale: locale), preservesCapitalizedWord(core) {
+        return core
     }
     return lower
 }
 
 private func hasDirectSpellingCorrection(_ tokens: [String]) -> Bool {
     tokens.contains { token in
-        spellingCorrections[token.lowercased()] != nil
+        let core = splitOuterPunctuation(token).core.lowercased()
+        return spellingCorrections[core] != nil
     }
+}
+
+private func preservesTechnicalAcronymOrDottedToken(_ core: String) -> Bool {
+    if core.range(of: #"^(?:[A-Z]{2,}[0-9]*|[A-Z][0-9]+)$"#, options: .regularExpression) != nil {
+        return true
+    }
+    return core.range(
+        of: #"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$"#,
+        options: .regularExpression
+    ) != nil
 }
 
 private func preservesCodeLikeToken(_ token: String) -> Bool {

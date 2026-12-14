@@ -48,7 +48,7 @@ public enum KnowTypeLaunchServicesSupport {
         process.waitUntilExit()
         return KnowTypeProcessResult(
             status: process.terminationStatus,
-            output: String(data: data, encoding: .utf8) ?? ""
+            output: String(decoding: data, as: UTF8.self)
         )
     }
 
@@ -85,24 +85,59 @@ public enum KnowTypeLaunchServicesSupport {
 
     public static func parseLaunchServicesPaths(bundleID: String, dump: String) -> [String] {
         var paths: [String] = []
+        var inBundleRecord = false
         var currentPath = ""
-        for rawLine in dump.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+        var currentIdentifier: String?
+
+        func flushCurrentRecord() {
+            if inBundleRecord, currentIdentifier == bundleID, !currentPath.isEmpty {
+                paths.append(currentPath)
+            }
+            currentPath = ""
+            currentIdentifier = nil
+        }
+
+        for rawLine in dump.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("--------") {
+                flushCurrentRecord()
+                inBundleRecord = false
+                continue
+            }
             if line.hasPrefix("bundle id:") {
-                currentPath = ""
-            } else if line.hasPrefix("path:") {
-                currentPath = line.replacingOccurrences(of: "path:", with: "").trimmingCharacters(in: .whitespaces)
+                flushCurrentRecord()
+                inBundleRecord = true
+                continue
+            }
+            if !line.hasPrefix("canonical id:"),
+               isNonBundleRecordHeader(line) {
+                flushCurrentRecord()
+                inBundleRecord = false
+                continue
+            }
+
+            guard inBundleRecord else {
+                continue
+            }
+            if line.hasPrefix("path:") {
+                currentPath = String(line.dropFirst("path:".count))
+                    .trimmingCharacters(in: .whitespaces)
             } else if line.hasPrefix("identifier:") {
-                let identifier = stripLSRegisterSuffix(
-                    line.replacingOccurrences(of: "identifier:", with: "").trimmingCharacters(in: .whitespaces)
+                currentIdentifier = stripLSRegisterSuffix(
+                    String(line.dropFirst("identifier:".count))
+                        .trimmingCharacters(in: .whitespaces)
                 )
-                if identifier == bundleID, !currentPath.isEmpty {
-                    paths.append(currentPath)
-                    currentPath = ""
-                }
             }
         }
+        flushCurrentRecord()
         return Array(Set(paths)).sorted()
+    }
+
+    private static func isNonBundleRecordHeader(_ trimmedLine: String) -> Bool {
+        trimmedLine.range(
+            of: #"^[a-z][a-z ]* id:"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     public static func launchServicesPaths(
@@ -199,14 +234,28 @@ public enum KnowTypeTISSupport {
         guard let source, let raw = TISGetInputSourceProperty(source, key) else {
             return nil
         }
-        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        return decodeCFString(Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue())
     }
 
     public static func boolProperty(_ source: TISInputSource?, _ key: CFString) -> Bool {
         guard let source, let raw = TISGetInputSourceProperty(source, key) else {
             return false
         }
-        return CFBooleanGetValue(unsafeBitCast(raw, to: CFBoolean.self))
+        return decodeCFBoolean(Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()) ?? false
+    }
+
+    public static func decodeCFString(_ value: CFTypeRef) -> String? {
+        guard CFGetTypeID(value) == CFStringGetTypeID() else {
+            return nil
+        }
+        return unsafeDowncast(value, to: CFString.self) as String
+    }
+
+    public static func decodeCFBoolean(_ value: CFTypeRef) -> Bool? {
+        guard CFGetTypeID(value) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return CFBooleanGetValue(unsafeDowncast(value, to: CFBoolean.self))
     }
 
     public static func inputModeID(_ source: TISInputSource?) -> String? {

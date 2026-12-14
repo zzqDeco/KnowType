@@ -344,6 +344,22 @@ final class LexicalProfileStoreTests: XCTestCase {
             )
         )
     }
+
+    func testSanitizedProfileTextRejectsSecretCredentials() {
+        let secrets = [
+            "sk-abcdefghijklmnopqrstuvwxyz123456",
+            "AKIA1234567890ABCDEF",
+            "DB_PASSWORD=hunter2",
+            "Authorization: Token abcdef123456",
+            "postgres://user:pass@host/db"
+        ]
+        for secret in secrets {
+            XCTAssertNil(
+                LexicalContextBuilder.sanitizedProfileText(secret),
+                "\(secret) must not enter lexical profile"
+            )
+        }
+    }
 }
 
 private func temporaryDirectory() -> URL {

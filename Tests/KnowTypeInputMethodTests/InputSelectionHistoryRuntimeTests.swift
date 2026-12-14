@@ -59,6 +59,36 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         XCTAssertTrue(persistence.recordedSelections.isEmpty)
     }
 
+    func testSecretSelectionAndRawInputAreSkipped() {
+        let persistence = RuntimeSelectionHistoryPersistence()
+        let runtime = InputSelectionHistoryRuntime(
+            persistence: persistence,
+            maxEntries: 3
+        )
+
+        XCTAssertNil(
+            runtime.recordSelection(
+                "sk-abcdefghijklmnopqrstuvwxyz123456",
+                rawInput: "mi yao",
+                appBundleID: "com.example.Editor",
+                schemaID: "luna_pinyin",
+                compositionID: 1
+            )
+        )
+        XCTAssertNil(
+            runtime.recordSelection(
+                "密码",
+                rawInput: "DB_PASSWORD=hunter2",
+                appBundleID: "com.example.Editor",
+                schemaID: "luna_pinyin",
+                compositionID: 2
+            )
+        )
+
+        XCTAssertTrue(runtime.recentSelectionHistory.isEmpty)
+        XCTAssertTrue(persistence.recordedSelections.isEmpty)
+    }
+
     func testRecentSelectionHistoryIsBoundedAndDoesNotStartFromPersistedHistory() {
         let persistence = RuntimeSelectionHistoryPersistence(loadedHistory: ["旧一", "旧二"])
         let runtime = InputSelectionHistoryRuntime(

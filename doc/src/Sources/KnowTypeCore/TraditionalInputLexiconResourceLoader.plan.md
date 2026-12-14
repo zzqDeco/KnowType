@@ -2,6 +2,7 @@
 
 `TraditionalInputLexiconResourceLoader` is the clean boundary between audited lexicon files and the local Chinese input engine.
 
+- It strips UTF-8 BOM (`0xEF 0xBB 0xBF`) from JSON and TSV inputs and normalizes CRLF/CR newlines before TSV line indexing so error line numbers remain accurate.
 - It parses JSON resources directly into `[TraditionalInputLexiconEntry]`.
 - It parses TSV rows in `pinyin<TAB>text<TAB>confidence` form; confidence is optional and defaults to `0.72`.
 - It ignores blank TSV lines and comment lines beginning with `#`.

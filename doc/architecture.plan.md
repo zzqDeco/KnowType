@@ -53,25 +53,33 @@ degraded conversion state instead of synthesizing hidden local candidates.
 
 `KnowTypeCore` owns model-neutral behavior:
 
-- `TextProtection` detects Level 0 correction-protection input such as URLs,
-  emails, paths, commands, code-like snippets, and protected app contexts, and
-  separately detects secret-like credentials for cloud AI hard blocks. Bare
-  `.bar` hosts such as `nic.bar` and `cocktail.bar` retain URL protection alone
-  and in prose. Unschemed, pathless, portless lexical code tokens such as
-  `foo.bar`, `user.bar`, and `self.coordinator` remain excluded from URL
-  classification. Dotted calls, including bare `.bar` followed by `(` after
-  optional whitespace, remain code-protected; explicit schemes, `www.`, paths,
-  and ports keep URL precedence. This is lexical disambiguation, not DNS or
-  intent validation, and it does not change the secret-only cloud AI gate.
+- `TextProtection` detects Level 0 correction-protection input such as secrets,
+  URLs, emails, paths, commands (including shell pipes and redirections),
+  code-like snippets, and protected app contexts, and separately exposes
+  secret-like credential detection for cloud AI hard blocks. `requiresNoCorrection`
+  includes `containsSecretLikeContent` so secrets are also blocked from local
+  correction, lexical profile capture, and selection-history persistence without
+  changing the secret-only real-time cloud AI gate. Bare `.bar` hosts such as
+  `nic.bar` and `cocktail.bar` retain URL protection alone and in prose, while
+  ambiguous unschemed file/code suffixes (`.app`, `.sh`, `.cc`, `.info`) and
+  code-prefixed `.local`/`.test` tokens (such as `config.local`, `foo.test`)
+  stay excluded from bare URL matching (`https://knowtype.app`,
+  `example.sh/install`, `api.local:8080`, `printer.local`, `self.com`,
+  `this.dev`, `super.ai` retain URL protection). Sub-`url` ranges covered by
+  `email`, `file_path`, or wider `url` matches are suppressed. Dotted calls,
+  including bare `.bar` followed by `(` after optional whitespace, remain
+  code-protected; explicit schemes, `www.`, paths, and ports keep URL
+  precedence. This is lexical disambiguation, not DNS or intent validation, and
+  it does not change the secret-only cloud AI gate.
 - `TraditionalInputEngine` provides clean-room MVP pinyin decoding with compact segmentation, indexed lexicon lookup, typo normalization, same-pinyin candidates, partial-syllable handling, and initial abbreviations.
 - `TraditionalInputEngine` is retained for core/offline tests, package-level demos, and lexicon tooling, but it is retired from the production IMK key path.
 - `TraditionalInputEngine` raw-range segment metadata is legacy/offline behavior; the production IMK frontend no longer generates or applies those segment candidates.
-- `TraditionalInputSeedLexicon` loads the clean-room seed lexicon from a bundled TSV resource instead of embedding the table in Swift source.
+- `TraditionalInputSeedLexicon` loads the clean-room seed lexicon from a bundled TSV resource across app, framework, and `KnowType.prefPane` host bundles (checking both `Contents/Resources/seed.tsv` and flat `seed.tsv`) instead of embedding the table in Swift source.
 - `TraditionalInputEngine` can also be initialized with authorized local lexicon entries. Those entries use the same private index as the seed lexicon, so larger dictionaries, future bundled resources, and local user lexicons do not need a separate parser path.
 - `TraditionalInputLexiconResourceLoader` parses audited JSON or TSV lexicon resources into the same entry shape before they enter the engine.
 - `TraditionalInputLexiconCatalogLoader` composes multiple local resources, keeps valid entries when one resource fails, and records per-resource diagnostics for settings or debug UI.
 - `TraditionalInputLexiconFileSource` reads JSON/TSV resources from explicit files or a directory, then hands them to the catalog path.
-- `ManagedLexiconPackInstaller` can install the recommended Rime Pinyin Simplified pack by downloading a pinned Apache-2.0 source, verifying SHA256, converting it to local TSV, and writing pack metadata beside the TSV.
+- `ManagedLexiconPackInstaller` can install the recommended Rime Pinyin Simplified pack by downloading a pinned Apache-2.0 source, verifying SHA256, converting it to local TSV with finite positive weight filtering, validating single-segment non-symlink target paths, and transactionally publishing the TSV plus metadata with rollback on failure.
 - `CorrectionEngine` can boost generated prefix candidates from local user selection history without adding new dictionary entries or sending selection data to providers.
 - English and mixed-input paths preserve technical tokens such as `API`, `JSON`, `FastAPI`, `iOS`, `macOS`, and `InputMethodKit`.
 - `CorrectionEngine` may ask a configured provider for unknown pinyin-shaped input only in legacy correction/demo paths when `TraditionalInputEngine` reports no local candidate and the input is not protected technical or English text.

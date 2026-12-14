@@ -154,6 +154,42 @@ final class TraditionalInputLexiconFileSourceTests: XCTestCase {
         XCTAssertEqual(catalog.entries.map(\.outputs.first?.text), ["测试词"])
     }
 
+    func testLoadDirectorySkipsSymlinkToDirectoryBrokenSymlinkAndMetadataDirectoryWhileLoadingFileSymlink() throws {
+        let directory = try makeTemporaryDirectory()
+        let external = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: external)
+        }
+
+        let realFile = external.appendingPathComponent("real.tsv")
+        try Data("ce shi ci\t测试词\t0.95\n".utf8).write(to: realFile)
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("linked-file.tsv"),
+            withDestinationURL: realFile
+        )
+
+        let externalSubdir = external.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalSubdir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("linked-dir.tsv"),
+            withDestinationURL: externalSubdir
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: directory.appendingPathComponent("broken.tsv").path,
+            withDestinationPath: external.appendingPathComponent("missing.tsv").path
+        )
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("folder.metadata.json"),
+            withIntermediateDirectories: true
+        )
+
+        let catalog = TraditionalInputLexiconFileSource().loadDirectory(directory)
+
+        XCTAssertFalse(catalog.hasDiagnostics)
+        XCTAssertEqual(catalog.entries.map(\.outputs.first?.text), ["测试词"])
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeLexiconFileSourceTests-\(UUID().uuidString)")

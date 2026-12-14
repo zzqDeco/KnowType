@@ -320,4 +320,142 @@ final class TraditionalInputEngineTests: XCTestCase {
 
         XCTAssertFalse(engine.candidates(for: "ce").map(\.text).contains("空"))
     }
+
+    func testPinyinTablesSupportLueAndNueCompactSegmentation() {
+        let engine = TraditionalInputEngine(additionalLexiconEntries: [
+            TraditionalInputLexiconEntry(
+                pinyin: ["lue", "duo"],
+                outputs: [TraditionalInputLexiconOutput(text: "掠夺", confidence: 0.99)]
+            ),
+            TraditionalInputLexiconEntry(
+                pinyin: ["nue", "dai"],
+                outputs: [TraditionalInputLexiconOutput(text: "虐待", confidence: 0.99)]
+            )
+        ])
+
+        XCTAssertEqual(engine.candidates(for: "lueduo").first?.text, "掠夺")
+        XCTAssertEqual(engine.candidates(for: "nuedai").first?.text, "虐待")
+    }
+
+    func testSpacedInputSegmentsMultiSyllableComponentsWithSingleTokenFallback() {
+        let engine = TraditionalInputEngine()
+
+        XCTAssertEqual(engine.candidates(for: "wo nishishei").first?.text, "我你是谁")
+        XCTAssertEqual(engine.candidates(for: "zhege API latency youdian gao").first?.text, "这个 API latency 有点高")
+    }
+
+    func testPartialLookupRanksHighConfidenceBeforeAlphabeticalNoise() {
+        var entries: [TraditionalInputLexiconEntry] = (0..<80).map { index in
+            TraditionalInputLexiconEntry(
+                pinyin: ["za\(index)"],
+                outputs: [TraditionalInputLexiconOutput(text: "杂\(index)", confidence: 0.51)]
+            )
+        }
+        entries.append(
+            TraditionalInputLexiconEntry(
+                pinyin: ["zuo", "ye"],
+                outputs: [TraditionalInputLexiconOutput(text: "作业", confidence: 0.99)]
+            )
+        )
+        entries.append(
+            TraditionalInputLexiconEntry(
+                pinyin: ["zuo"],
+                outputs: [TraditionalInputLexiconOutput(text: "最优先", confidence: 0.999)]
+            )
+        )
+        let engine = TraditionalInputEngine(additionalLexiconEntries: entries)
+
+        let singlePartial = engine.candidates(for: "z", options: TraditionalInputQueryOptions(maxPartialMatches: 12))
+        XCTAssertEqual(singlePartial.first?.text, "最优先")
+    }
+
+    func testSegmentCandidatesPreserveLeadingWhitespaceOffsetsAndEnforceActiveRangeUpperBound() {
+        let engine = TraditionalInputEngine()
+
+        let leadingSpaceCandidates = engine.segmentCandidates(
+            for: "  nishishei",
+            activeRange: TextRange(start: 2, length: 5)
+        )
+        XCTAssertTrue(
+            leadingSpaceCandidates.contains {
+                $0.text == "你是" && $0.rawRange == TextRange(start: 2, length: 5)
+            }
+        )
+        XCTAssertTrue(
+            leadingSpaceCandidates.contains {
+                $0.text == "你" && $0.rawRange == TextRange(start: 2, length: 2)
+            }
+        )
+        XCTAssertFalse(
+            leadingSpaceCandidates.contains { $0.text == "你是谁" },
+            "Candidates exceeding activeRange end must be excluded"
+        )
+
+        let boundedCandidates = engine.segmentCandidates(
+            for: "nishishei",
+            activeRange: TextRange(start: 0, length: 5)
+        )
+        XCTAssertTrue(boundedCandidates.contains { $0.text == "你是" && $0.rawRange == TextRange(start: 0, length: 5) })
+        XCTAssertFalse(boundedCandidates.contains { $0.text == "你是谁" })
+    }
+
+    func testTightParseBudgetBenefitsFromHoistedTailsAndMemoization() {
+        let engine = TraditionalInputEngine()
+        // Without hoisted tails and memo-before-budget, a multi-syllable phrase with many outputs
+        // exhausts a small parse state budget immediately.
+        let candidates = engine.candidates(
+            for: "nishishei",
+            options: TraditionalInputQueryOptions(maxParseStates: 16)
+        )
+        XCTAssertEqual(candidates.first?.text, "你是谁")
+    }
+
+    func testSpacedInputPreservesCapitalizedNamesWithoutCompactSplitting() {
+        let engine = TraditionalInputEngine()
+
+        let shanghaiCandidates = engine.candidates(for: "wo Shanghai", preserveCapitalizedPinyin: true)
+        XCTAssertEqual(shanghaiCandidates.first?.text, "我 Shanghai")
+        XCTAssertFalse(shanghaiCandidates.map(\.text).contains("我 Shang 还"))
+
+        let aliceCandidates = engine.candidates(for: "wo Alice", preserveCapitalizedPinyin: true)
+        XCTAssertEqual(aliceCandidates.first?.text, "我 Alice")
+
+        let ninaCandidates = engine.candidates(for: "wo Nina", preserveCapitalizedPinyin: true)
+        XCTAssertEqual(ninaCandidates.first?.text, "我 Nina")
+
+        let standaloneShanghai = engine.candidates(for: "Shanghai", preserveCapitalizedPinyin: true)
+        XCTAssertTrue(standaloneShanghai.isEmpty)
+
+        // Lowercase compact components in spaced input still segment normally.
+        XCTAssertEqual(engine.candidates(for: "wo nishishei", preserveCapitalizedPinyin: true).first?.text, "我你是谁")
+        XCTAssertEqual(engine.candidates(for: "ni xianz", preserveCapitalizedPinyin: true).first?.text, "你现在")
+
+        // When name preservation is disabled (e.g. zh-CN), capitalized pinyin still decodes.
+        XCTAssertEqual(
+            engine.candidates(for: "Wo nishishei", preserveCapitalizedPinyin: false).first?.text,
+            "我你是谁"
+        )
+    }
+
+    func testSpacedInputFallsBackToWholeWordPassthroughForUndecodableLowercaseEnglishWords() {
+        let engine = TraditionalInputEngine()
+
+        XCTAssertEqual(engine.candidates(for: "wo like").first?.text, "我 like")
+        XCTAssertEqual(engine.candidates(for: "wo line").first?.text, "我 line")
+        XCTAssertEqual(engine.candidates(for: "wo linux").first?.text, "我 linux")
+        XCTAssertEqual(engine.candidates(for: "wo time").first?.text, "我 time")
+        XCTAssertEqual(engine.candidates(for: "wo fake").first?.text, "我 fake")
+        XCTAssertEqual(
+            engine.candidates(for: "wo like line linux time", options: .interactive).first?.text,
+            "我 like line linux time"
+        )
+        XCTAssertEqual(engine.candidates(for: "wo like nishishei").first?.text, "我 like 你是谁")
+        XCTAssertEqual(engine.candidates(for: "wo nishishei").first?.text, "我你是谁")
+        XCTAssertEqual(engine.candidates(for: "ni xianz").first?.text, "你现在")
+        XCTAssertEqual(engine.candidates(for: "wo Shanghai").first?.text, "我 Shanghai")
+        XCTAssertEqual(
+            engine.candidates(for: "zhege API latency youdian gao").first?.text,
+            "这个 API latency 有点高"
+        )
+    }
 }

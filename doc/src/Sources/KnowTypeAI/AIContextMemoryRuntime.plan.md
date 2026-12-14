@@ -17,7 +17,12 @@
 - Provider request mapping and response normalization stay in
   `KnowTypeProviders`.
 - The runtime does not record marked text and does not send protected-only
-  batches to a provider.
+  batches to a provider. `sanitized(_:)` evaluates both original `rawInput` and
+  `committedText`: secret-like content on either side symmetrically labels both
+  fields `"protected:secret"` (taking precedence over URL/path/email/command),
+  and any Level 0 or protected-app match symmetrically replaces both fields with
+  the same `"protected:*"` label so `TypingEventStore.isProtectedOnlyEvent`
+  archives the event locally without invoking cloud digest.
 - `TypingEventStore` keeps the JSONL persistence and atomic prefix-claim
   boundary. Its process-local inventory is shared by normalized path and is
   rebuilt only when file metadata no longer matches.

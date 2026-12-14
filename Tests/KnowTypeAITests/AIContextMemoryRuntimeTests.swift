@@ -152,6 +152,104 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(pendingEvents[0].candidateSource, "protected")
     }
 
+    func testAsymmetricCommittedLevelZeroAndSecretsAreSymmetricallyRedactedAndNeverTriggerDigest() async throws {
+        // Part 1: Verify exact symmetric redaction shapes before batch archival.
+        let pendingDir = makeTemporaryDirectory()
+        let pendingStore = TypingEventStore(eventsDirectoryURL: pendingDir.appendingPathComponent("events"))
+        let pendingRuntime = AIContextMemoryRuntime(
+            provider: nil,
+            eventStore: pendingStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: pendingDir.appendingPathComponent("ENV.md")),
+            batchSize: 10,
+            minimumInterval: 600,
+            requestGate: ProviderRequestGate()
+        )
+        let testEvents = [
+            AITypingEvent(
+                appBundleID: "com.apple.Notes",
+                appName: "Notes",
+                rawInput: "wang zhi",
+                committedText: "https://example.com/private",
+                commitKind: .traditional,
+                candidateSource: "traditional"
+            ),
+            AITypingEvent(
+                appBundleID: "com.apple.Notes",
+                appName: "Notes",
+                rawInput: "mi ma",
+                committedText: "https://user:supersecret@db.example.com/prod",
+                commitKind: .raw,
+                candidateSource: "raw"
+            ),
+            AITypingEvent(
+                appBundleID: "com.apple.Notes",
+                appName: "Notes",
+                rawInput: "git status",
+                committedText: "sk-abcdefghijklmnopqrstuvwxyz123456",
+                commitKind: .raw,
+                candidateSource: "raw"
+            )
+        ]
+
+        for event in testEvents {
+            await pendingRuntime.record(event)
+        }
+
+        let pendingEvents = try await pendingStore.pendingEvents()
+        XCTAssertEqual(pendingEvents.count, 3)
+        XCTAssertTrue(try pendingStore.inventory().isProtectedOnly)
+        XCTAssertEqual(pendingEvents[0].rawInput, "protected:url")
+        XCTAssertEqual(pendingEvents[0].committedText, "protected:url")
+        XCTAssertEqual(pendingEvents[0].candidateSource, "protected")
+
+        XCTAssertEqual(pendingEvents[1].rawInput, "protected:secret")
+        XCTAssertEqual(pendingEvents[1].committedText, "protected:secret")
+        XCTAssertEqual(pendingEvents[1].candidateSource, "protected")
+
+        XCTAssertEqual(pendingEvents[2].rawInput, "protected:secret")
+        XCTAssertEqual(pendingEvents[2].committedText, "protected:secret")
+        XCTAssertEqual(pendingEvents[2].candidateSource, "protected")
+
+        // Part 2: With batchSize 1 and a configured provider, protected-only events archive locally
+        // and never invoke the cloud digest provider or leak raw input/secrets to disk.
+        let liveDir = makeTemporaryDirectory()
+        let liveEventsDir = liveDir.appendingPathComponent("events")
+        let liveStore = TypingEventStore(eventsDirectoryURL: liveEventsDir)
+        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- Should never run.")
+        let liveRuntime = AIContextMemoryRuntime(
+            provider: provider,
+            eventStore: liveStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: liveDir.appendingPathComponent("ENV.md")),
+            batchSize: 1,
+            minimumInterval: 0,
+            requestGate: ProviderRequestGate()
+        )
+
+        for event in testEvents {
+            await liveRuntime.record(event)
+        }
+
+        let requests = await provider.requests
+        let remainingPending = try await liveStore.pendingEvents()
+        XCTAssertTrue(requests.isEmpty, "Protected-only events must never trigger cloud digest")
+        XCTAssertTrue(remainingPending.isEmpty, "Protected-only events should archive locally")
+
+        let processedFiles = try FileManager.default.contentsOfDirectory(
+            at: liveEventsDir.appendingPathComponent("processed"),
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertFalse(processedFiles.isEmpty)
+        let archivedText = try processedFiles
+            .map { try String(contentsOf: $0, encoding: .utf8) }
+            .joined(separator: "\n")
+        XCTAssertTrue(archivedText.contains("protected:url"))
+        XCTAssertTrue(archivedText.contains("protected:secret"))
+        XCTAssertFalse(archivedText.contains("wang zhi"))
+        XCTAssertFalse(archivedText.contains("mi ma"))
+        XCTAssertFalse(archivedText.contains("supersecret"))
+        XCTAssertFalse(archivedText.contains("sk-abcdefghijklmnopqrstuvwxyz123456"))
+    }
+
     func testConcurrentStoresAppendWithoutDroppingEvents() async throws {
         let directory = makeTemporaryDirectory()
         let eventsDirectory = directory.appendingPathComponent("events", isDirectory: true)

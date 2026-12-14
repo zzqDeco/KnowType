@@ -95,8 +95,10 @@ launchctl unsetenv KNOWTYPE_ANCHOR_DEBUG
 
 `InputDebugDiagnostics` owns environment parsing, privacy-safe key/value
 formatting, elapsed timing, stderr mirroring, and unified logging output.
-Feature runtimes own their diagnostic category and must not format raw debug
-strings directly.
+`trace` returns immediately with zero timing overhead whenever its category is
+disabled, and non-finite or negative `KNOWTYPE_INPUT_LATENCY_BUDGET_MS` values
+fall back to the default `8.0 ms` budget. Feature runtimes own their diagnostic
+category and must not format raw debug strings directly.
 
 The coordinator remains the owner of IMK/Rime/AppKit side-effect execution.
 Debug diagnostics observe stages and ordering; they must not affect input
