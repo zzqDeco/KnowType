@@ -1,7 +1,77 @@
+import Combine
 import Foundation
 import CryptoKit
 import KnowTypeCore
 import KnowTypeProviders
+
+@MainActor
+final class InstallationDiagnosticsViewModel: ObservableObject {
+    typealias Loader = @Sendable () async -> InstallationDiagnosticsStatus
+
+    @Published private(set) var status: InstallationDiagnosticsStatus?
+    @Published private(set) var isLoading: Bool = false
+
+    private let loader: Loader
+    private var loadGeneration: UInt64 = 0
+    private var activeTask: Task<Void, Never>?
+
+    init(
+        loader: @escaping Loader = { InstallationDiagnosticsStatus() }
+    ) {
+        self.loader = loader
+    }
+
+    deinit {
+        activeTask?.cancel()
+    }
+
+    func refreshIfNeeded() async {
+        guard status == nil else {
+            return
+        }
+        if let activeTask {
+            await activeTask.value
+            return
+        }
+        await refresh()
+    }
+
+    func triggerRefresh() {
+        _ = startRefreshTask()
+    }
+
+    func refresh() async {
+        let task = startRefreshTask()
+        await task.value
+    }
+
+    private func startRefreshTask() -> Task<Void, Never> {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        activeTask?.cancel()
+        isLoading = true
+
+        let loader = self.loader
+        let task = Task { @MainActor [weak self] in
+            let detachedTask = Task.detached(priority: .utility) {
+                await loader()
+            }
+            let loadedStatus = await withTaskCancellationHandler {
+                await detachedTask.value
+            } onCancel: {
+                detachedTask.cancel()
+            }
+            guard let self, generation == self.loadGeneration else {
+                return
+            }
+            self.activeTask = nil
+            self.status = loadedStatus
+            self.isLoading = false
+        }
+        activeTask = task
+        return task
+    }
+}
 
 struct InstallationDiagnosticsStatus: Equatable, Sendable {
     var installRows: [SettingsKeyValuePresentation]

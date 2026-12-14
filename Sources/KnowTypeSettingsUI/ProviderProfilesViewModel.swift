@@ -114,9 +114,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return
         }
         var profile = ProviderProfileTemplates.defaultProfile(kind: kind)
-        if profile.secretName != nil {
-            profile.secretName = ProviderProfileEditingPolicy.secretName(for: profile.id)
-        }
+        profile.secretName = nil
         selectedProfileID = profile.id
         draft = ProviderProfileDraft(profile: profile)
         validationErrors = []
@@ -128,21 +126,34 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return
         }
 
-        let template = ProviderProfileTemplates.defaultProfile(kind: kind)
-        draft.kind = kind
-        draft.baseURL = template.baseURL.absoluteString
-        draft.model = template.model
-        draft.timeoutSeconds = template.timeoutSeconds
-        draft.headers = template.headers
-        if template.secretName == nil {
-            draft.secretName = nil
-            draft.apiKey = ""
+        let existingProfile = profiles.first(where: { $0.id == draft.id })
+        if let existingProfile, existingProfile.kind == kind {
+            draft.kind = existingProfile.kind
+            draft.baseURL = existingProfile.baseURL.absoluteString
+            draft.model = existingProfile.model
+            draft.timeoutSeconds = existingProfile.timeoutSeconds
+            draft.headers = existingProfile.headers
+            draft.secretName = existingProfile.secretName
+            if !ProviderProfileEditingPolicy.requiresSecret(existingProfile)
+                && !ProviderProfileEditingPolicy.acceptsOptionalSecret(existingProfile) {
+                draft.apiKey = ""
+            }
+            draft.customBodyTemplate = existingProfile.customBodyTemplate ?? ""
+            draft.customResponsePath = existingProfile.customResponsePath ?? ""
         } else {
-            let existingProfile = profiles.first(where: { $0.id == draft.id })
-            draft.secretName = existingProfile?.secretName ?? ProviderProfileEditingPolicy.secretName(for: draft.id)
+            let template = ProviderProfileTemplates.defaultProfile(kind: kind)
+            draft.kind = kind
+            draft.baseURL = template.baseURL.absoluteString
+            draft.model = template.model
+            draft.timeoutSeconds = template.timeoutSeconds
+            draft.headers = template.headers
+            draft.secretName = nil
+            if template.secretName == nil {
+                draft.apiKey = ""
+            }
+            draft.customBodyTemplate = template.customBodyTemplate ?? ""
+            draft.customResponsePath = template.customResponsePath ?? ""
         }
-        draft.customBodyTemplate = template.customBodyTemplate ?? ""
-        draft.customResponsePath = template.customResponsePath ?? ""
         validationErrors = []
         resetDraftConnectionStatus()
     }
@@ -374,19 +385,8 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return false
         }
 
-        var savedDraft = ProviderProfileDraft(profile: profile)
-        let connectionValidationErrors = ProviderProfileEditingPolicy.validate(savedDraft)
-        guard connectionValidationErrors.isEmpty else {
-            validationErrors = ProviderProfileEditingPolicy.mergedValidationErrors(
-                connectionValidationErrors,
-                ProviderProfileEditingPolicy.saveOnlyValidationErrors(from: validationErrors)
-            )
-            savedConnectionStatus = .failure(SettingsLocalization.string("settings.provider.connection.fixValidationBeforeTesting"))
-            return false
-        }
-        validationErrors = ProviderProfileEditingPolicy.saveOnlyValidationErrors(from: validationErrors)
-
         let connectionProfile: ProviderProfile
+        let savedDraft: ProviderProfileDraft
         do {
             connectionProfile = try validatedCurrentServiceProfile(profile)
             try persistNormalizedSavedProfileIfNeeded(connectionProfile, replacing: profile)

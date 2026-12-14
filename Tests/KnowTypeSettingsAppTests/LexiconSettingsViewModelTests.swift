@@ -227,6 +227,86 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.directories.map(\.directory.path), [directory.path])
     }
 
+    func testInstallRecommendedLexiconPackGuardsConcurrentReentrancy() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        actor InstallerGate {
+            var invocations = 0
+            var continuation: CheckedContinuation<InstalledLexiconPackMetadata, Error>?
+            var startedContinuation: CheckedContinuation<Void, Never>?
+
+            func waitForStart() async {
+                if invocations >= 1 {
+                    return
+                }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func run() async throws -> InstalledLexiconPackMetadata {
+                invocations += 1
+                startedContinuation?.resume()
+                startedContinuation = nil
+                return try await withCheckedThrowingContinuation { continuation in
+                    self.continuation = continuation
+                }
+            }
+
+            func finish(with metadata: InstalledLexiconPackMetadata) {
+                continuation?.resume(returning: metadata)
+                continuation = nil
+            }
+
+            func count() -> Int {
+                invocations
+            }
+        }
+
+        let gate = InstallerGate()
+        let viewModel = LexiconSettingsViewModel(
+            directoryURLs: [directory],
+            recommendedPackInstaller: { _, _, _ in
+                try await gate.run()
+            }
+        )
+
+        let firstTask = Task {
+            await viewModel.installRecommendedLexiconPack()
+        }
+        await gate.waitForStart()
+        XCTAssertTrue(viewModel.isInstallingRecommendedPack)
+
+        let secondResult = await viewModel.installRecommendedLexiconPack()
+        XCTAssertFalse(secondResult)
+        XCTAssertTrue(viewModel.isInstallingRecommendedPack)
+        let invocationsWhileInFlight = await gate.count()
+        XCTAssertEqual(invocationsWhileInFlight, 1)
+
+        let pack = ManagedLexiconPacks.recommended
+        await gate.finish(
+            with: InstalledLexiconPackMetadata(
+                id: pack.id,
+                displayName: pack.displayName,
+                sourceURL: pack.sourceURL,
+                sourceVersion: pack.sourceVersion,
+                sourceSHA256: pack.sourceSHA256,
+                outputFileName: pack.outputFileName,
+                entryCount: 42,
+                licenseName: pack.licenseName,
+                licenseURL: pack.licenseURL,
+                installedAt: Date(timeIntervalSince1970: 1_234)
+            )
+        )
+
+        let firstResult = await firstTask.value
+        XCTAssertTrue(firstResult)
+        XCTAssertFalse(viewModel.isInstallingRecommendedPack)
+        let totalInvocations = await gate.count()
+        XCTAssertEqual(totalInvocations, 1)
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeLexiconSettingsViewModelTests-\(UUID().uuidString)")

@@ -194,6 +194,9 @@ public final class LexiconSettingsViewModel: ObservableObject {
 
     @discardableResult
     public func installRecommendedLexiconPack(force: Bool = false) async -> Bool {
+        guard !isInstallingRecommendedPack else {
+            return false
+        }
         guard let directory = directoryURLs.first else {
             lastActionMessage = SettingsLocalization.string("settings.lexicon.action.noDirectory")
             refresh()
