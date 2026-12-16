@@ -982,13 +982,27 @@ public actor ProviderRequestGate {
                 )
                 delay = rateLimitWithoutHintBackoff[index]
             }
-            let deadline = now.addingTimeInterval(delay)
-            state.sharedFailureClass = .rateLimit
-            state.sharedCooldownUntil = deadline
+            let candidateDeadline = now.addingTimeInterval(delay)
+            let effectiveDeadline: Date
+            if let existing = state.sharedCooldownUntil,
+               existing > now,
+               existing > candidateDeadline {
+                effectiveDeadline = existing
+            } else {
+                effectiveDeadline = candidateDeadline
+                state.sharedFailureClass = .rateLimit
+            }
+            state.sharedCooldownUntil = effectiveDeadline
             if !hasValidRateLimitHint {
-                state.rateLimitEscalationExpiresAt = deadline.addingTimeInterval(
+                let candidateEscalationExpiry = effectiveDeadline.addingTimeInterval(
                     rateLimitWithoutHintDecayWindow
                 )
+                if let existingExpiry = state.rateLimitEscalationExpiresAt,
+                   existingExpiry > candidateEscalationExpiry {
+                    state.rateLimitEscalationExpiresAt = existingExpiry
+                } else {
+                    state.rateLimitEscalationExpiresAt = candidateEscalationExpiry
+                }
             }
             return true
 

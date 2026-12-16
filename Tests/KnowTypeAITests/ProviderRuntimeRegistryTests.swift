@@ -849,11 +849,15 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0,
             failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
         )
+        // Advance past the 15s cooldown (still well within the 5-minute escalation decay window),
+        // then record a valid hinted 429 which resets the no-hint counter.
+        clock.advance(by: 16)
         await hintedGate.recordFailure(
             providerIdentity: hintedIdentity,
             generation: 0,
-            failure: ProviderRateLimitError(retryAfterSeconds: 85 * 60 * 60, bodyByteCount: 1)
+            failure: ProviderRateLimitError(retryAfterSeconds: 10, bodyByteCount: 1)
         )
+        clock.advance(by: 11)
         await hintedGate.recordFailure(
             providerIdentity: hintedIdentity,
             generation: 0,
@@ -1001,6 +1005,115 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         }
         XCTAssertEqual(fgClass, .rateLimit)
         XCTAssertEqual(fgDeadline.timeIntervalSince(clock.now()), 45, accuracy: 0.001)
+    }
+
+    func testConcurrentInteractiveAndBackgroundRateLimitsPreserveLongerSharedCooldown() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stateURL = directory.appendingPathComponent("concurrent-429-gate.json")
+        let clock = ProviderGateClock()
+        let gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
+        let identity = "concurrent-429-provider"
+
+        // Start both interactive and background requests concurrently before either fails.
+        let interactiveOp = SuspendedGateOperation()
+        let backgroundOp = SuspendedGateOperation()
+        let interactiveTask = Task {
+            try await gate.execute(providerIdentity: identity, generation: 0, lane: .interactive) {
+                await interactiveOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: 1_800, bodyByteCount: 16)
+            } as String
+        }
+        let backgroundTask = Task {
+            try await gate.execute(providerIdentity: identity, generation: 0, lane: .background) {
+                await backgroundOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
+            } as String
+        }
+        try await waitUntil {
+            let interactiveStarted = await interactiveOp.started
+            let backgroundStarted = await backgroundOp.started
+            return interactiveStarted && backgroundStarted
+        }
+
+        // Interactive fails first with a 30-minute Retry-After hint.
+        await interactiveOp.finish()
+        do {
+            _ = try await interactiveTask.value
+            XCTFail("expected interactive 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        // Background fails second with no hint (would compute 15s); must NOT shorten the 30-minute cooldown.
+        await backgroundOp.finish()
+        do {
+            _ = try await backgroundTask.value
+            XCTFail("expected background 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        for lane in ProviderRequestLane.allCases {
+            guard case .cooldown(let deadline, let failureClass) = await gate.preflight(
+                providerIdentity: identity,
+                generation: 0,
+                lane: lane
+            ) else {
+                return XCTFail("expected active shared cooldown on \(lane) lane")
+            }
+            XCTAssertEqual(failureClass, .rateLimit)
+            XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 1_800, accuracy: 0.001)
+        }
+
+        // Reload from disk to ensure persisted state also retained the longer 30-minute deadline.
+        let reloadedGate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
+        let reloadedDeadline = await reloadedGate.cooldownDeadline(
+            providerIdentity: identity,
+            generation: 0,
+            lane: .interactive
+        )
+        let persistedDeadline = try XCTUnwrap(reloadedDeadline)
+        XCTAssertEqual(persistedDeadline.timeIntervalSince(clock.now()), 1_800, accuracy: 0.001)
+
+        // Reverse order: shorter no-hint 429 first (15s), longer 30-minute hint second -> extends to 1,800s.
+        let reverseIdentity = "concurrent-429-reverse-provider"
+        let firstOp = SuspendedGateOperation()
+        let secondOp = SuspendedGateOperation()
+        let firstTask = Task {
+            try await gate.execute(providerIdentity: reverseIdentity, generation: 0, lane: .background) {
+                await firstOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
+            } as String
+        }
+        let secondTask = Task {
+            try await gate.execute(providerIdentity: reverseIdentity, generation: 0, lane: .interactive) {
+                await secondOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: 1_800, bodyByteCount: 16)
+            } as String
+        }
+        try await waitUntil {
+            let firstStarted = await firstOp.started
+            let secondStarted = await secondOp.started
+            return firstStarted && secondStarted
+        }
+
+        await firstOp.finish()
+        do {
+            _ = try await firstTask.value
+            XCTFail("expected background 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        await secondOp.finish()
+        do {
+            _ = try await secondTask.value
+            XCTFail("expected interactive 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        let reverseRaw = await gate.cooldownDeadline(
+            providerIdentity: reverseIdentity,
+            generation: 0,
+            lane: .background
+        )
+        let reverseDeadline = try XCTUnwrap(reverseRaw)
+        XCTAssertEqual(reverseDeadline.timeIntervalSince(clock.now()), 1_800, accuracy: 0.001)
     }
 
     func testPersistedDistantFutureCooldownIsBoundedAndWaiterDoesNotTrap() async throws {
