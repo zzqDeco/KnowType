@@ -166,7 +166,7 @@ public enum TextProtection {
         "empty", "unknown", "disabled", "enabled", "reset", "changed",
         "updated", "pending", "active", "inactive", "revoked", "refreshed",
         "verified", "unverified", "hidden", "masked", "default", "auto",
-        "manual", "custom"
+        "manual", "custom", "placeholder", "example"
     ]
     private static let bareCredentialKeyNames: Set<String> = [
         "token", "password", "passwd", "secret"
@@ -942,11 +942,13 @@ public enum TextProtection {
         in text: String
     ) -> Bool {
         guard match.numberOfRanges >= 5,
+              let keyQuoteRange = Range(match.range(at: 1), in: text),
               let keyRange = Range(match.range(at: 2), in: text),
               let operatorRange = Range(match.range(at: 3), in: text),
               let rawValueRange = Range(match.range(at: 4), in: text) else {
             return false
         }
+        let isKeyQuoted = !text[keyQuoteRange].isEmpty
         let keyName = String(text[keyRange])
         let lowerKey = keyName.lowercased()
         let op = String(text[operatorRange])
@@ -980,6 +982,9 @@ public enum TextProtection {
                         trimmedInner,
                         isTokenCountKey: isTokenCountKey
                     )
+                }
+                if isKeyQuoted {
+                    return true
                 }
                 if !trimmedInner.contains(where: \.isWhitespace) {
                     return looksLikeCredentialASCIIValue(trimmedInner)
