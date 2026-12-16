@@ -64,6 +64,10 @@ public struct ProviderProfilesFile: Codable, Sendable, Equatable {
         self.profiles = profiles
     }
 
+    public var isUninitializedEmpty: Bool {
+        revision == 0 && profiles.isEmpty
+    }
+
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case revision
@@ -96,14 +100,28 @@ public struct ProviderProfilesFile: Codable, Sendable, Equatable {
 
 public protocol ProviderProfileStore: Sendable {
     func loadProfiles() throws -> ProviderProfilesFile
+    func withSharedLock<T>(_ body: (ProviderProfilesFile) throws -> T) throws -> T
     func saveProfiles(_ profiles: ProviderProfilesFile) throws
     func transactProfiles(
         expectedRevision: UInt64,
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
     ) throws -> ProviderProfilesFile
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
+        onCommitFailure: () -> Void
+    ) throws -> ProviderProfilesFile
+    func deleteSecretIfUnreferenced(
+        _ secretName: String,
+        from secretStore: any SecretStore
+    ) throws
 }
 
 public extension ProviderProfileStore {
+    func withSharedLock<T>(_ body: (ProviderProfilesFile) throws -> T) throws -> T {
+        try body(try loadProfiles())
+    }
+
     func transactProfiles(
         expectedRevision: UInt64,
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
@@ -124,6 +142,30 @@ public extension ProviderProfileStore {
         updated.revision = current.revision + 1
         try saveProfiles(updated)
         return updated
+    }
+
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
+        onCommitFailure: () -> Void
+    ) throws -> ProviderProfilesFile {
+        do {
+            return try transactProfiles(expectedRevision: expectedRevision, mutation)
+        } catch {
+            onCommitFailure()
+            throw error
+        }
+    }
+
+    func deleteSecretIfUnreferenced(
+        _ secretName: String,
+        from secretStore: any SecretStore
+    ) throws {
+        let current = try loadProfiles()
+        guard !current.profiles.contains(where: { $0.secretName == secretName }) else {
+            return
+        }
+        try secretStore.deleteSecret(named: secretName)
     }
 }
 
@@ -244,6 +286,10 @@ private struct LegacyProviderProfilesEnvelope: Decodable {
     var revision: UInt64
     var profiles: [ProviderProfile]
 
+    public var isUninitializedEmpty: Bool {
+        revision == 0 && profiles.isEmpty
+    }
+
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case revision
@@ -261,13 +307,6 @@ private struct LegacyProviderProfilesEnvelope: Decodable {
 private struct LegacyProviderProfilesPayload: Encodable {
     let schemaVersion = 1
     var profiles: [ProviderProfile]
-}
-
-private enum LegacyFilePreparation {
-    case unmanaged
-    case unchanged
-    case created(publishedData: Data)
-    case replaced(claimURL: URL, publishedData: Data)
 }
 
 public protocol ProviderProfileRevisionSignaling: Sendable {
@@ -363,7 +402,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
     public let legacyFileURL: URL?
     public let legacySnapshotURL: URL?
     private let revisionSignal: any ProviderProfileRevisionSignaling
-    private let migrationCutoverHook: (@Sendable () throws -> Void)?
 
     public init(
         fileURL: URL,
@@ -376,22 +414,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         self.legacyFileURL = legacyFileURL
         self.legacySnapshotURL = legacySnapshotURL
         self.revisionSignal = revisionSignal
-        self.migrationCutoverHook = nil
-    }
-
-    init(
-        fileURL: URL,
-        legacyFileURL: URL?,
-        legacySnapshotURL: URL?,
-        revisionSignal: any ProviderProfileRevisionSignaling = DistributedProviderProfileRevisionSignal(),
-        migrationCutoverHook: @escaping @Sendable () throws -> Void
-    ) {
-        self.fileURL = fileURL
-        self.lockFileURL = fileURL.appendingPathExtension("lock")
-        self.legacyFileURL = legacyFileURL
-        self.legacySnapshotURL = legacySnapshotURL
-        self.revisionSignal = revisionSignal
-        self.migrationCutoverHook = migrationCutoverHook
     }
 
     public static func defaultStore(createDirectory: Bool = true) throws -> FileProviderProfileStore {
@@ -420,16 +442,18 @@ public struct FileProviderProfileStore: ProviderProfileStore {
     }
 
     public func loadProfiles() throws -> ProviderProfilesFile {
+        try withSharedLock { $0 }
+    }
+
+    public func withSharedLock<T>(
+        _ body: (ProviderProfilesFile) throws -> T
+    ) throws -> T {
         let directory = lockFileURL.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: directory.path) else {
-            return ProviderProfilesFile()
+            return try body(ProviderProfilesFile())
         }
         return try withFileLock(operation: LOCK_SH, createDirectory: false) {
-            guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                try requireCanonicalStorageReadyForReadWithoutLock()
-                return ProviderProfilesFile()
-            }
-            return try loadProfilesWithoutLock()
+            try body(try loadProfilesWithoutLock())
         }
     }
 
@@ -458,10 +482,9 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             }
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 let current = try loadProfilesWithoutLock()
-                let preparation = try prepareLegacyTombstoneForCanonicalWithoutLock(
-                    conflictError: .legacyWriterDetected(path: legacyFileURL.path)
-                )
-                finishLegacyFilePreparation(preparation)
+                if legacyStorageStateWithoutLock() == .tombstone {
+                    try? FileManager.default.removeItem(at: legacyFileURL)
+                }
                 return ProviderProfileStorageMigrationResult(
                     status: .alreadyCurrent,
                     revision: current.revision,
@@ -469,7 +492,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 )
             }
 
-            let legacyData: Data
             switch legacyStorageStateWithoutLock() {
             case .unmanaged:
                 return ProviderProfileStorageMigrationResult(
@@ -478,29 +500,23 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     profileCount: 0
                 )
             case .absent:
-                if let recoveredData = try recoverInterruptedLegacyMigrationWithoutLock() {
-                    legacyData = recoveredData
-                } else if interruptedLegacyMigrationEvidenceExistsWithoutLock() {
-                    throw ProviderProfileStoreError.migrationRollbackFailed
-                } else {
-                    return ProviderProfileStorageMigrationResult(
-                        status: .noLegacyConfiguration,
-                        revision: 0,
-                        profileCount: 0
-                    )
-                }
+                return ProviderProfileStorageMigrationResult(
+                    status: .noLegacyConfiguration,
+                    revision: 0,
+                    profileCount: 0
+                )
             case .tombstone:
-                if legacyTombstoneExpectsCanonicalWithoutLock() {
-                    throw ProviderProfileStoreError.canonicalFileMissing(path: fileURL.path)
-                }
-                guard let recoveredData = try recoverInterruptedLegacyMigrationWithoutLock() else {
-                    throw ProviderProfileStoreError.migrationRollbackFailed
-                }
-                legacyData = recoveredData
+                try? FileManager.default.removeItem(at: legacyFileURL)
+                return ProviderProfileStorageMigrationResult(
+                    status: .noLegacyConfiguration,
+                    revision: 0,
+                    profileCount: 0
+                )
             case .configuration:
-                legacyData = try Data(contentsOf: legacyFileURL)
+                break
             }
 
+            let legacyData = try Data(contentsOf: legacyFileURL)
             let legacy = try JSONDecoder().decode(LegacyProviderProfilesEnvelope.self, from: legacyData)
             guard (1...ProviderProfilesFile.currentSchemaVersion).contains(legacy.schemaVersion) else {
                 throw ProviderProfileStoreError.unsupportedSchemaVersion(legacy.schemaVersion)
@@ -515,7 +531,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             var createdCredentialReferenceSet = Set<String>()
             let legacyCredentialReferenceSet = Set(legacy.profiles.compactMap(\.secretName))
             var missingCredentials = 0
-            var canCompensateCredentials = true
 
             do {
                 for index in migratedProfiles.indices {
@@ -547,49 +562,8 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     revision: legacy.revision + 1,
                     profiles: migratedProfiles
                 )
-                let provisionalTombstoneData = Self.legacyTombstoneData(canonicalExpected: false)
-                var provisionalTombstonePreparation: LegacyFilePreparation?
-                var finalTombstonePreparation: LegacyFilePreparation?
-                do {
-                    provisionalTombstonePreparation = try replaceLegacyPayloadWithTombstoneWithoutLock(
-                        expectedData: legacyData,
-                        canonicalExpected: false,
-                        conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
-                    )
-                    try migrationCutoverHook?()
-                    try writeProfilesWithoutLock(migrated)
-                    finalTombstonePreparation = try replaceLegacyPayloadWithTombstoneWithoutLock(
-                        expectedData: provisionalTombstoneData,
-                        canonicalExpected: true,
-                        conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
-                    )
-                    guard legacyStorageStateWithoutLock() == .tombstone,
-                          legacyTombstoneExpectsCanonicalWithoutLock() else {
-                        throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
-                    }
-                } catch {
-                    do {
-                        if FileManager.default.fileExists(atPath: fileURL.path) {
-                            try FileManager.default.removeItem(at: fileURL)
-                        }
-                        if let finalTombstonePreparation {
-                            try rollbackLegacyFilePreparationWithoutLock(finalTombstonePreparation)
-                        }
-                        if let provisionalTombstonePreparation {
-                            try rollbackLegacyFilePreparationWithoutLock(provisionalTombstonePreparation)
-                        }
-                    } catch {
-                        canCompensateCredentials = false
-                        throw ProviderProfileStoreError.migrationRollbackFailed
-                    }
-                    throw error
-                }
-                if let finalTombstonePreparation {
-                    finishLegacyFilePreparation(finalTombstonePreparation)
-                }
-                if let provisionalTombstonePreparation {
-                    finishLegacyFilePreparation(provisionalTombstonePreparation)
-                }
+                try writeProfilesWithoutLock(migrated)
+                try? FileManager.default.removeItem(at: legacyFileURL)
 
                 committedRevision = migrated.revision
                 return ProviderProfileStorageMigrationResult(
@@ -600,10 +574,8 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                     missingCredentials: missingCredentials
                 )
             } catch {
-                if canCompensateCredentials {
-                    for reference in createdCredentialReferences {
-                        try? secretStore.deleteSecret(named: reference)
-                    }
+                for reference in createdCredentialReferences {
+                    try? secretStore.deleteSecret(named: reference)
                 }
                 throw error
             }
@@ -625,8 +597,7 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             }
 
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                switch legacyStorageStateWithoutLock() {
-                case .configuration:
+                if legacyStorageStateWithoutLock() == .configuration {
                     let data = try Data(contentsOf: legacyFileURL)
                     let legacy = try JSONDecoder().decode(LegacyProviderProfilesEnvelope.self, from: data)
                     return ProviderProfileStorageDowngradeResult(
@@ -634,92 +605,18 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                         revision: legacy.revision,
                         profileCount: legacy.profiles.count
                     )
-                case .absent:
-                    if interruptedLegacyMigrationEvidenceExistsWithoutLock() {
-                        let legacy = try recoverInterruptedLegacyProfilesForDowngradeWithoutLock()
-                        return ProviderProfileStorageDowngradeResult(
-                            status: .alreadyLegacy,
-                            revision: legacy.revision,
-                            profileCount: legacy.profiles.count
-                        )
-                    }
-                    return ProviderProfileStorageDowngradeResult(
-                        status: .alreadyLegacy,
-                        revision: 0,
-                        profileCount: 0
-                    )
-                case .unmanaged:
-                    return ProviderProfileStorageDowngradeResult(
-                        status: .alreadyLegacy,
-                        revision: 0,
-                        profileCount: 0
-                    )
-                case .tombstone:
-                    if legacyTombstoneExpectsCanonicalWithoutLock() {
-                        throw ProviderProfileStoreError.canonicalFileMissing(path: fileURL.path)
-                    }
-                    let legacy = try recoverInterruptedLegacyProfilesForDowngradeWithoutLock()
-                    return ProviderProfileStorageDowngradeResult(
-                        status: .alreadyLegacy,
-                        revision: legacy.revision,
-                        profileCount: legacy.profiles.count
-                    )
                 }
+                return ProviderProfileStorageDowngradeResult(
+                    status: .alreadyLegacy,
+                    revision: 0,
+                    profileCount: 0
+                )
             }
 
-            let legacyState = legacyStorageStateWithoutLock()
-            guard legacyState != .configuration else {
-                throw ProviderProfileStoreError.legacyWriterDetected(path: legacyFileURL.path)
-            }
-            let canonicalData = try Data(contentsOf: fileURL)
-            let canonical = try JSONDecoder().decode(ProviderProfilesFile.self, from: canonicalData)
-            var legacyPreparation: LegacyFilePreparation?
-
-            do {
-                let legacyData = try encodedLegacyPayload(profiles: canonical.profiles)
-                switch legacyState {
-                case .tombstone:
-                    legacyPreparation = try replaceLegacyPayloadWithoutLock(
-                        expectedData: Data(contentsOf: legacyFileURL),
-                        replacementData: legacyData,
-                        conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
-                    )
-                case .absent:
-                    do {
-                        try createLegacyFileExclusivelyWithoutLock(data: legacyData)
-                        legacyPreparation = .created(publishedData: legacyData)
-                    } catch let error as NSError
-                        where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
-                        throw ProviderProfileStoreError.legacyChangedDuringMigration(
-                            path: legacyFileURL.path
-                        )
-                    }
-                case .unmanaged:
-                    legacyPreparation = .unmanaged
-                case .configuration:
-                    throw ProviderProfileStoreError.legacyWriterDetected(path: legacyFileURL.path)
-                }
-                try migrationCutoverHook?()
-                guard try Data(contentsOf: legacyFileURL) == legacyData else {
-                    throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
-                }
-                try FileManager.default.removeItem(at: fileURL)
-            } catch {
-                do {
-                    if !FileManager.default.fileExists(atPath: fileURL.path) {
-                        try Self.writeAtomicallyRestricted(canonicalData, to: fileURL)
-                    }
-                    if let legacyPreparation {
-                        try rollbackLegacyFilePreparationWithoutLock(legacyPreparation)
-                    }
-                } catch {
-                    throw ProviderProfileStoreError.metadataRollbackFailed
-                }
-                throw error
-            }
-            if let legacyPreparation {
-                finishLegacyFilePreparation(legacyPreparation)
-            }
+            let canonical = try loadProfilesWithoutLock()
+            let legacyData = try encodedLegacyPayload(profiles: canonical.profiles)
+            try Self.writeAtomicallyRestricted(legacyData, to: legacyFileURL)
+            try FileManager.default.removeItem(at: fileURL)
             if let legacySnapshotURL {
                 try? FileManager.default.removeItem(at: legacySnapshotURL)
             }
@@ -741,8 +638,7 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             guard let legacyFileURL, let legacySnapshotURL else {
                 return
             }
-            guard legacyStorageStateWithoutLock() == .tombstone,
-                  FileManager.default.fileExists(atPath: fileURL.path),
+            guard FileManager.default.fileExists(atPath: fileURL.path),
                   FileManager.default.fileExists(atPath: legacySnapshotURL.path) else {
                 throw ProviderProfileStoreError.migrationRollbackFailed
             }
@@ -757,37 +653,12 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             let legacyData = try Data(contentsOf: legacySnapshotURL)
             let legacy = try JSONDecoder().decode(LegacyProviderProfilesEnvelope.self, from: legacyData)
             let legacyReferences = Set(legacy.profiles.compactMap(\.secretName))
-            let canonicalData = try Data(contentsOf: fileURL)
-            let tombstoneData = try Data(contentsOf: legacyFileURL)
             credentialReferencesToRemove = canonical.profiles
                 .compactMap(\.secretName)
                 .filter { !legacyReferences.contains($0) }
 
-            var legacyPreparation: LegacyFilePreparation?
-            do {
-                legacyPreparation = try replaceLegacyPayloadWithoutLock(
-                    expectedData: tombstoneData,
-                    replacementData: legacyData,
-                    conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
-                )
-                try FileManager.default.removeItem(at: fileURL)
-            } catch {
-                credentialReferencesToRemove = []
-                do {
-                    if !FileManager.default.fileExists(atPath: fileURL.path) {
-                        try Self.writeAtomicallyRestricted(canonicalData, to: fileURL)
-                    }
-                    if let legacyPreparation {
-                        try rollbackLegacyFilePreparationWithoutLock(legacyPreparation)
-                    }
-                } catch {
-                    throw ProviderProfileStoreError.metadataRollbackFailed
-                }
-                throw ProviderProfileStoreError.migrationRollbackFailed
-            }
-            if let legacyPreparation {
-                finishLegacyFilePreparation(legacyPreparation)
-            }
+            try Self.writeAtomicallyRestricted(legacyData, to: legacyFileURL)
+            try FileManager.default.removeItem(at: fileURL)
             try? FileManager.default.removeItem(at: legacySnapshotURL)
         }
 
@@ -811,8 +682,17 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         expectedRevision: UInt64,
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
     ) throws -> ProviderProfilesFile {
+        try transactProfiles(expectedRevision: expectedRevision, mutation, onCommitFailure: {})
+    }
+
+    public func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
+        onCommitFailure: () -> Void
+    ) throws -> ProviderProfilesFile {
         let committed = try withFileLock(operation: LOCK_EX, createDirectory: true) {
-            try requireCanonicalStorageReadyForMutationWithoutLock()
+            let canonicalExisted = FileManager.default.fileExists(atPath: fileURL.path)
+            let legacyState = legacyStorageStateWithoutLock()
             let current = try loadProfilesWithoutLock()
             guard current.revision == expectedRevision else {
                 throw ProviderProfileStoreError.revisionConflict(
@@ -824,22 +704,121 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 throw ProviderProfileStoreError.revisionOverflow
             }
 
-            var updated = try mutation(current)
-            updated.schemaVersion = ProviderProfilesFile.currentSchemaVersion
-            updated.revision = current.revision + 1
-            try writeProfilesAndTombstoneWithoutLock(updated)
-            return updated
+            do {
+                var updated = try mutation(current)
+                updated.schemaVersion = ProviderProfilesFile.currentSchemaVersion
+                updated.revision = current.revision + 1
+
+                let migratingLegacy = !canonicalExisted && legacyState == .configuration
+                if migratingLegacy,
+                   let legacyFileURL,
+                   let legacyData = try? Data(contentsOf: legacyFileURL) {
+                    try writeLegacySnapshot(legacyData)
+                }
+
+                try writeProfilesWithoutLock(updated)
+
+                if let legacyFileURL, migratingLegacy || legacyState == .tombstone {
+                    try? FileManager.default.removeItem(at: legacyFileURL)
+                }
+                return updated
+            } catch {
+                onCommitFailure()
+                throw error
+            }
         }
         revisionSignal.postProviderProfilesChanged(revision: committed.revision)
         return committed
     }
 
-    private func loadProfilesWithoutLock() throws -> ProviderProfilesFile {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return ProviderProfilesFile()
+    public func deleteSecretIfUnreferenced(
+        _ secretName: String,
+        from secretStore: any SecretStore
+    ) throws {
+        try withFileLock(operation: LOCK_EX, createDirectory: true) {
+            let current = try loadProfilesWithoutLock()
+            guard !current.profiles.contains(where: { $0.secretName == secretName }) else {
+                return
+            }
+            try secretStore.deleteSecret(named: secretName)
         }
-        let data = try Data(contentsOf: fileURL)
-        return try JSONDecoder().decode(ProviderProfilesFile.self, from: data)
+    }
+
+    @discardableResult
+    public func backupCorruptFileAndReset(
+        to profiles: [ProviderProfile],
+        minimumRevision: UInt64 = 0,
+        timestamp: Date = Date()
+    ) throws -> (file: ProviderProfilesFile, backupURL: URL?) {
+        let result: (file: ProviderProfilesFile, backupURL: URL?) = try withFileLock(
+            operation: LOCK_EX,
+            createDirectory: true
+        ) {
+            let corruptFileURL: URL?
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                corruptFileURL = fileURL
+            } else if let legacyFileURL, legacyStorageStateWithoutLock() == .configuration {
+                corruptFileURL = legacyFileURL
+            } else {
+                corruptFileURL = nil
+            }
+
+            let extractedRevision = corruptFileURL
+                .flatMap { try? Data(contentsOf: $0) }
+                .map(Self.extractRevisionHint(from:)) ?? 0
+            let nextRevision = try Self.monotonicResetRevision(
+                extractedRevision: extractedRevision,
+                minimumRevision: minimumRevision,
+                timestamp: timestamp
+            )
+
+            let timestampString = Self.backupTimestampString(date: timestamp)
+            let backupURL = try corruptFileURL.map {
+                try Self.moveCorruptFileToBackup($0, timestamp: timestampString)
+            }
+
+            if let legacyFileURL, legacyStorageStateWithoutLock() == .tombstone {
+                try? FileManager.default.removeItem(at: legacyFileURL)
+            }
+
+            let resetFile = ProviderProfilesFile(
+                schemaVersion: ProviderProfilesFile.currentSchemaVersion,
+                revision: nextRevision,
+                profiles: profiles
+            )
+            try writeProfilesWithoutLock(resetFile)
+            return (resetFile, backupURL)
+        }
+        revisionSignal.postProviderProfilesChanged(revision: result.file.revision)
+        return result
+    }
+
+    public static func backupTimestampString(date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return formatter.string(from: date)
+    }
+
+    private func loadProfilesWithoutLock() throws -> ProviderProfilesFile {
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let data = try Data(contentsOf: fileURL)
+            return try JSONDecoder().decode(ProviderProfilesFile.self, from: data)
+        }
+        if let legacyFileURL, legacyStorageStateWithoutLock() == .configuration {
+            let data = try Data(contentsOf: legacyFileURL)
+            let legacy = try JSONDecoder().decode(LegacyProviderProfilesEnvelope.self, from: data)
+            guard (1...ProviderProfilesFile.currentSchemaVersion).contains(legacy.schemaVersion) else {
+                throw ProviderProfileStoreError.unsupportedSchemaVersion(legacy.schemaVersion)
+            }
+            return ProviderProfilesFile(
+                schemaVersion: legacy.schemaVersion,
+                revision: legacy.revision,
+                profiles: legacy.profiles
+            )
+        }
+        return ProviderProfilesFile()
     }
 
     private func writeProfilesWithoutLock(_ profiles: ProviderProfilesFile) throws {
@@ -849,155 +828,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(profiles)
         try Self.writeAtomicallyRestricted(data, to: fileURL)
-    }
-
-    private func writeProfilesAndTombstoneWithoutLock(_ profiles: ProviderProfilesFile) throws {
-        let previousData = try? Data(contentsOf: fileURL)
-        var tombstonePreparation: LegacyFilePreparation?
-        do {
-            try writeProfilesWithoutLock(profiles)
-            try migrationCutoverHook?()
-            tombstonePreparation = try prepareLegacyTombstoneForCanonicalWithoutLock(
-                conflictError: .legacyWriterDetected(path: legacyFileURL?.path ?? "<unmanaged>")
-            )
-            guard legacyStorageStateWithoutLock() != .configuration else {
-                throw ProviderProfileStoreError.legacyWriterDetected(
-                    path: legacyFileURL?.path ?? "<unmanaged>"
-                )
-            }
-        } catch {
-            do {
-                if let previousData {
-                    try Self.writeAtomicallyRestricted(previousData, to: fileURL)
-                } else if FileManager.default.fileExists(atPath: fileURL.path) {
-                    try FileManager.default.removeItem(at: fileURL)
-                }
-                if let tombstonePreparation {
-                    try rollbackLegacyFilePreparationWithoutLock(tombstonePreparation)
-                }
-            } catch {
-                throw ProviderProfileStoreError.metadataRollbackFailed
-            }
-            throw error
-        }
-        if let tombstonePreparation {
-            finishLegacyFilePreparation(tombstonePreparation)
-        }
-    }
-
-    private func requireCanonicalStorageReadyForMutationWithoutLock() throws {
-        guard let legacyFileURL else {
-            return
-        }
-        let canonicalExists = FileManager.default.fileExists(atPath: fileURL.path)
-        switch legacyStorageStateWithoutLock() {
-        case .unmanaged, .absent:
-            if !canonicalExists, interruptedLegacyMigrationEvidenceExistsWithoutLock() {
-                throw ProviderProfileStoreError.migrationRequired(path: legacyFileURL.path)
-            }
-            return
-        case .configuration:
-            throw canonicalExists
-                ? ProviderProfileStoreError.legacyWriterDetected(path: legacyFileURL.path)
-                : ProviderProfileStoreError.migrationRequired(path: legacyFileURL.path)
-        case .tombstone:
-            if !canonicalExists, legacyTombstoneExpectsCanonicalWithoutLock() {
-                throw ProviderProfileStoreError.canonicalFileMissing(path: fileURL.path)
-            }
-            if !canonicalExists {
-                throw ProviderProfileStoreError.migrationRequired(path: legacyFileURL.path)
-            }
-        }
-    }
-
-    private func requireCanonicalStorageReadyForReadWithoutLock() throws {
-        guard let legacyFileURL else {
-            return
-        }
-        switch legacyStorageStateWithoutLock() {
-        case .unmanaged:
-            return
-        case .absent:
-            if interruptedLegacyMigrationEvidenceExistsWithoutLock() {
-                throw ProviderProfileStoreError.migrationRequired(path: legacyFileURL.path)
-            }
-            return
-        case .configuration:
-            throw ProviderProfileStoreError.migrationRequired(path: legacyFileURL.path)
-        case .tombstone:
-            if legacyTombstoneExpectsCanonicalWithoutLock() {
-                throw ProviderProfileStoreError.canonicalFileMissing(path: fileURL.path)
-            }
-            throw ProviderProfileStoreError.migrationRequired(path: legacyFileURL.path)
-        }
-    }
-
-    private func interruptedLegacyMigrationEvidenceExistsWithoutLock() -> Bool {
-        guard let legacySnapshotURL else {
-            return false
-        }
-        return FileManager.default.fileExists(atPath: legacySnapshotURL.path)
-    }
-
-    private func recoverInterruptedLegacyMigrationWithoutLock() throws -> Data? {
-        guard let legacyFileURL, let legacySnapshotURL,
-              FileManager.default.fileExists(atPath: legacySnapshotURL.path) else {
-            return nil
-        }
-        let snapshotData = try Data(contentsOf: legacySnapshotURL)
-        let directory = legacyFileURL.deletingLastPathComponent()
-        let matchingClaimURL = try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        )
-        .filter { $0.lastPathComponent.hasPrefix(Self.legacyConflictFilenamePrefix) }
-        .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        .first { (try? Data(contentsOf: $0)) == snapshotData }
-        guard let matchingClaimURL else {
-            return nil
-        }
-
-        switch legacyStorageStateWithoutLock() {
-        case .absent:
-            do {
-                try createLegacyFileExclusivelyWithoutLock(data: snapshotData)
-            } catch {
-                throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
-            }
-        case .tombstone:
-            guard !legacyTombstoneExpectsCanonicalWithoutLock() else {
-                return nil
-            }
-            let preparation = try replaceLegacyPayloadWithoutLock(
-                expectedData: Data(contentsOf: legacyFileURL),
-                replacementData: snapshotData,
-                conflictError: .legacyChangedDuringMigration(path: legacyFileURL.path)
-            )
-            finishLegacyFilePreparation(preparation)
-        case .configuration:
-            guard try Data(contentsOf: legacyFileURL) == snapshotData else {
-                throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
-            }
-        case .unmanaged:
-            return nil
-        }
-        guard try Data(contentsOf: legacyFileURL) == snapshotData else {
-            throw ProviderProfileStoreError.legacyChangedDuringMigration(path: legacyFileURL.path)
-        }
-        try? FileManager.default.removeItem(at: matchingClaimURL)
-        return snapshotData
-    }
-
-    private func recoverInterruptedLegacyProfilesForDowngradeWithoutLock() throws
-        -> LegacyProviderProfilesEnvelope {
-        guard let recoveredData = try recoverInterruptedLegacyMigrationWithoutLock() else {
-            throw ProviderProfileStoreError.migrationRollbackFailed
-        }
-        let legacy = try JSONDecoder().decode(LegacyProviderProfilesEnvelope.self, from: recoveredData)
-        if let legacySnapshotURL {
-            try? FileManager.default.removeItem(at: legacySnapshotURL)
-        }
-        return legacy
     }
 
     private func legacyStorageStateWithoutLock() -> LegacyProviderProfileStorageState {
@@ -1022,209 +852,66 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         try Self.writeAtomicallyRestricted(data, to: legacySnapshotURL)
     }
 
-    private func writeLegacyPayloadWithoutLock(profiles: [ProviderProfile]) throws {
-        guard let legacyFileURL else {
-            return
-        }
-        try Self.writeAtomicallyRestricted(encodedLegacyPayload(profiles: profiles), to: legacyFileURL)
-    }
-
     private func encodedLegacyPayload(profiles: [ProviderProfile]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(LegacyProviderProfilesPayload(profiles: profiles))
     }
 
-    private func legacyTombstoneExpectsCanonicalWithoutLock() -> Bool {
-        guard let legacyFileURL,
-              let data = try? Data(contentsOf: legacyFileURL),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
+    private static func extractRevisionHint(from data: Data) -> UInt64 {
+        let text = String(decoding: data, as: UTF8.self)
+        guard let regex = try? NSRegularExpression(pattern: #""revision"\s*:\s*(\d+)"#) else {
+            return 0
         }
-        if let rawExpected = object["canonicalExpected"],
-           let expected = JSONValueTyping.booleanValue(rawExpected) {
-            return expected
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        var highest: UInt64 = 0
+        for match in regex.matches(in: text, range: fullRange) {
+            guard match.numberOfRanges > 1,
+                  let valueRange = Range(match.range(at: 1), in: text),
+                  let parsed = UInt64(text[valueRange]) else {
+                continue
+            }
+            if parsed > highest {
+                highest = parsed
+            }
         }
-        return legacySnapshotURL.map {
-            FileManager.default.fileExists(atPath: $0.path)
-        } ?? false
+        return highest
     }
 
-    private func prepareLegacyTombstoneForCanonicalWithoutLock(
-        conflictError: ProviderProfileStoreError
-    ) throws -> LegacyFilePreparation {
-        guard let legacyFileURL else {
-            return .unmanaged
+    private static func monotonicResetRevision(
+        extractedRevision: UInt64,
+        minimumRevision: UInt64,
+        timestamp: Date
+    ) throws -> UInt64 {
+        let priorRevision = max(extractedRevision, minimumRevision)
+        guard priorRevision < UInt64.max else {
+            throw ProviderProfileStoreError.revisionOverflow
         }
-        switch legacyStorageStateWithoutLock() {
-        case .unmanaged:
-            return .unmanaged
-        case .configuration:
-            throw conflictError
-        case .tombstone:
-            if legacyTombstoneExpectsCanonicalWithoutLock() {
-                return .unchanged
-            }
-            return try replaceLegacyPayloadWithTombstoneWithoutLock(
-                expectedData: Data(contentsOf: legacyFileURL),
-                canonicalExpected: true,
-                conflictError: conflictError
+        let seconds = timestamp.timeIntervalSince1970
+        let timeFloor: UInt64
+        if !seconds.isFinite || seconds < 1 {
+            timeFloor = 1
+        } else if seconds >= Double(Int64.max) {
+            timeFloor = UInt64(Int64.max)
+        } else {
+            timeFloor = UInt64(Int64(seconds))
+        }
+        return max(priorRevision + 1, timeFloor)
+    }
+
+    private static func moveCorruptFileToBackup(_ sourceURL: URL, timestamp: String) throws -> URL {
+        let directory = sourceURL.deletingLastPathComponent()
+        var candidate = directory.appendingPathComponent(
+            "\(sourceURL.lastPathComponent).corrupt.\(timestamp).bak"
+        )
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = directory.appendingPathComponent(
+                "\(sourceURL.lastPathComponent).corrupt.\(timestamp)-\(UUID().uuidString.prefix(8)).bak"
             )
-        case .absent:
-            let tombstoneData = Self.legacyTombstoneData(canonicalExpected: true)
-            do {
-                try createLegacyFileExclusivelyWithoutLock(data: tombstoneData)
-                return .created(publishedData: tombstoneData)
-            } catch let error as NSError
-                where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
-                throw conflictError
-            }
         }
-    }
-
-    private func replaceLegacyPayloadWithTombstoneWithoutLock(
-        expectedData: Data,
-        canonicalExpected: Bool,
-        conflictError: ProviderProfileStoreError
-    ) throws -> LegacyFilePreparation {
-        try replaceLegacyPayloadWithoutLock(
-            expectedData: expectedData,
-            replacementData: Self.legacyTombstoneData(canonicalExpected: canonicalExpected),
-            conflictError: conflictError
-        )
-    }
-
-    private func replaceLegacyPayloadWithoutLock(
-        expectedData: Data,
-        replacementData: Data,
-        conflictError: ProviderProfileStoreError
-    ) throws -> LegacyFilePreparation {
-        guard let legacyFileURL else {
-            return .unmanaged
-        }
-        let claimURL = legacyFileURL.deletingLastPathComponent().appendingPathComponent(
-            "\(Self.legacyConflictFilenamePrefix)\(UUID().uuidString).json"
-        )
-        guard rename(legacyFileURL.path, claimURL.path) == 0 else {
-            throw conflictError
-        }
-        do {
-            guard try Data(contentsOf: claimURL) == expectedData else {
-                try restoreClaimedLegacyPayloadWithoutLock(claimURL)
-                throw conflictError
-            }
-            do {
-                try createLegacyFileExclusivelyWithoutLock(data: replacementData)
-            } catch {
-                try restoreClaimedLegacyPayloadWithoutLock(claimURL)
-                throw conflictError
-            }
-            return .replaced(claimURL: claimURL, publishedData: replacementData)
-        } catch {
-            if FileManager.default.fileExists(atPath: claimURL.path) {
-                try? Self.restrictFilePermissions(claimURL)
-            }
-            throw error
-        }
-    }
-
-    private func createLegacyFileExclusivelyWithoutLock(data: Data) throws {
-        guard let legacyFileURL else {
-            return
-        }
-        let directory = legacyFileURL.deletingLastPathComponent()
-        let tempURL = try Self.writeTempRestrictedFile(data: data, in: directory)
-        let renameResult = Self.renameExclusively(from: tempURL, to: legacyFileURL)
-        if renameResult == 0 {
-            return
-        }
-        _ = unlink(tempURL.path)
-        if renameResult == ENOTSUP {
-            let descriptor = open(
-                legacyFileURL.path,
-                O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
-                S_IRUSR | S_IWUSR
-            )
-            guard descriptor >= 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-            }
-            var completed = false
-            defer {
-                _ = close(descriptor)
-                if !completed {
-                    _ = unlink(legacyFileURL.path)
-                }
-            }
-            guard fchmod(descriptor, S_IRUSR | S_IWUSR) == 0 else {
-                throw ProviderProfileStoreError.filePermissionUpdateFailed(path: legacyFileURL.path, code: errno)
-            }
-            try Self.writeAll(data, to: descriptor)
-            try Self.fsyncDescriptor(descriptor)
-            completed = true
-            return
-        }
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(renameResult))
-    }
-
-    private func restoreClaimedLegacyPayloadWithoutLock(_ claimURL: URL) throws {
-        guard let legacyFileURL else {
-            return
-        }
-        let renameResult = Self.renameExclusively(from: claimURL, to: legacyFileURL)
-        if renameResult == 0 {
-            return
-        }
-        if renameResult == EEXIST {
-            // A newer pre-v2 payload already owns the legacy path. Keep the
-            // permission-restricted claim as conflict evidence rather than
-            // overwriting either writer or silently dropping an intermediate save.
-            try Self.restrictFilePermissions(claimURL)
-            return
-        }
-        throw ProviderProfileStoreError.metadataRollbackFailed
-    }
-
-    private func rollbackLegacyFilePreparationWithoutLock(
-        _ preparation: LegacyFilePreparation
-    ) throws {
-        switch preparation {
-        case .unmanaged, .unchanged:
-            return
-        case .created(let publishedData):
-            if let legacyFileURL,
-               (try? Data(contentsOf: legacyFileURL)) == publishedData {
-                try FileManager.default.removeItem(at: legacyFileURL)
-            }
-        case .replaced(let claimURL, let publishedData):
-            if let legacyFileURL,
-               (try? Data(contentsOf: legacyFileURL)) == publishedData {
-                try FileManager.default.removeItem(at: legacyFileURL)
-            }
-            try restoreClaimedLegacyPayloadWithoutLock(claimURL)
-        }
-    }
-
-    private func finishLegacyFilePreparation(
-        _ preparation: LegacyFilePreparation
-    ) {
-        guard case .replaced(let claimURL, _) = preparation else {
-            return
-        }
-        try? FileManager.default.removeItem(at: claimURL)
-    }
-
-    private static func legacyTombstoneData(canonicalExpected: Bool) -> Data {
-        Data(
-            """
-            {
-              "canonicalFile" : "\(canonicalFilename)",
-              "canonicalExpected" : \(canonicalExpected),
-              "profiles" : [],
-              "schemaVersion" : "\(legacyTombstoneSchemaVersion)"
-            }
-
-            """.utf8
-        )
+        try FileManager.default.moveItem(at: sourceURL, to: candidate)
+        try restrictFilePermissions(candidate)
+        return candidate
     }
 
     private static func restrictFilePermissions(_ url: URL) throws {
@@ -1271,23 +958,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             _ = unlink(tempURL.path)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
-    }
-
-    private static func renameExclusively(from sourceURL: URL, to destinationURL: URL) -> Int32 {
-        #if canImport(Darwin)
-        if renamex_np(sourceURL.path, destinationURL.path, UInt32(RENAME_EXCL)) == 0 {
-            return 0
-        }
-        let renameError = errno
-        guard renameError == ENOTSUP else {
-            return renameError
-        }
-        #endif
-        if link(sourceURL.path, destinationURL.path) == 0 {
-            _ = unlink(sourceURL.path)
-            return 0
-        }
-        return errno
     }
 
     private static func writeAll(_ data: Data, to descriptor: Int32) throws {

@@ -138,13 +138,12 @@ requirement/identity。回滚会在替换前核对全部字段，并执行
 `com.knowtype.preferencepane` 的 `KnowType.prefPane`，同名外部 bundle 会被保留并阻断操作。
 
 KnowType 的专属设置入口对齐 McBopomofo、OpenVanilla 这类原生 IMK 输入法：先在
-macOS 输入法菜单中选中 KnowType，然后点击 `KnowType 设置...`（显式英文资源路径下为
-`KnowType Settings...`）。它会打开 macOS 原生 sidebar 和 grouped settings 页面；
-默认首页是面向普通用户的“概览”，用于查看输入法、AI 续写、词库和隐私状态；
-Provider、Base URL、Custom HTTP、日志和本地路径等技术项集中在 AI 的高级配置或“高级”
+macOS 输入法菜单中选中 KnowType，然后点击 `KnowType 设置...`。它会打开简体中文的
+macOS 原生 sidebar 和 grouped settings 页面；默认首页是面向普通用户的“概览”，用于
+查看输入法、AI 续写、词库和隐私状态；AI 续写页直接提供核心服务配置（协议、Base URL、
+模型、API Key、删除配置、显式清除 API Key、只读连接测试与配置损坏恢复），超时、
+自定义请求头和 Custom HTTP 模板位于可折叠的“高级参数”中；日志与诊断信息集中在“高级”
 故障排查页。“输入体验”页中的“恢复默认设置”仅重置标点与全半角偏好，不会改动 AI 续写或候选窗设置。
-设置界面默认使用简体中文文案，英文资源仅作为显式英文 locale 查询和缺失 key
-fallback 保留。
 本地安装默认不安装独立 Settings app。默认安装会移除
 本机过期的兼容 `KnowType.prefPane`，避免它和新安装的输入法版本不一致；需要匹配版本的兼容 pane 时，再执行
 `./scripts/install-inputmethod.sh --with-prefpane` 构建并安装。
@@ -214,11 +213,11 @@ shasum -a 256 -c KnowType-v0.2.13-macos-dev-preview.dmg.sha256
 
 ## 配置
 
-Provider profile 以 JSON 元数据保存，API key 单独保存。
-Profile 文件使用带 revision 的事务格式，多个设置窗口不会静默覆盖彼此的
-修改。变更后的 Keychain 凭据使用不可变引用。Base URL 可以保留运行时兼容
-所需的 query，但不能包含 userinfo 或 fragment；诊断输出会移除 userinfo、
-query 和 fragment。
+Provider profile 以 `0600` 权限的 JSON 元数据保存，API key 单独保存在 macOS
+钥匙串的稳定按配置命名账户中（`knowtype.provider.<profileID>.apiKey`，并向后兼容
+读取旧版凭据引用）。Profile 文件使用带 revision 的事务格式，多个设置窗口不会静默覆盖
+彼此的修改。Base URL 可以保留运行时兼容所需的 query，但不能包含 userinfo 或 fragment；
+诊断输出会移除 userinfo、query 和 fragment。
 运行中的输入法 host 会观察已提交的 profile revision。下一次满足条件的推荐或
 context digest 会直接使用新 provider，无需重启 host。配置变更会主动取消旧的
 in-flight 任务并用 generation fence 丢弃过期结果；若已经开始的 transport 拒绝取消，
@@ -230,10 +229,11 @@ model 迁移仅在内存中生效，持久迁移留给显式设置保存）。
 ~/Library/Application Support/KnowType/providers.v2.json
 ```
 
-升级时安装器会把旧 `providers.json` 的原始内容保存在
-`providers.legacy.json`，重新绑定 Keychain 引用，再把旧路径写成兼容
-tombstone。请不要手工编辑这两个兼容文件；诊断发现旧版 Settings 回写后，
-先关闭旧进程并保留两份 payload 进行冲突处理，安装器不会静默丢弃旧版回写。
+全新安装只写入 `providers.v2.json`，不再在旧路径生成伪 `providers.json` tombstone；
+删除 `providers.v2.json` 即可干净重置配置。若存在旧版 v1 `providers.json`，首次升级
+或保存会先把原始内容备份到 `providers.legacy.json`（`0600`）并单向迁移到
+`providers.v2.json`。若配置文件损坏无法加载，AI 设置页提供“重新加载配置”与“备份并恢复
+默认配置”（将损坏文件备份为 `.corrupt.<时间戳>.bak`）两个显式恢复入口。
 
 本地候选学习历史：
 

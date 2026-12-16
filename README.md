@@ -162,16 +162,18 @@ PreferencePane unless it is the canonical non-symlink
 
 KnowType-specific settings follow the native IMK input-method pattern used by
 McBopomofo and OpenVanilla: choose KnowType from the macOS input menu and select
-`KnowType 设置...` (`KnowType Settings...` in the explicit English resource
-path). It opens a macOS-native sidebar and grouped settings window that defaults
-to a user-facing Overview for input-method, AI continuation, lexicon, and
-privacy status. Provider details, Base URL, Custom HTTP, logs, and local paths
-live under AI advanced configuration or the Advanced troubleshooting page.
+`KnowType 设置...`. It opens a macOS-native Simplified Chinese sidebar and
+grouped settings window that defaults to a user-facing Overview for
+input-method, AI continuation, lexicon, and privacy status. Core AI provider
+settings (protocol, Base URL, model, API Key, delete profile, explicit API key
+clear, read-only connection test, and corrupt-config reload/reset recovery) are
+available directly on the AI page, while timeout, custom HTTP headers, and
+Custom HTTP templates sit under a collapsible advanced-parameters group. Logs
+and local diagnostics live on the Advanced troubleshooting page.
 In the Input Experience page, **Restore Defaults** resets only punctuation and
 character-width preferences without changing AI continuation or candidate
 settings.
-Simplified Chinese is the default copy; English resources remain available for
-explicit English locale queries and missing-key fallback. The local install does not
+The local install does not
 install a standalone settings app. The default install removes any stale local compatibility
 `KnowType.prefPane` so it cannot drift out of sync. A matching compatibility pane
 is only built and installed when `./scripts/install-inputmethod.sh --with-prefpane`
@@ -253,10 +255,12 @@ The older local MVP zip can still be installed for developer debugging:
 
 ## Configuration
 
-Provider profiles are stored as JSON metadata; API keys are stored separately.
-The profile file uses a revisioned transactional format so concurrent settings
-windows cannot silently overwrite each other. Changed keys use immutable
-Keychain references. Base URLs may contain runtime query parameters, but not
+Provider profiles are stored as JSON metadata (`0600`); API keys are stored
+separately in macOS Keychain under stable per-profile account names
+(`knowtype.provider.<profileID>.apiKey`, while remaining backward-compatible
+with legacy credential references). The profile file uses a revisioned
+transactional format so concurrent settings windows cannot silently overwrite
+each other. Base URLs may contain runtime query parameters, but not
 userinfo or fragments; diagnostics omit userinfo, query, and fragment.
 The running input-method host observes committed profile revisions. The next
 eligible recommendation or context digest uses the new provider without a host
@@ -271,11 +275,13 @@ is applied in memory until an explicit settings save).
 ~/Library/Application Support/KnowType/providers.v2.json
 ```
 
-During upgrade, the installer preserves the original `providers.json` as
-`providers.legacy.json`, rekeys Keychain references, and replaces the legacy
-path with a compatibility tombstone. Do not edit either compatibility file. If
-diagnostics report that an older Settings process wrote the legacy path again,
-close that process and preserve both payloads for conflict resolution.
+Fresh installs write only `providers.v2.json` and do not create a legacy
+`providers.json` tombstone. Deleting `providers.v2.json` resets provider
+configuration cleanly. When upgrading from an older v1 `providers.json`, the
+original payload is preserved as `providers.legacy.json` (`0600`) and migrated
+forward to `providers.v2.json`. If `providers.v2.json` becomes unreadable, the
+AI settings page provides explicit reload and backup-and-reset recovery
+(`.corrupt.<timestamp>.bak`).
 
 Local candidate-learning history:
 

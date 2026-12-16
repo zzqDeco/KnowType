@@ -3,86 +3,27 @@ import Foundation
 public enum SettingsLocalization {
     public static let tableName = "Localizable"
     private static let resourceBundleName = "KnowType_KnowTypeSettingsUI.bundle"
-    private static let cachedResourceBundle = locateSettingsResourceBundle()
+    private static let cachedChineseBundle = locateChineseBundle()
 
     private final class BundleToken: NSObject {}
 
     public static func string(_ key: String) -> String {
-        string(key, preferredLanguages: Locale.preferredLanguages)
+        string(key, bundle: cachedChineseBundle)
     }
 
-    static func string(_ key: String, preferredLanguages: [String]) -> String {
-        string(key, preferredLanguages: preferredLanguages, bundleResolver: localizedBundle(localeIdentifier:))
-    }
-
-    static func string(
-        _ key: String,
-        preferredLanguages: [String],
-        bundleResolver: (String) -> Bundle?
-    ) -> String {
-        for localeIdentifier in unique(["zh-Hans"] + preferredLanguages + ["en"]) {
-            if let value = localizedValue(
-                forKey: key,
-                localeIdentifier: localeIdentifier,
-                bundleResolver: bundleResolver
-            ) {
-                return value
-            }
+    static func string(_ key: String, bundle: Bundle?) -> String {
+        guard let bundle else {
+            return key
         }
-
-        return key
+        return bundle.localizedString(forKey: key, value: key, table: tableName)
     }
 
-    public static func string(_ key: String, localeIdentifier: String) -> String {
-        string(key, localeIdentifier: localeIdentifier, bundleResolver: localizedBundle(localeIdentifier:))
-    }
-
-    static func string(
-        _ key: String,
-        localeIdentifier: String,
-        bundleResolver: (String) -> Bundle?
-    ) -> String {
-        let languageCode = languageCode(from: localeIdentifier)
-        let fallbackIdentifiers: [String]
-        if languageCode == "en" {
-            fallbackIdentifiers = [localeIdentifier, "en", "zh-Hans"]
-        } else if languageCode == "zh" {
-            fallbackIdentifiers = [localeIdentifier, "zh-Hans", "en"]
-        } else {
-            fallbackIdentifiers = [localeIdentifier, "zh-Hans", "en"]
-        }
-
-        for fallbackIdentifier in unique(fallbackIdentifiers) {
-            if let value = localizedValue(
-                forKey: key,
-                localeIdentifier: fallbackIdentifier,
-                bundleResolver: bundleResolver
-            ) {
-                return value
-            }
-        }
-
-        return key
-    }
-
-    private static func localizedValue(
-        forKey key: String,
-        localeIdentifier: String,
-        bundleResolver: (String) -> Bundle?
-    ) -> String? {
-        guard let localizedBundle = bundleResolver(localeIdentifier) else {
-            return nil
-        }
-        let value = localizedBundle.localizedString(forKey: key, value: key, table: tableName)
-        return value == key ? nil : value
-    }
-
-    private static func localizedBundle(localeIdentifier: String) -> Bundle? {
-        guard let resourceBundle = settingsResourceBundle() else {
+    private static func locateChineseBundle() -> Bundle? {
+        guard let resourceBundle = locateSettingsResourceBundle() else {
             return nil
         }
 
-        for candidate in localeCandidates(for: localeIdentifier) {
+        for candidate in ["zh-Hans", "zh-hans"] {
             if let path = resourceBundle.path(forResource: candidate, ofType: "lproj"),
                let bundle = Bundle(path: path) {
                 return bundle
@@ -90,15 +31,11 @@ public enum SettingsLocalization {
         }
 
         let available = resourceBundle.localizations.first {
-            $0.caseInsensitiveCompare(localeIdentifier) == .orderedSame
+            $0.caseInsensitiveCompare("zh-Hans") == .orderedSame
         }
         return available
             .flatMap { resourceBundle.path(forResource: $0, ofType: "lproj") }
             .flatMap(Bundle.init(path:))
-    }
-
-    private static func settingsResourceBundle() -> Bundle? {
-        cachedResourceBundle
     }
 
     private static func locateSettingsResourceBundle() -> Bundle? {
@@ -194,43 +131,6 @@ public enum SettingsLocalization {
         return candidates
     }
     #endif
-
-    private static func localeCandidates(for localeIdentifier: String) -> [String] {
-        let normalized = localeIdentifier.replacingOccurrences(of: "_", with: "-")
-        let parts = normalized.split(separator: "-").map(String.init)
-        let language = parts.first?.lowercased()
-        var candidates = [
-            localeIdentifier,
-            normalized,
-            normalized.lowercased()
-        ]
-
-        if parts.count >= 2 {
-            candidates.append(parts.prefix(2).joined(separator: "-"))
-        }
-        if let language {
-            candidates.append(language)
-            if language == "zh" {
-                candidates.append("zh-Hans")
-            }
-        }
-        return unique(candidates)
-    }
-
-    private static func languageCode(from localeIdentifier: String) -> String {
-        localeIdentifier
-            .replacingOccurrences(of: "_", with: "-")
-            .split(separator: "-")
-            .first
-            .map { String($0).lowercased() } ?? localeIdentifier.lowercased()
-    }
-
-    private static func unique(_ values: [String]) -> [String] {
-        var seen = Set<String>()
-        return values.filter { value in
-            seen.insert(value.lowercased()).inserted
-        }
-    }
 
     private static func uniqueURLs(_ values: [URL]) -> [URL] {
         var seen = Set<String>()

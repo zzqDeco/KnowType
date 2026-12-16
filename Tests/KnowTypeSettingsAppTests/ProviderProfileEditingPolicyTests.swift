@@ -40,7 +40,7 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
         XCTAssertTrue(errors.contains("模型不能为空。"))
     }
 
-    func testMakeSavePlanCreatesDefaultProfileAndScopedSetMutation() throws {
+    func testMakeSavePlanUsesStablePerProfileSecretAccount() throws {
         var draft = ProviderProfileDraft(profile: ProviderProfileTemplates.defaultProfile(kind: .openAIResponses))
         draft.id = "work"
         draft.displayName = "Work OpenAI"
@@ -51,17 +51,11 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             draft: draft,
             profiles: [],
             file: ProviderProfilesFile(),
-            secretResolver: { _ in nil },
-            credentialReferenceGenerator: { _ in
-                "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
-            }
+            secretResolver: { _ in nil }
         )
 
         XCTAssertEqual(plan.profile.id, "work")
-        XCTAssertEqual(
-            plan.profile.secretName,
-            "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
-        )
+        XCTAssertEqual(plan.profile.secretName, "knowtype.provider.work.apiKey")
         XCTAssertEqual(plan.selectedProfileID, "work")
         XCTAssertEqual(plan.postSaveDraft.id, "work")
         XCTAssertEqual(plan.postSaveDraft.apiKey, "")
@@ -71,10 +65,68 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             plan.secretMutation,
             .set(
                 value: "sk-work",
-                secretName: "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001",
-                oldSecretName: nil
+                secretName: "knowtype.provider.work.apiKey",
+                supersededSecretName: nil
             )
         )
+    }
+
+    func testMakeSavePlanSupersedesLegacyUUIDSecretWhenAPIKeyIsUpdated() throws {
+        let legacyUUID = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
+        let existing = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIResponses,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: legacyUUID,
+            isDefault: true
+        )
+        var draft = ProviderProfileDraft(profile: existing)
+        draft.apiKey = "sk-updated"
+
+        let plan = try ProviderProfileEditingPolicy.makeSavePlan(
+            draft: draft,
+            profiles: [existing],
+            file: ProviderProfilesFile(profiles: [existing]),
+            secretResolver: { _ in "sk-old" }
+        )
+
+        XCTAssertEqual(plan.profile.secretName, "knowtype.provider.work.apiKey")
+        XCTAssertEqual(
+            plan.secretMutation,
+            .set(
+                value: "sk-updated",
+                secretName: "knowtype.provider.work.apiKey",
+                supersededSecretName: legacyUUID
+            )
+        )
+    }
+
+    func testMakeSavePlanPreservesLegacyUUIDSecretWhenAPIKeyIsBlank() throws {
+        let legacyUUID = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
+        let existing = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIResponses,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: legacyUUID,
+            isDefault: true
+        )
+        var draft = ProviderProfileDraft(profile: existing)
+        draft.displayName = "Work Renamed"
+        draft.apiKey = ""
+
+        let plan = try ProviderProfileEditingPolicy.makeSavePlan(
+            draft: draft,
+            profiles: [existing],
+            file: ProviderProfilesFile(profiles: [existing]),
+            secretResolver: { name in name == legacyUUID ? "sk-old" : nil }
+        )
+
+        XCTAssertEqual(plan.profile.secretName, legacyUUID)
+        XCTAssertEqual(plan.secretMutation, .none)
     }
 
     func testMakeSavePlanKeepsSingleDefaultWhenUpdatingProfile() throws {
@@ -124,33 +176,47 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
         XCTAssertTrue(errors.contains(ProviderProfileEditingPolicy.defaultProviderValidationError))
     }
 
-    func testBlankLocalOpenAIKeepsReusableExistingLocalSecret() throws {
+    func testBlankAPIKeyRetainsExistingSecretAcrossHostPortPathAndCompatibleOpenAIKinds() throws {
         let existing = ProviderProfile(
-            id: "local-openai",
-            displayName: "Local",
+            id: "work",
+            displayName: "Work",
             kind: .openAIChat,
-            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
-            model: "",
-            secretName: "knowtype.provider.local-openai.apiKey",
+            baseURL: URL(string: "https://api.openai.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: "knowtype.provider.work.apiKey",
             isDefault: true
         )
+
+        // Switching openAIChat -> openAIResponses and changing host/port/path keeps existing secret.
         var draft = ProviderProfileDraft(profile: existing)
-        draft.apiKey = " "
+        draft.kind = .openAIResponses
+        draft.baseURL = "https://proxy.openrouter.ai:8443/api/v2"
+        draft.apiKey = ""
 
         let plan = try ProviderProfileEditingPolicy.makeSavePlan(
             draft: draft,
             profiles: [existing],
             file: ProviderProfilesFile(profiles: [existing]),
             secretResolver: { name in
-                name == "knowtype.provider.local-openai.apiKey" ? "sk-local" : nil
+                name == "knowtype.provider.work.apiKey" ? "sk-existing" : nil
             }
         )
 
-        XCTAssertEqual(plan.profile.secretName, "knowtype.provider.local-openai.apiKey")
+        XCTAssertEqual(plan.profile.kind, .openAIResponses)
+        XCTAssertEqual(plan.profile.secretName, "knowtype.provider.work.apiKey")
         XCTAssertEqual(plan.secretMutation, .none)
+
+        let connectionConfig = try ProviderProfileEditingPolicy.makeConnectionConfiguration(
+            draft: draft,
+            profiles: [existing],
+            secretResolver: { name in
+                name == "knowtype.provider.work.apiKey" ? "sk-existing" : nil
+            }
+        )
+        XCTAssertEqual(connectionConfig.apiKey, "sk-existing")
     }
 
-    func testBlankRemoteToLocalOpenAIClearsRemoteSecret() throws {
+    func testBlankRemoteToLocalOpenAIDoesNotSilentlyDeleteExistingSecret() throws {
         let existing = ProviderProfile(
             id: "work",
             displayName: "Remote",
@@ -172,11 +238,11 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             secretResolver: { _ in "sk-remote" }
         )
 
-        XCTAssertNil(plan.profile.secretName)
-        XCTAssertEqual(plan.secretMutation, .delete(secretName: "knowtype.provider.work.apiKey"))
+        XCTAssertEqual(plan.profile.secretName, "knowtype.provider.work.apiKey")
+        XCTAssertEqual(plan.secretMutation, .none)
     }
 
-    func testKindOrEndpointChangeDoesNotReuseRequiredSecret() {
+    func testIncompatibleKindChangeDoesNotReuseRequiredSecret() {
         let existing = ProviderProfile(
             id: "work",
             displayName: "Work",
@@ -187,7 +253,7 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             isDefault: true
         )
         var draft = ProviderProfileDraft(profile: existing)
-        draft.baseURL = "https://openrouter.ai/api/v1"
+        draft.kind = .anthropicMessages
         draft.apiKey = ""
 
         XCTAssertThrowsError(
@@ -199,33 +265,6 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             )
         ) { error in
             XCTAssertEqual(error as? ProviderProfilesViewModelError, .missingAPIKey)
-        }
-    }
-
-    func testSavePlanRejectsReusedCredentialReference() {
-        let reference = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
-        let existing = ProviderProfile(
-            id: "work",
-            displayName: "Work",
-            kind: .openAIResponses,
-            baseURL: URL(string: "https://api.openai.com")!,
-            model: "gpt-test",
-            secretName: reference,
-            isDefault: true
-        )
-        var draft = ProviderProfileDraft(profile: existing)
-        draft.apiKey = "K2"
-
-        XCTAssertThrowsError(
-            try ProviderProfileEditingPolicy.makeSavePlan(
-                draft: draft,
-                profiles: [existing],
-                file: ProviderProfilesFile(profiles: [existing]),
-                secretResolver: { _ in "K1" },
-                credentialReferenceGenerator: { _ in reference }
-            )
-        ) { error in
-            XCTAssertEqual(error as? ProviderProfilesViewModelError, .invalidCredentialReference)
         }
     }
 
@@ -242,41 +281,6 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
         XCTAssertEqual(configuration.apiKey, "sk-transient")
         XCTAssertEqual(configuration.kind, .openAIResponses)
         XCTAssertEqual(configuration.baseURL.absoluteString, "https://api.openai.com")
-    }
-
-    func testConnectionConfigurationReusesExistingSecretOnlyForSameScope() throws {
-        let existing = ProviderProfile(
-            id: "work",
-            displayName: "Work",
-            kind: .openAIResponses,
-            baseURL: URL(string: "https://api.openai.com")!,
-            model: "gpt-4.1-mini",
-            secretName: "knowtype.provider.work.apiKey",
-            isDefault: true
-        )
-        var draft = ProviderProfileDraft(profile: existing)
-        draft.apiKey = ""
-
-        let configuration = try ProviderProfileEditingPolicy.makeConnectionConfiguration(
-            draft: draft,
-            profiles: [existing],
-            secretResolver: { name in
-                name == "knowtype.provider.work.apiKey" ? "sk-existing" : nil
-            }
-        )
-
-        XCTAssertEqual(configuration.apiKey, "sk-existing")
-
-        draft.baseURL = "https://openrouter.ai/api/v1"
-        XCTAssertThrowsError(
-            try ProviderProfileEditingPolicy.makeConnectionConfiguration(
-                draft: draft,
-                profiles: [existing],
-                secretResolver: { _ in "sk-existing" }
-            )
-        ) { error in
-            XCTAssertEqual(error as? ProviderProfilesViewModelError, .missingAPIKey)
-        }
     }
 
     func testSharedOldSecretRemainsReferencedByAnotherProfile() {
@@ -316,7 +320,7 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
         XCTAssertTrue(ProviderProfileEditingPolicy.validate(draft).isEmpty)
     }
 
-    func testCanReuseExistingSecretRequiresNonNilExistingSecretName() {
+    func testCanReuseExistingSecretChecksCompatibleKindAndSecretReference() {
         let nilSecretExisting = ProviderProfile(
             id: "local",
             displayName: "Local",
@@ -333,10 +337,28 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
         )
 
         var existingWithSecret = nilSecretExisting
-        existingWithSecret.secretName = "knowtype.provider.local.credential.00000000-0000-0000-0000-000000000001"
+        existingWithSecret.secretName = "knowtype.provider.local.apiKey"
         XCTAssertTrue(
             ProviderProfileEditingPolicy.canReuseExistingSecret(
                 for: existingWithSecret,
+                existingProfile: existingWithSecret
+            )
+        )
+
+        var switchedToResponses = existingWithSecret
+        switchedToResponses.kind = .openAIResponses
+        XCTAssertTrue(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: switchedToResponses,
+                existingProfile: existingWithSecret
+            )
+        )
+
+        var switchedToAnthropic = existingWithSecret
+        switchedToAnthropic.kind = .anthropicMessages
+        XCTAssertFalse(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: switchedToAnthropic,
                 existingProfile: existingWithSecret
             )
         )

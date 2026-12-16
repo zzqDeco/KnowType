@@ -1,7 +1,14 @@
 import Foundation
+import KnowTypeCore
 import XCTest
 @testable import KnowTypeProviders
 @testable import KnowTypeSettingsUI
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 @MainActor
 final class ProviderProfilesViewModelTests: XCTestCase {
@@ -59,6 +66,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.profiles.first(where: { $0.kind == .customHTTP })?.secretName)
         XCTAssertFalse(viewModel.profiles.contains { $0.secretName == "knowtype.openai_chat.apiKey" })
         XCTAssertFalse(viewModel.profiles.contains { $0.secretName == "knowtype.custom_http.apiKey" })
+        XCTAssertFalse(viewModel.hasSavedSecretForDraft)
     }
 
     func testValidationRejectsMissingRequiredFields() {
@@ -94,7 +102,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(errors.contains("Base URL 必须是有效的 HTTP 或 HTTPS URL，且不能包含用户名、密码或 fragment。"))
     }
 
-    func testSaveCreatesProfileAndWritesAPIKeyToSecretStoreOnly() throws {
+    func testSaveCreatesProfileAndWritesAPIKeyToStableSecretAccountOnly() throws {
         let store = CapturingProfileStore(file: ProviderProfilesFile())
         let secrets = InMemorySecretStore()
         let viewModel = ProviderProfilesViewModel(
@@ -115,10 +123,9 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let savedProfile = try XCTUnwrap(store.savedFiles.last?.profiles.first)
         XCTAssertEqual(savedProfile.displayName, "Work OpenAI")
         XCTAssertEqual(savedProfile.kind, .openAIResponses)
-        XCTAssertTrue(
-            savedProfile.secretName?.hasPrefix("knowtype.provider.\(savedProfile.id).credential.") == true
-        )
+        XCTAssertEqual(savedProfile.secretName, "knowtype.provider.\(savedProfile.id).apiKey")
         XCTAssertEqual(try secrets.secret(named: savedProfile.secretName ?? ""), "sk-secret")
+        XCTAssertTrue(viewModel.hasSavedSecretForDraft)
 
         let savedJSON = String(data: try JSONEncoder().encode(store.savedFiles.last), encoding: .utf8)
         XCTAssertFalse(savedJSON?.contains("sk-secret") ?? true)
@@ -147,7 +154,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(try secrets.secret(named: secrets.setSecretCalls.first?.name ?? ""), "sk-trimmed")
     }
 
-    func testNewProfilesUseProfileScopedSecretNames() throws {
+    func testNewProfilesUseDistinctStablePerProfileSecretNames() throws {
         let store = CapturingProfileStore(file: ProviderProfilesFile())
         let secrets = InMemorySecretStore()
         let viewModel = ProviderProfilesViewModel(
@@ -175,10 +182,65 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let second = try XCTUnwrap(saved.first(where: { $0.id == secondID }))
 
         XCTAssertNotEqual(first.secretName, second.secretName)
-        XCTAssertTrue(first.secretName?.hasPrefix("knowtype.provider.\(firstID).credential.") == true)
-        XCTAssertTrue(second.secretName?.hasPrefix("knowtype.provider.\(secondID).credential.") == true)
+        XCTAssertEqual(first.secretName, "knowtype.provider.\(firstID).apiKey")
+        XCTAssertEqual(second.secretName, "knowtype.provider.\(secondID).apiKey")
         XCTAssertEqual(try secrets.secret(named: first.secretName ?? ""), "sk-work")
         XCTAssertEqual(try secrets.secret(named: second.secretName ?? ""), "sk-personal")
+    }
+
+    func testLegacyUUIDSecretIsPreservedOnBlankSaveAndMigratedToStableAccountOnKeyUpdate() async throws {
+        let legacyUUIDSecret = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
+        let existing = [
+            ProviderProfile(
+                id: "work",
+                displayName: "Work",
+                kind: .openAIChat,
+                baseURL: URL(string: "https://api.openai.com/v1")!,
+                model: "gpt-4.1-mini",
+                secretName: legacyUUIDSecret,
+                isDefault: true
+            )
+        ]
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
+        let secrets = RecordingSecretStore(values: [legacyUUIDSecret: "sk-legacy"])
+        let capture = ConfigurationRecorder()
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: secrets,
+            connectionTester: { configuration in
+                await capture.append(configuration)
+                return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
+            }
+        )
+
+        // 1. Reading / testing uses legacy UUID secret seamlessly.
+        let connected = await viewModel.testDraftConnection()
+        XCTAssertTrue(connected)
+        let testedConfigurations = await capture.configurations
+        XCTAssertEqual(testedConfigurations.first?.apiKey, "sk-legacy")
+
+        // 2. Same-key save (blank API key) preserves legacy UUID secret cleanly.
+        viewModel.draft.displayName = "Work Renamed"
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, legacyUUIDSecret)
+        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+
+        // 3. Entering a new API key writes to stable account and cleans up superseded legacy UUID key.
+        viewModel.draft.apiKey = "sk-rotated"
+        XCTAssertTrue(viewModel.saveDraft())
+        let stableName = "knowtype.provider.work.apiKey"
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, stableName)
+        XCTAssertEqual(try secrets.secret(named: stableName), "sk-rotated")
+        XCTAssertNil(try secrets.secret(named: legacyUUIDSecret))
+        XCTAssertEqual(secrets.deleteSecretCalls, [legacyUUIDSecret])
+
+        // 4. Subsequent key updates overwrite the stable account in place without deleting it.
+        viewModel.draft.apiKey = "sk-second-update"
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, stableName)
+        XCTAssertEqual(try secrets.secret(named: stableName), "sk-second-update")
+        XCTAssertEqual(secrets.deleteSecretCalls, [legacyUUIDSecret])
     }
 
     func testSaveUpdatesExistingProfileAndKeepsSingleDefault() throws {
@@ -204,7 +266,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(saved.filter(\.isDefault).map(\.id), [anthropicID])
     }
 
-    func testChangingKindAppliesProviderTemplateDefaults() throws {
+    func testChangingKindAppliesProviderTemplateDefaultsForIncompatibleKinds() throws {
         let existing = [
             ProviderProfile(
                 id: "work",
@@ -213,7 +275,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 baseURL: URL(string: "https://openrouter.ai/api/v1")!,
                 model: "openai/custom",
                 headers: ["anthropic-version": "stale"],
-                secretName: "knowtype.openai_chat.apiKey",
+                secretName: "knowtype.provider.work.apiKey",
                 customBodyTemplate: #"{"stale":true}"#,
                 customResponsePath: "stale",
                 isDefault: true
@@ -235,6 +297,58 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.draft.customResponsePath, "")
     }
 
+    func testSwitchingBetweenOpenAIChatAndOpenAIResponsesRetainsURLModelHeadersAndSecret() async throws {
+        let secretName = "knowtype.provider.work.apiKey"
+        let existing = [
+            ProviderProfile(
+                id: "work",
+                displayName: "Work OpenAI",
+                kind: .openAIChat,
+                baseURL: URL(string: "https://proxy.example.com:8443/v1")!,
+                model: "gpt-4.1-mini",
+                timeoutSeconds: 30,
+                headers: ["X-Org": "knowtype"],
+                secretName: secretName,
+                isDefault: true
+            )
+        ]
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
+        let secrets = RecordingSecretStore(values: [secretName: "sk-openai"])
+        let capture = ConfigurationRecorder()
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: secrets,
+            connectionTester: { configuration in
+                await capture.append(configuration)
+                return ProviderConnectionDiagnosticResult(providerName: "openai_responses", candidateCount: 1)
+            }
+        )
+
+        viewModel.changeDraftKind(.openAIResponses)
+        viewModel.draft.baseURL = "https://gateway.example.org:9443/openai/v2"
+
+        XCTAssertEqual(viewModel.draft.kind, .openAIResponses)
+        XCTAssertEqual(viewModel.draft.model, "gpt-4.1-mini")
+        XCTAssertEqual(viewModel.draft.timeoutSeconds, 30)
+        XCTAssertEqual(viewModel.draft.headers, ["X-Org": "knowtype"])
+        XCTAssertEqual(viewModel.draft.secretName, secretName)
+
+        let connected = await viewModel.testDraftConnection()
+        XCTAssertTrue(connected)
+        let configurations = await capture.configurations
+        XCTAssertEqual(configurations.first?.apiKey, "sk-openai")
+        XCTAssertEqual(configurations.first?.kind, .openAIResponses)
+
+        XCTAssertTrue(viewModel.saveDraft())
+        let saved = try XCTUnwrap(store.savedFiles.last?.profiles.first)
+        XCTAssertEqual(saved.kind, .openAIResponses)
+        XCTAssertEqual(saved.baseURL.absoluteString, "https://gateway.example.org:9443/openai/v2")
+        XCTAssertEqual(saved.secretName, secretName)
+        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-openai")
+    }
+
     func testCreateProfileLeavesSecretNameNilForAllProviderKinds() {
         let store = CapturingProfileStore(file: ProviderProfilesFile())
         let viewModel = ProviderProfilesViewModel(
@@ -250,7 +364,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
     }
 
     func testTogglingKindBackToExistingLocalOpenAIChatPreservesTransportFieldsAndKeychainSecret() throws {
-        let secretName = "knowtype.provider.local-chat.credential.00000000-0000-0000-0000-000000000010"
+        let secretName = "knowtype.provider.local-chat.apiKey"
         let existing = [
             ProviderProfile(
                 id: "local-chat",
@@ -287,7 +401,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
     }
 
     func testTogglingKindBackToExistingCustomHTTPPreservesTemplateAndKeychainSecret() throws {
-        let secretName = "knowtype.provider.proxy.credential.00000000-0000-0000-0000-000000000011"
+        let secretName = "knowtype.provider.proxy.apiKey"
         let existing = [
             ProviderProfile(
                 id: "proxy",
@@ -326,7 +440,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
     }
 
     func testTogglingKindBackToExistingRemoteOpenAIChatPreservesSecretAndSavesWithoutReentry() throws {
-        let secretName = "knowtype.provider.remote.credential.00000000-0000-0000-0000-000000000012"
+        let secretName = "knowtype.provider.remote.apiKey"
         let existing = [
             ProviderProfile(
                 id: "remote",
@@ -368,7 +482,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                     kind: .openAIChat,
                     baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
                     model: "local-spark",
-                    secretName: "knowtype.provider.local-chat.credential.00000000-0000-0000-0000-000000000020",
+                    secretName: "knowtype.provider.local-chat.apiKey",
                     isDefault: true
                 ),
                 "sk-local-original",
@@ -381,7 +495,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                     kind: .customHTTP,
                     baseURL: URL(string: "https://proxy.example.com/complete")!,
                     model: "custom-1",
-                    secretName: "knowtype.provider.custom-proxy.credential.00000000-0000-0000-0000-000000000021",
+                    secretName: "knowtype.provider.custom-proxy.apiKey",
                     customBodyTemplate: #"{"req":{{request_json}}}"#,
                     customResponsePath: "data.candidates",
                     isDefault: true
@@ -434,12 +548,12 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 kind: .openAIChat,
                 baseURL: URL(string: "https://api.openai.com")!,
                 model: "gpt-4.1-mini",
-                secretName: "knowtype.openai_chat.apiKey",
+                secretName: "knowtype.provider.work.apiKey",
                 isDefault: true
             )
         ]
         let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
-        let secrets = RecordingSecretStore(values: ["knowtype.openai_chat.apiKey": "sk-existing"])
+        let secrets = RecordingSecretStore(values: ["knowtype.provider.work.apiKey": "sk-existing"])
         let viewModel = ProviderProfilesViewModel(
             profileStore: store,
             secretStore: secrets
@@ -454,7 +568,8 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
     }
 
-    func testChangingKindToProviderWithoutSecretClearsAPIKey() throws {
+    func testChangingKindToProviderWithoutSecretDoesNotSilentlyDeleteKeychain() throws {
+        let secretName = "knowtype.provider.work.apiKey"
         let existing = [
             ProviderProfile(
                 id: "work",
@@ -462,13 +577,15 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 kind: .openAIChat,
                 baseURL: URL(string: "https://api.openai.com")!,
                 model: "gpt-4.1-mini",
-                secretName: "knowtype.provider.work.apiKey",
+                secretName: secretName,
                 isDefault: true
             )
         ]
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
+        let secrets = RecordingSecretStore(values: [secretName: "sk-kept"])
         let viewModel = ProviderProfilesViewModel(
-            profileStore: CapturingProfileStore(file: ProviderProfilesFile(profiles: existing)),
-            secretStore: InMemorySecretStore()
+            profileStore: store,
+            secretStore: secrets
         )
         viewModel.draft.apiKey = "sk-typed"
 
@@ -477,6 +594,12 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.draft.kind, .ollamaNative)
         XCTAssertNil(viewModel.draft.secretName)
         XCTAssertEqual(viewModel.draft.apiKey, "")
+
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertNil(store.savedFiles.last?.profiles.first?.secretName)
+        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-kept")
     }
 
     func testSavingProviderWithoutSecretDoesNotWriteStaleSecret() throws {
@@ -507,36 +630,40 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(saved.kind, .ollamaNative)
         XCTAssertNil(saved.secretName)
         XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
     }
 
-    func testSavingProviderWithoutSecretDeletesPreviousSecret() throws {
+    func testClearAPIKeyDeletesUnreferencedSecretAndClearsPersistedReference() throws {
+        let secretName = "knowtype.provider.work.apiKey"
         let existing = [
             ProviderProfile(
                 id: "work",
                 displayName: "Work",
                 kind: .openAIChat,
-                baseURL: URL(string: "https://api.openai.com")!,
+                baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
                 model: "gpt-4.1-mini",
-                secretName: "knowtype.provider.work.apiKey",
+                secretName: secretName,
                 isDefault: true
             )
         ]
         let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
-        let secrets = RecordingSecretStore()
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: store,
-            secretStore: secrets
-        )
+        let secrets = RecordingSecretStore(values: [secretName: "sk-to-clear"])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
 
-        viewModel.changeDraftKind(.ollamaNative)
+        XCTAssertTrue(viewModel.hasSavedSecretForDraft)
 
-        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertTrue(viewModel.clearAPIKey())
 
-        XCTAssertEqual(secrets.deleteSecretCalls, ["knowtype.provider.work.apiKey"])
+        XCTAssertFalse(viewModel.hasSavedSecretForDraft)
+        XCTAssertNil(viewModel.draft.secretName)
+        XCTAssertEqual(viewModel.draft.apiKey, "")
         XCTAssertNil(store.savedFiles.last?.profiles.first?.secretName)
+        XCTAssertEqual(secrets.deleteSecretCalls, [secretName])
+        XCTAssertNil(try secrets.secret(named: secretName))
     }
 
-    func testSavingProviderWithoutSecretDoesNotDeleteSharedLegacySecret() throws {
+    func testClearAPIKeyDoesNotDeleteSharedLegacySecret() throws {
+        let sharedSecret = "knowtype.openai_chat.apiKey"
         let existing = [
             ProviderProfile(
                 id: "work",
@@ -544,7 +671,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 kind: .openAIChat,
                 baseURL: URL(string: "https://api.openai.com")!,
                 model: "gpt-4.1-mini",
-                secretName: "knowtype.openai_chat.apiKey",
+                secretName: sharedSecret,
                 isDefault: true
             ),
             ProviderProfile(
@@ -553,57 +680,166 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 kind: .openAIChat,
                 baseURL: URL(string: "https://api.openai.com")!,
                 model: "gpt-4.1-mini",
-                secretName: "knowtype.openai_chat.apiKey",
-                isDefault: false
+                secretName: sharedSecret
             )
         ]
         let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
-        let secrets = RecordingSecretStore(values: ["knowtype.openai_chat.apiKey": "sk-shared"])
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: store,
-            secretStore: secrets
-        )
+        let secrets = RecordingSecretStore(values: [sharedSecret: "sk-shared"])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
 
-        viewModel.changeDraftKind(.ollamaNative)
-
-        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertTrue(viewModel.clearAPIKey())
 
         XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(try secrets.secret(named: sharedSecret), "sk-shared")
         let saved = try XCTUnwrap(store.savedFiles.last?.profiles)
         XCTAssertNil(saved.first(where: { $0.id == "work" })?.secretName)
-        XCTAssertEqual(saved.first(where: { $0.id == "personal" })?.secretName, "knowtype.openai_chat.apiKey")
+        XCTAssertEqual(saved.first(where: { $0.id == "personal" })?.secretName, sharedSecret)
     }
 
-    func testDeleteSecretFailureAfterProviderWithoutSecretSaveKeepsCommittedMetadata() throws {
+    func testDeleteProfileRemovesProfileDeletesUnreferencedSecretAndPromotesNextDefault() throws {
+        let firstSecret = "knowtype.provider.first.apiKey"
+        let secondSecret = "knowtype.provider.second.apiKey"
+        let first = ProviderProfile(
+            id: "first",
+            displayName: "First",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: firstSecret,
+            isDefault: true
+        )
+        let second = ProviderProfile(
+            id: "second",
+            displayName: "Second",
+            kind: .openAIResponses,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1",
+            secretName: secondSecret,
+            isDefault: false
+        )
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [first, second]))
+        let secrets = RecordingSecretStore(values: [
+            firstSecret: "sk-first",
+            secondSecret: "sk-second"
+        ])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
+
+        XCTAssertEqual(viewModel.selectedProfileID, "first")
+        XCTAssertTrue(viewModel.deleteSelectedProfile())
+
+        XCTAssertEqual(viewModel.profiles.map(\.id), ["second"])
+        XCTAssertEqual(viewModel.profiles.first?.isDefault, true)
+        XCTAssertEqual(viewModel.selectedProfileID, "second")
+        XCTAssertEqual(viewModel.draft.id, "second")
+        XCTAssertTrue(viewModel.draft.isDefault)
+        XCTAssertEqual(secrets.deleteSecretCalls, [firstSecret])
+        XCTAssertNil(try secrets.secret(named: firstSecret))
+        XCTAssertEqual(try secrets.secret(named: secondSecret), "sk-second")
+    }
+
+    func testDeleteProfilePreservesSharedSecretReferencedByAnotherProfile() throws {
+        let sharedSecret = "knowtype.openai_chat.apiKey"
+        let first = ProviderProfile(
+            id: "first",
+            displayName: "First",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: sharedSecret,
+            isDefault: true
+        )
+        let second = ProviderProfile(
+            id: "second",
+            displayName: "Second",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: sharedSecret
+        )
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [first, second]))
+        let secrets = RecordingSecretStore(values: [sharedSecret: "sk-shared"])
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: secrets)
+
+        XCTAssertTrue(viewModel.deleteProfile(id: "first"))
+
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(try secrets.secret(named: sharedSecret), "sk-shared")
+        XCTAssertEqual(viewModel.profiles.map(\.id), ["second"])
+    }
+
+    func testDeleteLastProfileLeavesEmptyListCleanly() throws {
+        let only = ProviderProfile(
+            id: "only",
+            displayName: "Only",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [only]))
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+
+        XCTAssertTrue(viewModel.deleteSelectedProfile())
+
+        XCTAssertTrue(viewModel.profiles.isEmpty)
+        XCTAssertNil(viewModel.selectedProfileID)
+        XCTAssertFalse(viewModel.canDeleteSelectedProfile)
+        XCTAssertEqual(store.savedFiles.last?.profiles, [])
+    }
+
+    func testDeleteSelectedUnsavedDraftDiscardsDraftWithoutWritingStore() throws {
         let existing = [
             ProviderProfile(
-                id: "work",
-                displayName: "Work",
-                kind: .openAIChat,
-                baseURL: URL(string: "https://api.openai.com")!,
-                model: "gpt-4.1-mini",
-                secretName: "knowtype.provider.work.apiKey",
+                id: "saved",
+                displayName: "Saved",
+                kind: .ollamaNative,
+                baseURL: URL(string: "http://localhost:11434")!,
+                model: "llama3.2",
                 isDefault: true
             )
         ]
         let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
-        let secrets = RecordingSecretStore(deleteError: TestProfileStoreError(message: "delete failed"))
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: InMemorySecretStore())
+
+        viewModel.createProfile(kind: .customHTTP)
+        XCTAssertNotEqual(viewModel.selectedProfileID, "saved")
+
+        XCTAssertTrue(viewModel.deleteSelectedProfile())
+        XCTAssertEqual(viewModel.selectedProfileID, "saved")
+        XCTAssertEqual(viewModel.draft.id, "saved")
+        XCTAssertTrue(store.savedFiles.isEmpty)
+    }
+
+    func testCustomHTTPHeadersAddEditRemoveAndPersistAcrossSave() throws {
+        let store = CapturingProfileStore(file: ProviderProfilesFile())
         let viewModel = ProviderProfilesViewModel(
             profileStore: store,
-            secretStore: secrets
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
         )
 
-        viewModel.changeDraftKind(.ollamaNative)
+        viewModel.createProfile(kind: .customHTTP)
+        viewModel.draft.displayName = "Header Proxy"
+        viewModel.draft.baseURL = "https://proxy.example.com/complete"
+        viewModel.draft.isDefault = true
+
+        viewModel.setDraftHeader(key: " X-Tenant ", value: " knowtype ")
+        viewModel.setDraftHeader(key: "X-Trace", value: "1")
+        XCTAssertEqual(viewModel.draft.headers, ["X-Tenant": "knowtype", "X-Trace": "1"])
+
+        viewModel.setDraftHeader(key: "X-Org", value: "acme", replacing: "X-Tenant")
+        XCTAssertEqual(viewModel.draft.headers, ["X-Org": "acme", "X-Trace": "1"])
+
+        viewModel.removeDraftHeader(key: "X-Trace")
+        XCTAssertEqual(viewModel.draft.headers, ["X-Org": "acme"])
 
         XCTAssertTrue(viewModel.saveDraft())
-        XCTAssertEqual(
-            viewModel.lastErrorMessage,
-            "Provider 配置已保存，但无法清理旧的未引用凭据：delete failed。"
-        )
-        XCTAssertEqual(store.savedFiles.count, 1)
-        XCTAssertNil(store.savedFiles.last?.profiles.first?.secretName)
-        XCTAssertEqual(secrets.deleteSecretCalls, ["knowtype.provider.work.apiKey"])
-        XCTAssertEqual(viewModel.profiles, store.savedFiles.last?.profiles)
+        let saved = try XCTUnwrap(store.savedFiles.last?.profiles.first)
+        XCTAssertEqual(saved.headers, ["X-Org": "acme"])
     }
 
     func testSetSecretFailureDoesNotWriteProfileFile() throws {
@@ -651,9 +887,9 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.profiles.map(\.kind), ProviderKind.allCases)
     }
 
-    func testFailedLegacySecretDeleteKeepsCommittedImmutableCredential() throws {
+    func testFailedLegacySecretDeleteKeepsCommittedStableCredential() throws {
         let oldSecretName = "knowtype.openai_chat.apiKey"
-        let newSecretName = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
+        let stableSecretName = "knowtype.provider.work.apiKey"
         let existing = [
             ProviderProfile(
                 id: "work",
@@ -672,8 +908,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         )
         let viewModel = ProviderProfilesViewModel(
             profileStore: store,
-            secretStore: secrets,
-            credentialReferenceGenerator: { _ in newSecretName }
+            secretStore: secrets
         )
 
         viewModel.draft.apiKey = "sk-new"
@@ -684,51 +919,11 @@ final class ProviderProfilesViewModelTests: XCTestCase {
             "Provider 配置已保存，但无法清理旧的未引用凭据：delete failed。"
         )
         XCTAssertEqual(store.savedFiles.count, 1)
-        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, newSecretName)
-        XCTAssertEqual(secrets.setSecretCalls.map(\.name), [newSecretName])
+        XCTAssertEqual(store.savedFiles.last?.profiles.first?.secretName, stableSecretName)
+        XCTAssertEqual(secrets.setSecretCalls.map(\.name), [stableSecretName])
         XCTAssertEqual(secrets.deleteSecretCalls, [oldSecretName])
-        XCTAssertEqual(try secrets.secret(named: newSecretName), "sk-new")
+        XCTAssertEqual(try secrets.secret(named: stableSecretName), "sk-new")
         XCTAssertEqual(viewModel.profiles, store.savedFiles.last?.profiles)
-    }
-
-    func testMetadataFailureCompensatesNewCredentialWithoutChangingExistingMetadata() throws {
-        let oldSecretName = "knowtype.provider.work.apiKey"
-        let newSecretName = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
-        let existing = [
-            ProviderProfile(
-                id: "work",
-                displayName: "Work",
-                kind: .openAIChat,
-                baseURL: URL(string: "https://api.openai.com")!,
-                model: "gpt-4.1-mini",
-                secretName: oldSecretName,
-                isDefault: true
-            )
-        ]
-        let store = SavingThrowingProfileStore(
-            file: ProviderProfilesFile(profiles: existing),
-            error: TestProfileStoreError(message: "save failed")
-        )
-        let secrets = RecordingSecretStore(values: [oldSecretName: "sk-old"])
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: store,
-            secretStore: secrets,
-            credentialReferenceGenerator: { _ in newSecretName }
-        )
-
-        viewModel.draft.displayName = "Updated Work"
-        viewModel.draft.apiKey = "sk-new"
-
-        XCTAssertFalse(viewModel.saveDraft())
-        XCTAssertEqual(viewModel.lastErrorMessage, "save failed")
-        XCTAssertEqual(store.saveAttempts.count, 1)
-        XCTAssertEqual(store.saveAttempts.first?.profiles.first?.displayName, "Updated Work")
-        XCTAssertEqual(store.saveAttempts.first?.profiles.first?.secretName, newSecretName)
-        XCTAssertEqual(secrets.setSecretCalls.map(\.name), [newSecretName])
-        XCTAssertEqual(secrets.deleteSecretCalls, [newSecretName])
-        XCTAssertNil(try secrets.secret(named: newSecretName))
-        XCTAssertEqual(try secrets.secret(named: oldSecretName), "sk-old")
-        XCTAssertEqual(viewModel.profiles, existing)
     }
 
     func testBlankAPIKeyIsRejectedWhenNoExistingSecretIsAvailable() throws {
@@ -815,7 +1010,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
     }
 
-    func testLocalOpenAICompatibleBlankAPIKeyClearsExistingSecret() throws {
+    func testLocalOpenAICompatibleBlankAPIKeyRetainsExistingSecretWithoutSilentDeletion() throws {
         let secretName = "knowtype.provider.work.apiKey"
         let existing = [
             ProviderProfile(
@@ -844,44 +1039,13 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let saved = try XCTUnwrap(store.savedFiles.last?.profiles.first)
         XCTAssertEqual(saved.baseURL.absoluteString, "http://localhost:8317/v1")
         XCTAssertEqual(saved.model, "")
-        XCTAssertNil(saved.secretName)
-        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
-        XCTAssertEqual(secrets.deleteSecretCalls, [secretName])
-        XCTAssertNil(try secrets.secret(named: secretName))
-    }
-
-    func testLocalOpenAICompatibleBlankAPIKeyKeepsExistingLocalSecret() throws {
-        let secretName = "knowtype.provider.local.apiKey"
-        let existing = [
-            ProviderProfile(
-                id: "local",
-                displayName: "Local",
-                kind: .openAIChat,
-                baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
-                model: "gpt-5.2",
-                secretName: secretName,
-                isDefault: true
-            )
-        ]
-        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
-        let secrets = RecordingSecretStore(values: [secretName: "local-key"])
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: store,
-            secretStore: secrets
-        )
-
-        viewModel.draft.apiKey = " \n "
-
-        XCTAssertTrue(viewModel.saveDraft())
-
-        let saved = try XCTUnwrap(store.savedFiles.last?.profiles.first)
         XCTAssertEqual(saved.secretName, secretName)
         XCTAssertTrue(secrets.setSecretCalls.isEmpty)
         XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
-        XCTAssertEqual(try secrets.secret(named: secretName), "local-key")
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-existing")
     }
 
-    func testLocalOpenAICompatibleBlankAPIKeyClearsMissingLocalSecretReference() throws {
+    func testLocalOpenAICompatibleBlankAPIKeyClearsMissingLocalSecretReferenceWithoutDeletingKeychain() throws {
         let secretName = "knowtype.provider.local.apiKey"
         let existing = [
             ProviderProfile(
@@ -1003,72 +1167,6 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(secrets.setSecretCalls.isEmpty)
     }
 
-    func testSaveFailureDoesNotDeleteExistingSecretForNoSecretProvider() throws {
-        let existing = [
-            ProviderProfile(
-                id: "work",
-                displayName: "Work",
-                kind: .openAIChat,
-                baseURL: URL(string: "https://api.openai.com")!,
-                model: "gpt-4.1-mini",
-                secretName: "knowtype.provider.work.apiKey",
-                isDefault: true
-            )
-        ]
-        let store = SavingThrowingProfileStore(
-            file: ProviderProfilesFile(profiles: existing),
-            error: TestProfileStoreError(message: "save failed")
-        )
-        let secrets = RecordingSecretStore()
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: store,
-            secretStore: secrets
-        )
-
-        viewModel.changeDraftKind(.ollamaNative)
-
-        XCTAssertFalse(viewModel.saveDraft())
-        XCTAssertEqual(viewModel.lastErrorMessage, "save failed")
-        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
-        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
-        XCTAssertEqual(viewModel.profiles, existing)
-        XCTAssertNil(store.saveAttempts.last?.profiles.first?.secretName)
-    }
-
-    func testSaveFailureDoesNotOverwriteExistingSecretForReplacementAPIKey() throws {
-        let newSecretName = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000001"
-        let existing = [
-            ProviderProfile(
-                id: "work",
-                displayName: "Work",
-                kind: .openAIChat,
-                baseURL: URL(string: "https://api.openai.com")!,
-                model: "gpt-4.1-mini",
-                secretName: "knowtype.provider.work.apiKey",
-                isDefault: true
-            )
-        ]
-        let store = SavingThrowingProfileStore(
-            file: ProviderProfilesFile(profiles: existing),
-            error: TestProfileStoreError(message: "save failed")
-        )
-        let secrets = RecordingSecretStore()
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: store,
-            secretStore: secrets,
-            credentialReferenceGenerator: { _ in newSecretName }
-        )
-
-        viewModel.draft.apiKey = "sk-replacement"
-
-        XCTAssertFalse(viewModel.saveDraft())
-        XCTAssertEqual(viewModel.lastErrorMessage, "save failed")
-        XCTAssertEqual(secrets.setSecretCalls.map(\.name), [newSecretName])
-        XCTAssertEqual(secrets.deleteSecretCalls, [newSecretName])
-        XCTAssertEqual(viewModel.profiles, existing)
-        XCTAssertEqual(store.saveAttempts.last?.profiles.first?.secretName, newSecretName)
-    }
-
     func testSaveDraftDoesNotPublishProfilesWhenStoreSaveFails() throws {
         let existing = [
             ProviderProfile(
@@ -1107,27 +1205,546 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(store.saveAttempts.last?.profiles.first?.displayName, "Unsaved Work")
     }
 
-    func testLoadFailureBlocksPersistenceUntilProfilesLoadSuccessfully() throws {
-        let store = ThrowingProfileStore(error: TestProfileStoreError(message: "malformed profiles"))
+    func testLoadFailureBlocksPersistenceAndReloadAndResetRecoverCleanly() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-recovery-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let corruptPayload = Data("{corrupt".utf8)
+        try corruptPayload.write(to: fileURL, options: [.atomic])
+        let store = FileProviderProfileStore(
+            fileURL: fileURL,
+            legacyFileURL: directory.appendingPathComponent(FileProviderProfileStore.legacyFilename),
+            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
+            revisionSignal: NoopRevisionSignal()
+        )
         let viewModel = ProviderProfilesViewModel(
             profileStore: store,
-            secretStore: InMemorySecretStore(),
+            secretStore: InMemorySecretStore()
+        )
+
+        // Initially blocked.
+        XCTAssertTrue(viewModel.isPersistenceBlocked)
+        XCTAssertNotNil(viewModel.lastErrorMessage)
+        XCTAssertFalse(viewModel.saveDraft())
+        XCTAssertFalse(viewModel.clearAPIKey())
+        XCTAssertFalse(viewModel.deleteProfile(id: "missing"))
+        XCTAssertFalse(viewModel.reloadProfiles())
+        XCTAssertTrue(viewModel.isPersistenceBlocked)
+
+        // Recovery path 1: resetToDefaultProfiles() backs up corrupt file and clears persistence block.
+        XCTAssertTrue(viewModel.resetToDefaultProfiles())
+        XCTAssertFalse(viewModel.isPersistenceBlocked)
+        XCTAssertNil(viewModel.lastErrorMessage)
+        XCTAssertEqual(viewModel.profiles.map(\.kind), ProviderKind.allCases)
+
+        let backupFiles = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ).filter {
+            $0.lastPathComponent.hasPrefix("providers.v2.json.corrupt.") && $0.lastPathComponent.hasSuffix(".bak")
+        }
+        XCTAssertEqual(backupFiles.count, 1)
+        let backupURL = try XCTUnwrap(backupFiles.first)
+        XCTAssertEqual(try Data(contentsOf: backupURL), corruptPayload)
+
+        // Recovery path 2: reloadProfiles() recovers once a corrupt file is repaired externally.
+        try corruptPayload.write(to: fileURL, options: [.atomic])
+        XCTAssertFalse(viewModel.reloadProfiles())
+        XCTAssertTrue(viewModel.isPersistenceBlocked)
+
+        let repairedProfile = ProviderProfile(
+            id: "repaired",
+            displayName: "Repaired",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        try JSONEncoder().encode(ProviderProfilesFile(revision: 9, profiles: [repairedProfile]))
+            .write(to: fileURL, options: [.atomic])
+
+        XCTAssertTrue(viewModel.reloadProfiles())
+        XCTAssertFalse(viewModel.isPersistenceBlocked)
+        XCTAssertNil(viewModel.lastErrorMessage)
+        XCTAssertEqual(viewModel.profiles, [repairedProfile])
+        XCTAssertEqual(viewModel.selectedProfileID, "repaired")
+    }
+
+    func testSaveDraftRestoresPreviousStableSecretWhenCommitFails() throws {
+        let secretName = "knowtype.provider.work.apiKey"
+        let existing = [
+            ProviderProfile(
+                id: "work",
+                displayName: "Work",
+                kind: .openAIChat,
+                baseURL: URL(string: "https://api.openai.com")!,
+                model: "gpt-4.1-mini",
+                secretName: secretName,
+                isDefault: true
+            )
+        ]
+
+        // 1. Metadata write I/O failure restores original stable secret.
+        let ioFailingStore = SavingThrowingProfileStore(
+            file: ProviderProfilesFile(revision: 2, profiles: existing),
+            error: TestProfileStoreError(message: "disk full")
+        )
+        let ioSecrets = RecordingSecretStore(values: [secretName: "sk-original"])
+        let ioViewModel = ProviderProfilesViewModel(
+            profileStore: ioFailingStore,
+            secretStore: ioSecrets
+        )
+
+        ioViewModel.draft.baseURL = "https://gateway.example.com/v1"
+        ioViewModel.draft.apiKey = "sk-replacement"
+
+        XCTAssertFalse(ioViewModel.saveDraft())
+        XCTAssertEqual(ioViewModel.lastErrorMessage, "disk full")
+        XCTAssertEqual(try ioSecrets.secret(named: secretName), "sk-original")
+        XCTAssertEqual(ioViewModel.profiles, existing)
+
+        // 2. Revision conflict during transactProfiles restores original stable secret.
+        let remoteProfile = ProviderProfile(
+            id: "work",
+            displayName: "Work Updated Remotely",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        let conflictStore = TransactConflictProfileStore(
+            initialFile: ProviderProfilesFile(revision: 2, profiles: existing),
+            conflictingFile: ProviderProfilesFile(revision: 3, profiles: [remoteProfile])
+        )
+        let conflictSecrets = RecordingSecretStore(values: [secretName: "sk-original"])
+        let conflictViewModel = ProviderProfilesViewModel(
+            profileStore: conflictStore,
+            secretStore: conflictSecrets
+        )
+
+        conflictViewModel.draft.baseURL = "https://gateway.example.com/v1"
+        conflictViewModel.draft.apiKey = "sk-replacement"
+
+        XCTAssertFalse(conflictViewModel.saveDraft())
+        XCTAssertEqual(
+            conflictViewModel.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        XCTAssertEqual(try conflictSecrets.secret(named: secretName), "sk-original")
+        XCTAssertEqual(conflictViewModel.profiles, [remoteProfile])
+
+        // 3. New profile commit failure deletes newly written secret so no orphan remains.
+        let newStore = SavingThrowingProfileStore(
+            file: ProviderProfilesFile(),
+            error: TestProfileStoreError(message: "disk full")
+        )
+        let newSecrets = RecordingSecretStore()
+        let newViewModel = ProviderProfilesViewModel(
+            profileStore: newStore,
+            secretStore: newSecrets,
             loadDefaultsWhenEmpty: false
         )
 
+        newViewModel.createProfile(kind: .openAIResponses)
+        let newProfileID = newViewModel.draft.id
+        newViewModel.draft.displayName = "New OpenAI"
+        newViewModel.draft.baseURL = "https://api.openai.com"
+        newViewModel.draft.model = "gpt-4.1-mini"
+        newViewModel.draft.apiKey = "sk-new-orphan"
+        newViewModel.draft.isDefault = true
+
+        XCTAssertFalse(newViewModel.saveDraft())
+        XCTAssertNil(try newSecrets.secret(named: "knowtype.provider.\(newProfileID).apiKey"))
+        XCTAssertEqual(newSecrets.deleteSecretCalls, ["knowtype.provider.\(newProfileID).apiKey"])
+    }
+
+    func testStaleSaveDoesNotOverwriteKeychainUnderFileStoreLock() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-stale-keychain-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let secretName = "knowtype.provider.work.apiKey"
+        let existing = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [existing]
+            return updated
+        }
+
+        let secrets = RecordingSecretStore(values: [secretName: "sk-initial"])
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: secrets)
+        let viewModelB = ProviderProfilesViewModel(profileStore: storeB, secretStore: secrets)
+
+        viewModelA.draft.apiKey = "sk-from-a"
+        XCTAssertTrue(viewModelA.saveDraft())
+        XCTAssertEqual(secrets.setSecretCalls.count, 1)
+
+        viewModelB.draft.apiKey = "sk-from-b"
+        XCTAssertFalse(viewModelB.saveDraft())
+        XCTAssertEqual(
+            viewModelB.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        // Stale revision is rejected under flock(LOCK_EX) before touching Keychain.
+        XCTAssertEqual(secrets.setSecretCalls.count, 1)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-from-a")
+    }
+
+    func testClearAPIKeyAndDeleteProfileDoNotDeleteConcurrentReplacementSecret() throws {
+        let secretName = "knowtype.provider.work.apiKey"
+        let profile = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+
+        // 1. Concurrent replacement key written after clearAPIKey() commits but before cleanup runs.
+        let clearSecrets = RecordingSecretStore(values: [secretName: "sk-old"])
+        let clearStore = ConcurrentReplacementProfileStore(
+            initialFile: ProviderProfilesFile(revision: 1, profiles: [profile]),
+            onAfterCommit: { store in
+                try clearSecrets.setSecret("sk-from-window-b", named: secretName)
+                store.forceFile(ProviderProfilesFile(revision: 3, profiles: [profile]))
+            }
+        )
+        let clearViewModel = ProviderProfilesViewModel(profileStore: clearStore, secretStore: clearSecrets)
+
+        XCTAssertTrue(clearViewModel.clearAPIKey())
+        XCTAssertNil(clearViewModel.lastErrorMessage)
+        XCTAssertEqual(try clearSecrets.secret(named: secretName), "sk-from-window-b")
+        XCTAssertTrue(clearSecrets.deleteSecretCalls.isEmpty)
+
+        // 2. Concurrent replacement profile referencing the same secret saved before deleteProfile() cleanup runs.
+        let deleteSecrets = RecordingSecretStore(values: [secretName: "sk-old"])
+        let deleteStore = ConcurrentReplacementProfileStore(
+            initialFile: ProviderProfilesFile(revision: 1, profiles: [profile]),
+            onAfterCommit: { store in
+                try deleteSecrets.setSecret("sk-recreated-by-window-b", named: secretName)
+                store.forceFile(ProviderProfilesFile(revision: 3, profiles: [profile]))
+            }
+        )
+        let deleteViewModel = ProviderProfilesViewModel(profileStore: deleteStore, secretStore: deleteSecrets)
+
+        XCTAssertTrue(deleteViewModel.deleteProfile(id: "work"))
+        XCTAssertNil(deleteViewModel.lastErrorMessage)
+        XCTAssertEqual(try deleteSecrets.secret(named: secretName), "sk-recreated-by-window-b")
+        XCTAssertTrue(deleteSecrets.deleteSecretCalls.isEmpty)
+    }
+
+    func testSavedProfileConnectionResolvesLatestPersistedProfileAndSecretUnderSharedLock() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-saved-conn-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+
+        let secretName = "knowtype.provider.work.apiKey"
+        let oldURL = URL(string: "https://old.example.com/v1")!
+        let newURL = URL(string: "https://new.example.com/v1")!
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: oldURL,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [initial]
+            return updated
+        }
+
+        let backingSecrets = InMemorySecretStore(values: [secretName: "sk-old"])
+        var observedSharedLockHeld = false
+        let probingSecrets = SharedLockProbingSecretStore(
+            base: backingSecrets,
+            lockFileURL: storeB.lockFileURL,
+            onSharedLockObserved: { observedSharedLockHeld = true }
+        )
+        let capture = ConfigurationRecorder()
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: backingSecrets)
+        let viewModelB = ProviderProfilesViewModel(
+            profileStore: storeB,
+            secretStore: probingSecrets,
+            connectionTester: { configuration in
+                await capture.append(configuration)
+                return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
+            }
+        )
+
+        // Window A atomically updates both endpoint URL and stable Keychain API key.
+        viewModelA.draft.baseURL = newURL.absoluteString
+        viewModelA.draft.apiKey = "sk-new"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        // Window B tests the saved service without reloading first: must resolve the consistent
+        // updated (newURL, "sk-new") pair under flock(LOCK_SH), never (oldURL, "sk-new").
+        let didConnect = await viewModelB.testSavedProfileConnection()
+        XCTAssertTrue(didConnect)
+        XCTAssertTrue(observedSharedLockHeld)
+        let configurations = await capture.configurations
+        XCTAssertEqual(configurations.count, 1)
+        XCTAssertEqual(configurations.first?.baseURL, newURL)
+        XCTAssertEqual(configurations.first?.apiKey, "sk-new")
+
+        // If Window A deletes the profile, Window B fails cleanly with staleBaseline and makes no HTTP request.
+        XCTAssertTrue(viewModelA.deleteProfile(id: "work"))
+        let didConnectAfterDelete = await viewModelB.testSavedProfileConnection()
+        XCTAssertFalse(didConnectAfterDelete)
+        XCTAssertEqual(
+            viewModelB.savedConnectionStatus,
+            .failure(ProviderProfilesViewModelError.staleBaseline.localizedDescription)
+        )
+        let configurationsAfterDelete = await capture.configurations
+        XCTAssertEqual(configurationsAfterDelete.count, 1)
+    }
+
+    func testDraftConnectionRefusesStaleEndpointCredentialWhenReplacedConcurrently() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-draft-conn-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+
+        let workSecret = "knowtype.provider.work.apiKey"
+        let otherSecret = "knowtype.provider.other.apiKey"
+        let originalWorkURL = URL(string: "https://api.openai.com/v1")!
+        let replacedWorkURL = URL(string: "https://replacement.example.com/v1")!
+        let work = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: originalWorkURL,
+            model: "gpt-4.1-mini",
+            secretName: workSecret,
+            isDefault: true
+        )
+        let other = ProviderProfile(
+            id: "other",
+            displayName: "Other",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://other.example.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: otherSecret,
+            isDefault: false
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [work, other]
+            return updated
+        }
+
+        let backingSecrets = InMemorySecretStore(values: [
+            workSecret: "sk-openai",
+            otherSecret: "sk-other"
+        ])
+        var observedSharedLockHeld = false
+        let probingSecrets = SharedLockProbingSecretStore(
+            base: backingSecrets,
+            lockFileURL: storeB.lockFileURL,
+            onSharedLockObserved: { observedSharedLockHeld = true }
+        )
+        let capture = ConfigurationRecorder()
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: backingSecrets)
+        let viewModelB = ProviderProfilesViewModel(
+            profileStore: storeB,
+            secretStore: probingSecrets,
+            connectionTester: { configuration in
+                await capture.append(configuration)
+                return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
+            }
+        )
+
+        // 1. Unrelated edit to another profile in Window A MUST NOT block Window B's draft test of "work".
+        viewModelA.selectProfile(id: "other")
+        viewModelA.draft.baseURL = "https://other-updated.example.com/v1"
+        viewModelA.draft.apiKey = "sk-other-updated"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        let unrelatedResult = await viewModelB.testDraftConnection()
+        XCTAssertTrue(unrelatedResult)
+        XCTAssertTrue(observedSharedLockHeld)
+        let afterUnrelated = await capture.configurations
+        XCTAssertEqual(afterUnrelated.count, 1)
+        XCTAssertEqual(afterUnrelated.first?.baseURL, originalWorkURL)
+        XCTAssertEqual(afterUnrelated.first?.apiKey, "sk-openai")
+
+        // 2. Concurrent replacement of "work"'s endpoint origin + Keychain key in Window A:
+        //    Window B (with blank draft.apiKey) MUST refuse to send "sk-replacement" to originalWorkURL.
+        viewModelA.selectProfile(id: "work")
+        viewModelA.draft.baseURL = replacedWorkURL.absoluteString
+        viewModelA.draft.apiKey = "sk-replacement"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        let staleOriginResult = await viewModelB.testDraftConnection()
+        XCTAssertFalse(staleOriginResult)
+        XCTAssertEqual(
+            viewModelB.draftConnectionStatus,
+            .failure(ProviderProfilesViewModelError.staleBaseline.localizedDescription)
+        )
+        let afterStaleOrigin = await capture.configurations
+        XCTAssertEqual(afterStaleOrigin.count, 1)
+
+        // 3. Concurrent deletion of "work" in Window A also refuses to send any HTTP request.
+        XCTAssertTrue(viewModelA.deleteProfile(id: "work"))
+        let deletedResult = await viewModelB.testDraftConnection()
+        XCTAssertFalse(deletedResult)
+        XCTAssertEqual(
+            viewModelB.draftConnectionStatus,
+            .failure(ProviderProfilesViewModelError.staleBaseline.localizedDescription)
+        )
+        let afterDelete = await capture.configurations
+        XCTAssertEqual(afterDelete.count, 1)
+    }
+
+    func testResetToDefaultProfilesUsesMonotonicRevisionAcrossBaselineAndCorruptFile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-monotonic-reset-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let store = FileProviderProfileStore(
+            fileURL: fileURL,
+            legacyFileURL: directory.appendingPathComponent(FileProviderProfileStore.legacyFilename),
+            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
+            revisionSignal: NoopRevisionSignal()
+        )
+        let existing = ProviderProfile(
+            id: "existing",
+            displayName: "Existing",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        try JSONEncoder().encode(ProviderProfilesFile(revision: 25, profiles: [existing]))
+            .write(to: fileURL, options: [.atomic])
+
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore()
+        )
+
+        // Corrupt with totally garbage bytes and recover via resetToDefaultProfiles().
+        try Data([0xFF, 0xFE, 0x00, 0x01]).write(to: fileURL, options: [.atomic])
+        XCTAssertFalse(viewModel.reloadProfiles())
         XCTAssertTrue(viewModel.isPersistenceBlocked)
-        XCTAssertEqual(viewModel.lastErrorMessage, "malformed profiles")
 
-        viewModel.createProfile(kind: .openAIChat)
-        viewModel.draft.displayName = "Work OpenAI"
-        viewModel.draft.apiKey = "sk-secret"
-        viewModel.draft.isDefault = true
+        XCTAssertTrue(viewModel.resetToDefaultProfiles())
+        let firstResetRevision = try store.loadProfiles().revision
+        XCTAssertGreaterThan(firstResetRevision, 25)
 
-        XCTAssertFalse(viewModel.saveDraft())
-        XCTAssertTrue(store.savedFiles.isEmpty)
-        XCTAssertThrowsError(try viewModel.setDefaultProfile(id: viewModel.draft.id))
-        XCTAssertTrue(store.savedFiles.isEmpty)
-        XCTAssertEqual(viewModel.lastErrorMessage, "malformed profiles")
+        // Repeated corruption + reset in the same second still strictly advances revision via baselineRevision.
+        try Data("{broken".utf8).write(to: fileURL, options: [.atomic])
+        XCTAssertFalse(viewModel.reloadProfiles())
+        XCTAssertTrue(viewModel.resetToDefaultProfiles())
+        let secondResetRevision = try store.loadProfiles().revision
+        XCTAssertGreaterThan(secondResetRevision, firstResetRevision)
+
+        // Fresh window opening a corrupt file with a high embedded revision advances past it.
+        let highRevision = secondResetRevision + 10_000
+        try Data("{\"schemaVersion\":2,\"revision\":\(highRevision),\"profiles\":[broken".utf8)
+            .write(to: fileURL, options: [.atomic])
+        let freshViewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore()
+        )
+        XCTAssertTrue(freshViewModel.isPersistenceBlocked)
+        XCTAssertTrue(freshViewModel.resetToDefaultProfiles())
+        XCTAssertEqual(try store.loadProfiles().revision, highRevision + 1)
+    }
+
+    func testDeleteLastProfileStaysEmptyAcrossReloadReopenConflictAndRuntimeLoader() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-empty-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let only = ProviderProfile(
+            id: "only",
+            displayName: "Only",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [only]
+            return updated
+        }
+
+        let secrets = InMemorySecretStore()
+        // Both windows use default loadDefaultsWhenEmpty: true.
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: secrets)
+        let viewModelB = ProviderProfilesViewModel(profileStore: storeB, secretStore: secrets)
+
+        XCTAssertTrue(viewModelA.deleteSelectedProfile())
+        XCTAssertTrue(viewModelA.profiles.isEmpty)
+        XCTAssertNil(viewModelA.selectedProfileID)
+
+        let diskAfterDelete = try storeA.loadProfiles()
+        XCTAssertEqual(diskAfterDelete.revision, 2)
+        XCTAssertTrue(diskAfterDelete.profiles.isEmpty)
+        XCTAssertFalse(diskAfterDelete.isUninitializedEmpty)
+
+        // Reloading stays empty (does NOT resurrect the 6 default templates).
+        XCTAssertTrue(viewModelA.reloadProfiles())
+        XCTAssertTrue(viewModelA.profiles.isEmpty)
+        XCTAssertNil(viewModelA.selectedProfileID)
+
+        // Reopening Settings stays empty.
+        let reopened = ProviderProfilesViewModel(profileStore: storeA, secretStore: secrets)
+        XCTAssertTrue(reopened.profiles.isEmpty)
+        XCTAssertNil(reopened.selectedProfileID)
+
+        // Stale save in Window B refreshes to empty rather than resurrecting defaults.
+        viewModelB.draft.displayName = "Stale Edit"
+        XCTAssertFalse(viewModelB.saveDraft())
+        XCTAssertEqual(
+            viewModelB.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        XCTAssertTrue(viewModelB.profiles.isEmpty)
+
+        // ProviderRuntimeLoader returns provider: nil instead of activating seeded 127.0.0.1:8317.
+        let runtimeLoader = ProviderRuntimeLoader(
+            profileStore: storeA,
+            secretStore: secrets,
+            providerBuilder: { _ in
+                XCTFail("Runtime loader must not build a seeded default provider after deleting the last profile")
+                return UnexpectedStubProvider()
+            }
+        )
+        let runtime = try XCTUnwrap(runtimeLoader.loadDefaultProviderRuntime())
+        XCTAssertEqual(runtime.revision, 2)
+        XCTAssertNil(runtime.provider)
     }
 
     func testSaveRejectsRemovingOnlyDefaultProfile() throws {
@@ -1188,7 +1805,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
     }
 
-    func testCustomHTTPSavesOptionalAPIKey() throws {
+    func testCustomHTTPSavesOptionalAPIKeyToStableSecretAccount() throws {
         let store = CapturingProfileStore(file: ProviderProfilesFile())
         let secrets = RecordingSecretStore()
         let viewModel = ProviderProfilesViewModel(
@@ -1206,7 +1823,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.saveDraft())
 
         let saved = try XCTUnwrap(store.savedFiles.last?.profiles.first)
-        XCTAssertTrue(saved.secretName?.hasPrefix("knowtype.provider.\(saved.id).credential.") == true)
+        XCTAssertEqual(saved.secretName, "knowtype.provider.\(saved.id).apiKey")
         XCTAssertEqual(secrets.setSecretCalls.count, 1)
         XCTAssertEqual(secrets.setSecretCalls.first?.value, "proxy-secret")
         XCTAssertEqual(secrets.setSecretCalls.first?.name, saved.secretName)
@@ -1403,7 +2020,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 model: ""
             )
         ])
-        XCTAssertEqual(viewModel.connectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
         XCTAssertTrue(store.savedFiles.isEmpty)
     }
 
@@ -1504,7 +2121,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.savedConnectionStatus, .failure(message))
     }
 
-    func testSavedProfileConnectionClearsMissingOptionalSecretBeforeTesting() async throws {
+    func testSavedProfileConnectionIsStrictlyReadOnlyWhenOptionalSecretIsMissing() async throws {
         let profile = ProviderProfile(
             id: "local-proxy",
             displayName: "Local Proxy",
@@ -1515,10 +2132,11 @@ final class ProviderProfilesViewModelTests: XCTestCase {
             isDefault: true
         )
         let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [profile]))
+        let secrets = RecordingSecretStore()
         let capture = ConfigurationRecorder()
         let viewModel = ProviderProfilesViewModel(
             profileStore: store,
-            secretStore: RecordingSecretStore(),
+            secretStore: secrets,
             connectionTester: { configuration in
                 await capture.append(configuration)
                 return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
@@ -1536,9 +2154,11 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 model: ""
             )
         ])
-        let savedProfile = try XCTUnwrap(store.savedFiles.last?.profiles.first)
-        XCTAssertNil(savedProfile.secretName)
-        XCTAssertNil(viewModel.profiles.first?.secretName)
+        // Strictly read-only: ZERO disk writes and ZERO Keychain mutations.
+        XCTAssertTrue(store.savedFiles.isEmpty)
+        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
+        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(viewModel.profiles.first?.secretName, "knowtype.provider.local-proxy.apiKey")
         XCTAssertEqual(viewModel.savedConnectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
     }
 
@@ -1603,14 +2223,12 @@ final class ProviderProfilesViewModelTests: XCTestCase {
             }
         )
 
-        // 1. Failing saved profile validation must not pollute a clean draft's validationErrors.
         XCTAssertTrue(viewModel.validationErrors.isEmpty)
         let invalidSavedResult = await viewModel.testSavedProfileConnection(id: invalidSaved.id)
         XCTAssertFalse(invalidSavedResult)
         XCTAssertEqual(viewModel.savedConnectionStatus, .failure("显示名称不能为空。"))
         XCTAssertTrue(viewModel.validationErrors.isEmpty)
 
-        // 2. Passing saved profile test must not wipe out existing draft validationErrors.
         viewModel.draft.baseURL = "not a url"
         let draftResult = await viewModel.testDraftConnection()
         XCTAssertFalse(draftResult)
@@ -1649,7 +2267,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let configurations = await capture.configurations
         XCTAssertEqual(configurations.first?.apiKey, "sk-test")
         XCTAssertEqual(configurations.first?.kind, .openAIResponses)
-        XCTAssertEqual(viewModel.connectionStatus, .success("已连接 openai_responses，收到 2 条候选。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .success("已连接 openai_responses，收到 2 条候选。"))
         XCTAssertTrue(store.savedFiles.isEmpty)
         XCTAssertTrue(secrets.setSecretCalls.isEmpty)
     }
@@ -1683,39 +2301,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(configurations.first?.apiKey, "sk-existing")
     }
 
-    func testConnectionTestDoesNotReuseRemoteSecretWhenDraftSwitchesToLocalEndpoint() async throws {
-        let existing = [
-            ProviderProfile(
-                id: "remote",
-                displayName: "Remote",
-                kind: .openAIChat,
-                baseURL: URL(string: "https://api.openai.com")!,
-                model: "gpt-4.1-mini",
-                secretName: "knowtype.provider.remote.apiKey",
-                isDefault: true
-            )
-        ]
-        let capture = ConfigurationRecorder()
-        let viewModel = ProviderProfilesViewModel(
-            profileStore: CapturingProfileStore(file: ProviderProfilesFile(profiles: existing)),
-            secretStore: RecordingSecretStore(values: ["knowtype.provider.remote.apiKey": "sk-remote"]),
-            connectionTester: { configuration in
-                await capture.append(configuration)
-                return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
-            }
-        )
-        viewModel.draft.baseURL = "http://127.0.0.1:8317/v1"
-        viewModel.draft.model = ""
-        viewModel.draft.apiKey = ""
-
-        let didConnect = await viewModel.testDraftConnection()
-
-        XCTAssertTrue(didConnect)
-        let configurations = await capture.configurations
-        XCTAssertNil(configurations.first?.apiKey)
-    }
-
-    func testConnectionTestDoesNotReuseSecretWhenDraftProviderKindChanges() async throws {
+    func testConnectionTestDoesNotReuseSecretWhenDraftProviderKindChangesToIncompatibleKind() async throws {
         let existing = [
             ProviderProfile(
                 id: "remote",
@@ -1742,7 +2328,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let didConnect = await viewModel.testDraftConnection()
 
         XCTAssertFalse(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .failure("此 provider 需要 API Key。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .failure("此 provider 需要 API Key。"))
         let configurations = await capture.configurations
         XCTAssertTrue(configurations.isEmpty)
     }
@@ -1767,7 +2353,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
 
         let didConnect = await viewModel.testDraftConnection()
         XCTAssertFalse(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .failure("此 provider 需要 API Key。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .failure("此 provider 需要 API Key。"))
         XCTAssertNil(viewModel.lastErrorMessage)
     }
 
@@ -1785,7 +2371,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let didConnect = await viewModel.testDraftConnection()
 
         XCTAssertFalse(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .failure("请先修复校验错误再测试连接。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .failure("请先修复校验错误再测试连接。"))
         XCTAssertTrue(viewModel.validationErrors.contains("显示名称不能为空。"))
         XCTAssertNil(viewModel.lastErrorMessage)
     }
@@ -1801,11 +2387,11 @@ final class ProviderProfilesViewModelTests: XCTestCase {
 
         let didConnect = await viewModel.testDraftConnection()
         XCTAssertTrue(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
 
         viewModel.draft.baseURL = "http://localhost:8317/v1"
 
-        XCTAssertEqual(viewModel.connectionStatus, .idle)
+        XCTAssertEqual(viewModel.draftConnectionStatus, .idle)
     }
 
     func testConnectionFailureDoesNotUsePersistentLastErrorSlot() async throws {
@@ -1820,7 +2406,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let didConnect = await viewModel.testDraftConnection()
 
         XCTAssertFalse(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .failure("Invalid provider response: diagnostic failed"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .failure("Invalid provider response: diagnostic failed"))
         XCTAssertNil(viewModel.lastErrorMessage)
     }
 
@@ -1853,7 +2439,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let didConnect = await viewModel.testDraftConnection()
 
         XCTAssertTrue(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .success("已连接 openai_chat，收到 1 条候选。"))
         XCTAssertEqual(viewModel.lastErrorMessage, "save failed")
     }
 
@@ -1902,22 +2488,91 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         while await !tester.hasPending {
             try await Task.sleep(for: .milliseconds(1))
         }
-        XCTAssertEqual(viewModel.connectionStatus, .testing)
+        XCTAssertEqual(viewModel.draftConnectionStatus, .testing)
 
         viewModel.createProfile(kind: .ollamaNative)
         await tester.resume(with: ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1))
         let didConnect = await pendingTest.value
 
         XCTAssertFalse(didConnect)
-        XCTAssertEqual(viewModel.connectionStatus, .idle)
+        XCTAssertEqual(viewModel.draftConnectionStatus, .idle)
         XCTAssertNil(viewModel.lastErrorMessage)
+    }
+
+    func testNavigationAndConnectionTestingDoNotAbortWhenAnotherWindowUpdatesDisk() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-no-baseline-abort-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("providers.v2.json")
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let first = ProviderProfile(
+            id: "first",
+            displayName: "First",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        let second = ProviderProfile(
+            id: "second",
+            displayName: "Second",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11435")!,
+            model: "qwen2.5"
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [first, second]
+            return updated
+        }
+        let secrets = InMemorySecretStore()
+        let viewModelA = ProviderProfilesViewModel(
+            profileStore: storeA,
+            secretStore: secrets,
+            loadDefaultsWhenEmpty: false
+        )
+        let viewModelB = ProviderProfilesViewModel(
+            profileStore: storeB,
+            secretStore: secrets,
+            loadDefaultsWhenEmpty: false,
+            connectionTester: { _ in
+                ProviderConnectionDiagnosticResult(providerName: "ollama_native", candidateCount: 1)
+            }
+        )
+
+        // Window A commits an unrelated update.
+        viewModelA.draft.displayName = "First Updated by A"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        // Window B's UI navigation and read-only connection tests MUST NOT abort or discard valid results!
+        viewModelB.selectProfile(id: "second")
+        XCTAssertEqual(viewModelB.selectedProfileID, "second")
+        let draftTested = await viewModelB.testDraftConnection()
+        XCTAssertTrue(draftTested)
+        XCTAssertEqual(viewModelB.draftConnectionStatus, .success("已连接 ollama_native，收到 1 条候选。"))
+
+        let savedTested = await viewModelB.testSavedProfileConnection()
+        XCTAssertTrue(savedTested)
+        XCTAssertEqual(viewModelB.savedConnectionStatus, .success("已连接 ollama_native，收到 1 条候选。"))
+
+        viewModelB.createProfile(kind: .ollamaNative)
+        XCTAssertEqual(viewModelB.draft.kind, .ollamaNative)
+
+        // Saving in Window B still enforces optimistic revision conflict and refreshes from disk.
+        XCTAssertFalse(viewModelB.saveDraft())
+        XCTAssertEqual(
+            viewModelB.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        XCTAssertEqual(viewModelB.profiles.first(where: { $0.id == "first" })?.displayName, "First Updated by A")
     }
 
     func testTwoViewModelsRejectStaleSaveWithoutLosingNewProfileAndKeepDraft() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("provider-vm-stale-save-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let fileURL = directory.appendingPathComponent("providers.json")
+        let fileURL = directory.appendingPathComponent("providers.v2.json")
         let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
         let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
         let initial = ProviderProfile(
@@ -1970,7 +2625,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("provider-vm-stale-default-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let fileURL = directory.appendingPathComponent("providers.json")
+        let fileURL = directory.appendingPathComponent("providers.v2.json")
         let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
         let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
         let first = ProviderProfile(
@@ -2018,137 +2673,6 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModelB.profiles.first(where: { $0.id == first.id })?.displayName, "First updated by A")
         XCTAssertEqual(viewModelB.draft.displayName, "Unsaved B draft")
     }
-
-    func testTwoViewModelsRejectStaleDraftAndSavedTestsWithoutSendingK2ToE1() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-vm-stale-test-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let fileURL = directory.appendingPathComponent("providers.json")
-        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
-        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
-        let storeC = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
-        let oldSecretName = "legacy.provider.work.apiKey"
-        let newSecretName = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000002"
-        let initial = ProviderProfile(
-            id: "work",
-            displayName: "Work",
-            kind: .openAIResponses,
-            baseURL: URL(string: "https://e1.example.com/v1")!,
-            model: "gpt-test",
-            secretName: oldSecretName,
-            isDefault: true
-        )
-        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
-            var updated = current
-            updated.profiles = [initial]
-            return updated
-        }
-        let secrets = InMemorySecretStore(values: [oldSecretName: "K1"])
-        let recorder = ConfigurationRecorder()
-        let viewModelA = ProviderProfilesViewModel(
-            profileStore: storeA,
-            secretStore: secrets,
-            loadDefaultsWhenEmpty: false,
-            credentialReferenceGenerator: { _ in newSecretName }
-        )
-        let viewModelB = ProviderProfilesViewModel(
-            profileStore: storeB,
-            secretStore: secrets,
-            loadDefaultsWhenEmpty: false,
-            connectionTester: { configuration in
-                await recorder.append(configuration)
-                return ProviderConnectionDiagnosticResult(providerName: "test", candidateCount: 1)
-            }
-        )
-        let viewModelC = ProviderProfilesViewModel(
-            profileStore: storeC,
-            secretStore: secrets,
-            loadDefaultsWhenEmpty: false,
-            connectionTester: { configuration in
-                await recorder.append(configuration)
-                return ProviderConnectionDiagnosticResult(providerName: "test", candidateCount: 1)
-            }
-        )
-
-        viewModelA.draft.baseURL = "https://e2.example.com/v1"
-        viewModelA.draft.apiKey = "K2"
-        XCTAssertTrue(viewModelA.saveDraft())
-
-        let staleDraftResult = await viewModelB.testDraftConnection()
-        let staleSavedResult = await viewModelC.testSavedProfileConnection()
-        let refreshedDraftResult = await viewModelB.testDraftConnection()
-        XCTAssertFalse(staleDraftResult)
-        XCTAssertFalse(staleSavedResult)
-        XCTAssertFalse(refreshedDraftResult)
-
-        let configurations = await recorder.configurations
-        XCTAssertTrue(configurations.isEmpty)
-        XCTAssertEqual(viewModelB.draft.baseURL, "https://e1.example.com/v1")
-        XCTAssertEqual(viewModelB.profiles.first?.baseURL.absoluteString, "https://e2.example.com/v1")
-        XCTAssertEqual(try secrets.secret(named: newSecretName), "K2")
-        XCTAssertNil(try secrets.secret(named: oldSecretName))
-    }
-
-    func testInFlightE1TestUsesK1ThenRejectsResultAfterE2K2Commit() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-vm-inflight-test-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let fileURL = directory.appendingPathComponent("providers.json")
-        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
-        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
-        let oldSecretName = "legacy.provider.work.apiKey"
-        let newSecretName = "knowtype.provider.work.credential.00000000-0000-0000-0000-000000000002"
-        let initial = ProviderProfile(
-            id: "work",
-            displayName: "Work",
-            kind: .openAIResponses,
-            baseURL: URL(string: "https://e1.example.com/v1")!,
-            model: "gpt-test",
-            secretName: oldSecretName,
-            isDefault: true
-        )
-        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
-            var updated = current
-            updated.profiles = [initial]
-            return updated
-        }
-        let secrets = InMemorySecretStore(values: [oldSecretName: "K1"])
-        let tester = BlockingConfigurationTester()
-        let viewModelA = ProviderProfilesViewModel(
-            profileStore: storeA,
-            secretStore: secrets,
-            loadDefaultsWhenEmpty: false,
-            credentialReferenceGenerator: { _ in newSecretName }
-        )
-        let viewModelB = ProviderProfilesViewModel(
-            profileStore: storeB,
-            secretStore: secrets,
-            loadDefaultsWhenEmpty: false,
-            connectionTester: { configuration in
-                await tester.test(configuration)
-            }
-        )
-
-        let pendingTest = Task { await viewModelB.testDraftConnection() }
-        while await !tester.hasPending {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-
-        viewModelA.draft.baseURL = "https://e2.example.com/v1"
-        viewModelA.draft.apiKey = "K2"
-        XCTAssertTrue(viewModelA.saveDraft())
-        await tester.resume()
-
-        let didConnect = await pendingTest.value
-        let configurations = await tester.configurations
-        XCTAssertFalse(didConnect)
-        let configuration = try XCTUnwrap(configurations.first)
-        XCTAssertEqual(configuration.baseURL.absoluteString, "https://e1.example.com/v1")
-        XCTAssertEqual(configuration.apiKey, "K1")
-        XCTAssertNotEqual(configuration.apiKey, "K2")
-        XCTAssertEqual(viewModelB.profiles.first?.baseURL.absoluteString, "https://e2.example.com/v1")
-        XCTAssertEqual(viewModelB.draft.baseURL, "https://e1.example.com/v1")
-    }
 }
 
 private actor ConfigurationRecorder {
@@ -2156,29 +2680,6 @@ private actor ConfigurationRecorder {
 
     func append(_ configuration: ProviderConfiguration) {
         configurations.append(configuration)
-    }
-}
-
-private actor BlockingConfigurationTester {
-    private var continuation: CheckedContinuation<ProviderConnectionDiagnosticResult, Never>?
-    private(set) var configurations: [ProviderConfiguration] = []
-
-    var hasPending: Bool {
-        continuation != nil
-    }
-
-    func test(_ configuration: ProviderConfiguration) async -> ProviderConnectionDiagnosticResult {
-        configurations.append(configuration)
-        return await withCheckedContinuation { continuation in
-            self.continuation = continuation
-        }
-    }
-
-    func resume() {
-        continuation?.resume(
-            returning: ProviderConnectionDiagnosticResult(providerName: "test", candidateCount: 1)
-        )
-        continuation = nil
     }
 }
 
@@ -2225,23 +2726,6 @@ private final class CapturingProfileStore: ProviderProfileStore, @unchecked Send
         defer { lock.unlock() }
         savedFiles.append(profiles)
         file = profiles
-    }
-}
-
-private final class ThrowingProfileStore: ProviderProfileStore, @unchecked Sendable {
-    private let error: Error
-    private(set) var savedFiles: [ProviderProfilesFile] = []
-
-    init(error: Error) {
-        self.error = error
-    }
-
-    func loadProfiles() throws -> ProviderProfilesFile {
-        throw error
-    }
-
-    func saveProfiles(_ profiles: ProviderProfilesFile) throws {
-        savedFiles.append(profiles)
     }
 }
 
@@ -2306,6 +2790,125 @@ private final class RecordingSecretStore: SecretStore, @unchecked Sendable {
             throw deleteError
         }
         values.removeValue(forKey: name)
+    }
+}
+
+private final class TransactConflictProfileStore: ProviderProfileStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentFile: ProviderProfilesFile
+    private let conflictingFile: ProviderProfilesFile
+
+    init(initialFile: ProviderProfilesFile, conflictingFile: ProviderProfilesFile) {
+        self.currentFile = initialFile
+        self.conflictingFile = conflictingFile
+    }
+
+    func loadProfiles() throws -> ProviderProfilesFile {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentFile
+    }
+
+    func saveProfiles(_ profiles: ProviderProfilesFile) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        currentFile = profiles
+    }
+
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
+    ) throws -> ProviderProfilesFile {
+        lock.lock()
+        let snapshot = currentFile
+        lock.unlock()
+        _ = try mutation(snapshot)
+        lock.lock()
+        currentFile = conflictingFile
+        let actual = conflictingFile.revision
+        lock.unlock()
+        throw ProviderProfileStoreError.revisionConflict(expected: expectedRevision, actual: actual)
+    }
+}
+
+private final class ConcurrentReplacementProfileStore: ProviderProfileStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: ProviderProfilesFile
+    private var onAfterCommit: ((ConcurrentReplacementProfileStore) throws -> Void)?
+
+    init(
+        initialFile: ProviderProfilesFile,
+        onAfterCommit: @escaping (ConcurrentReplacementProfileStore) throws -> Void
+    ) {
+        self.file = initialFile
+        self.onAfterCommit = onAfterCommit
+    }
+
+    func forceFile(_ replacement: ProviderProfilesFile) {
+        lock.lock()
+        file = replacement
+        lock.unlock()
+    }
+
+    func loadProfiles() throws -> ProviderProfilesFile {
+        lock.lock()
+        defer { lock.unlock() }
+        return file
+    }
+
+    func saveProfiles(_ profiles: ProviderProfilesFile) throws {
+        lock.lock()
+        file = profiles
+        let hook = onAfterCommit
+        onAfterCommit = nil
+        lock.unlock()
+        try hook?(self)
+    }
+}
+
+private final class SharedLockProbingSecretStore: SecretStore, @unchecked Sendable {
+    private let base: any SecretStore
+    private let lockFileURL: URL
+    private let onSharedLockObserved: () -> Void
+
+    init(
+        base: any SecretStore,
+        lockFileURL: URL,
+        onSharedLockObserved: @escaping () -> Void
+    ) {
+        self.base = base
+        self.lockFileURL = lockFileURL
+        self.onSharedLockObserved = onSharedLockObserved
+    }
+
+    func secret(named name: String) throws -> String? {
+        let fd = open(lockFileURL.path, O_RDONLY | O_CLOEXEC)
+        if fd >= 0 {
+            let result = flock(fd, LOCK_EX | LOCK_NB)
+            if result != 0 && errno == EWOULDBLOCK {
+                onSharedLockObserved()
+            } else if result == 0 {
+                _ = flock(fd, LOCK_UN)
+            }
+            _ = close(fd)
+        }
+        return try base.secret(named: name)
+    }
+
+    func setSecret(_ value: String, named name: String) throws {
+        try base.setSecret(value, named: name)
+    }
+
+    func deleteSecret(named name: String) throws {
+        try base.deleteSecret(named: name)
+    }
+}
+
+private struct UnexpectedStubProvider: LLMProvider {
+    let providerName = "unexpected"
+
+    func complete(_ request: LLMRequest) async throws -> LLMResponse {
+        LLMResponse(candidates: [])
     }
 }
 

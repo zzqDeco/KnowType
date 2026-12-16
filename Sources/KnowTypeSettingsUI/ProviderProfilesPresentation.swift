@@ -14,25 +14,21 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     var id: String { rawValue }
 
     var title: String {
-        title(preferredLanguages: Locale.preferredLanguages)
-    }
-
-    func title(preferredLanguages: [String]) -> String {
         switch self {
         case .overview:
-            SettingsLocalization.string("settings.section.overview", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.overview")
         case .aiProvider:
-            SettingsLocalization.string("settings.section.ai", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.ai")
         case .input:
-            SettingsLocalization.string("settings.section.input", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.input")
         case .candidates:
-            SettingsLocalization.string("settings.section.candidates", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.candidates")
         case .lexicons:
-            SettingsLocalization.string("settings.section.lexicons", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.lexicons")
         case .privacy:
-            SettingsLocalization.string("settings.section.privacy", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.privacy")
         case .advanced:
-            SettingsLocalization.string("settings.section.advanced", preferredLanguages: preferredLanguages)
+            SettingsLocalization.string("settings.section.advanced")
         }
     }
 
@@ -60,7 +56,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .overview:
             ["概览", "首页", "状态", "安装", "可用", "Overview", "status"]
         case .aiProvider:
-            ["AI", "续写", "服务", "Provider", "API Key", "模型", "连接", "Custom HTTP", "Base URL"]
+            ["AI", "续写", "服务", "Provider", "API Key", "模型", "连接", "Custom HTTP", "Base URL", "Header", "请求头"]
         case .input:
             ["输入", "输入体验", "标点", "符号", "前缀", "Input", "punctuation"]
         case .candidates:
@@ -70,7 +66,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .privacy:
             ["隐私", "云端", "本地", "保护", "Privacy"]
         case .advanced:
-            ["高级", "诊断", "安装", "日志", "命令", "Diagnostics", "logs"]
+            ["高级", "诊断", "安装", "日志", "Diagnostics", "logs"]
         }
     }
 }
@@ -78,7 +74,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
 struct SettingsSidebarPresentation: Equatable, Sendable {
     var sections: [SettingsSection]
 
-    init(searchText: String, preferredLanguages: [String] = Locale.preferredLanguages) {
+    init(searchText: String) {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             self.sections = SettingsSection.allCases
@@ -86,7 +82,7 @@ struct SettingsSidebarPresentation: Equatable, Sendable {
         }
 
         self.sections = SettingsSection.allCases.filter { section in
-            ([section.title(preferredLanguages: preferredLanguages)] + section.keywords).contains { candidate in
+            ([section.title] + section.keywords).contains { candidate in
                 candidate.localizedCaseInsensitiveContains(query)
             }
         }
@@ -107,45 +103,29 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
         selectedProfileID: String?,
         runtimePreferences: InputMethodRuntimePreferences,
         totalLoadedEntryCount: Int,
-        diagnosticsStatus: InstallationDiagnosticsStatus?,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        isLoadingLexicons: Bool = false,
+        diagnosticsStatus: InstallationDiagnosticsStatus?
     ) {
-        self.title = SettingsLocalization.string("settings.overview.title", preferredLanguages: preferredLanguages)
-        self.subtitle = SettingsLocalization.string("settings.overview.subtitle", preferredLanguages: preferredLanguages)
-        self.checkInstallActionLabel = SettingsLocalization.string(
-            "settings.overview.action.checkInstall",
-            preferredLanguages: preferredLanguages
-        )
-        self.configureAIActionLabel = SettingsLocalization.string(
-            "settings.overview.action.configureAI",
-            preferredLanguages: preferredLanguages
-        )
-        self.manageLexiconActionLabel = SettingsLocalization.string(
-            "settings.overview.action.manageLexicon",
-            preferredLanguages: preferredLanguages
-        )
-        self.openLogsActionLabel = SettingsLocalization.string(
-            "settings.overview.action.openLogs",
-            preferredLanguages: preferredLanguages
-        )
+        self.title = SettingsLocalization.string("settings.overview.title")
+        self.subtitle = SettingsLocalization.string("settings.overview.subtitle")
+        self.checkInstallActionLabel = SettingsLocalization.string("settings.overview.action.checkInstall")
+        self.configureAIActionLabel = SettingsLocalization.string("settings.overview.action.configureAI")
+        self.manageLexiconActionLabel = SettingsLocalization.string("settings.overview.action.manageLexicon")
+        self.openLogsActionLabel = SettingsLocalization.string("settings.overview.action.openLogs")
 
-        let missing = SettingsLocalization.string(
-            "settings.diagnostics.status.missing",
-            preferredLanguages: preferredLanguages
-        )
         let inputStatus: String
         if let diagnosticsStatus {
-            let version = diagnosticsStatus.installRows.first?.value
-            if let version, version != missing {
+            switch diagnosticsStatus.bundleStatus {
+            case .installed(let version):
                 inputStatus = String(
-                    format: SettingsLocalization.string("settings.overview.input.installed", preferredLanguages: preferredLanguages),
+                    format: SettingsLocalization.string("settings.overview.input.installed"),
                     version
                 )
-            } else {
-                inputStatus = SettingsLocalization.string("settings.overview.input.needsCheck", preferredLanguages: preferredLanguages)
+            case .missing:
+                inputStatus = SettingsLocalization.string("settings.overview.input.needsCheck")
             }
         } else {
-            inputStatus = SettingsLocalization.string("settings.overview.input.checking", preferredLanguages: preferredLanguages)
+            inputStatus = SettingsLocalization.string("settings.overview.input.checking")
         }
 
         let activeProfile = profiles.first(where: \.isDefault)
@@ -153,48 +133,64 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
         if runtimePreferences.cloudContinuationEnabled {
             if let activeProfile {
                 aiStatus = String(
-                    format: SettingsLocalization.string("settings.overview.ai.enabled", preferredLanguages: preferredLanguages),
+                    format: SettingsLocalization.string("settings.overview.ai.enabled"),
                     activeProfile.displayName
                 )
             } else {
-                aiStatus = SettingsLocalization.string("settings.overview.ai.needsService", preferredLanguages: preferredLanguages)
+                aiStatus = SettingsLocalization.string("settings.overview.ai.needsService")
             }
         } else {
-            aiStatus = SettingsLocalization.string("settings.overview.ai.disabled", preferredLanguages: preferredLanguages)
+            aiStatus = SettingsLocalization.string("settings.overview.ai.disabled")
         }
 
-        let lexiconStatus = String(
-            format: SettingsLocalization.string("settings.overview.lexicon.loaded", preferredLanguages: preferredLanguages),
-            totalLoadedEntryCount
-        )
+        let lexiconStatus: String
+        if isLoadingLexicons {
+            lexiconStatus = SettingsLocalization.string("settings.overview.lexicon.loading")
+        } else {
+            lexiconStatus = String(
+                format: SettingsLocalization.string("settings.overview.lexicon.loaded"),
+                totalLoadedEntryCount
+            )
+        }
         let privacyStatus = runtimePreferences.cloudContinuationEnabled
-            ? SettingsLocalization.string("settings.overview.privacy.cloudEnabled", preferredLanguages: preferredLanguages)
-            : SettingsLocalization.string("settings.overview.privacy.localOnly", preferredLanguages: preferredLanguages)
+            ? SettingsLocalization.string("settings.overview.privacy.cloudEnabled")
+            : SettingsLocalization.string("settings.overview.privacy.localOnly")
 
         self.statusRows = [
             SettingsKeyValuePresentation(
-                label: SettingsLocalization.string("settings.overview.input", preferredLanguages: preferredLanguages),
+                id: "overview.input",
+                label: SettingsLocalization.string("settings.overview.input"),
                 value: inputStatus
             ),
             SettingsKeyValuePresentation(
-                label: SettingsLocalization.string("settings.overview.ai", preferredLanguages: preferredLanguages),
+                id: "overview.ai",
+                label: SettingsLocalization.string("settings.overview.ai"),
                 value: aiStatus
             ),
             SettingsKeyValuePresentation(
-                label: SettingsLocalization.string("settings.overview.lexicon", preferredLanguages: preferredLanguages),
+                id: "overview.lexicon",
+                label: SettingsLocalization.string("settings.overview.lexicon"),
                 value: lexiconStatus
             ),
             SettingsKeyValuePresentation(
-                label: SettingsLocalization.string("settings.overview.privacy", preferredLanguages: preferredLanguages),
+                id: "overview.privacy",
+                label: SettingsLocalization.string("settings.overview.privacy"),
                 value: privacyStatus
             )
         ]
     }
 }
 
-struct SettingsKeyValuePresentation: Equatable, Sendable {
+struct SettingsKeyValuePresentation: Equatable, Identifiable, Sendable {
+    var id: String
     var label: String
     var value: String
+
+    init(id: String? = nil, label: String, value: String) {
+        self.id = id ?? label
+        self.label = label
+        self.value = value
+    }
 }
 
 enum SettingsDirectoryOpener {
@@ -215,14 +211,11 @@ struct ProviderProfileListItemPresentation: Equatable, Identifiable, Sendable {
         self.subtitle = profile.kind.rawValue
     }
 
-    init(unsavedDraft draft: ProviderProfileDraft, preferredLanguages: [String] = Locale.preferredLanguages) {
+    init(unsavedDraft draft: ProviderProfileDraft) {
         self.id = draft.id
         let trimmedName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseTitle = trimmedName.isEmpty ? draft.kind.rawValue : trimmedName
-        let unsavedLabel = SettingsLocalization.string(
-            "settings.provider.unsavedDraft",
-            preferredLanguages: preferredLanguages
-        )
+        let unsavedLabel = SettingsLocalization.string("settings.provider.unsavedDraft")
         self.title = "\(baseTitle) (\(unsavedLabel))"
         self.subtitle = draft.kind.rawValue
     }
@@ -240,41 +233,20 @@ struct ProviderProfileDraftPresentation: Equatable, Sendable {
     var customResponsePathLabel: String
     var secret: ProviderSecretPresentation
 
-    init(draft: ProviderProfileDraft, preferredLanguages: [String] = Locale.preferredLanguages) {
-        self.displayNameFieldLabel = SettingsLocalization.string(
-            "settings.provider.displayName",
-            preferredLanguages: preferredLanguages
-        )
-        self.kindPickerLabel = SettingsLocalization.string(
-            "settings.provider.kind",
-            preferredLanguages: preferredLanguages
-        )
-        self.baseURLFieldLabel = SettingsLocalization.string(
-            "settings.provider.baseURL",
-            preferredLanguages: preferredLanguages
-        )
-        self.modelFieldLabel = SettingsLocalization.string(
-            "settings.provider.model",
-            preferredLanguages: preferredLanguages
-        )
+    init(draft: ProviderProfileDraft) {
+        self.displayNameFieldLabel = SettingsLocalization.string("settings.provider.displayName")
+        self.kindPickerLabel = SettingsLocalization.string("settings.provider.kind")
+        self.baseURLFieldLabel = SettingsLocalization.string("settings.provider.baseURL")
+        self.modelFieldLabel = SettingsLocalization.string("settings.provider.model")
         self.timeoutLabel = String(
-            format: SettingsLocalization.string("settings.provider.timeout", preferredLanguages: preferredLanguages),
+            format: SettingsLocalization.string("settings.provider.timeout"),
             Int(draft.timeoutSeconds)
         )
-        self.defaultProviderLabel = SettingsLocalization.string(
-            "settings.provider.default",
-            preferredLanguages: preferredLanguages
-        )
+        self.defaultProviderLabel = SettingsLocalization.string("settings.provider.default")
         self.showsCustomHTTPFields = draft.kind == .customHTTP
-        self.customBodyTemplateLabel = SettingsLocalization.string(
-            "settings.provider.customHTTP",
-            preferredLanguages: preferredLanguages
-        )
-        self.customResponsePathLabel = SettingsLocalization.string(
-            "settings.provider.responsePath",
-            preferredLanguages: preferredLanguages
-        )
-        self.secret = ProviderSecretPresentation(secretName: draft.secretName, preferredLanguages: preferredLanguages)
+        self.customBodyTemplateLabel = SettingsLocalization.string("settings.provider.customHTTP")
+        self.customResponsePathLabel = SettingsLocalization.string("settings.provider.responsePath")
+        self.secret = ProviderSecretPresentation(secretName: draft.secretName)
     }
 }
 
@@ -284,28 +256,17 @@ struct ProviderSecretPresentation: Equatable, Sendable {
     var reference: SettingsKeyValuePresentation?
     var helpText: String
 
-    init(secretName: String?, preferredLanguages: [String] = Locale.preferredLanguages) {
-        self.sectionTitle = SettingsLocalization.string(
-            "settings.provider.apiKey",
-            preferredLanguages: preferredLanguages
-        )
-        self.apiKeyFieldPrompt = SettingsLocalization.string(
-            "settings.provider.secretPrompt",
-            preferredLanguages: preferredLanguages
-        )
+    init(secretName: String?) {
+        self.sectionTitle = SettingsLocalization.string("settings.provider.apiKey")
+        self.apiKeyFieldPrompt = SettingsLocalization.string("settings.provider.secretPrompt")
         self.reference = secretName.map {
             SettingsKeyValuePresentation(
-                label: SettingsLocalization.string(
-                    "settings.provider.secretReference",
-                    preferredLanguages: preferredLanguages
-                ),
+                id: "provider.secretReference",
+                label: SettingsLocalization.string("settings.provider.secretReference"),
                 value: $0
             )
         }
-        self.helpText = SettingsLocalization.string(
-            "settings.provider.secretHelp",
-            preferredLanguages: preferredLanguages
-        )
+        self.helpText = SettingsLocalization.string("settings.provider.secretHelp")
     }
 }
 
@@ -319,15 +280,9 @@ struct ProviderConnectionStatusPresentation: Equatable, Sendable {
         showsProgress
     }
 
-    init(status: ProviderConnectionStatus, preferredLanguages: [String] = Locale.preferredLanguages) {
-        self.sectionTitle = SettingsLocalization.string(
-            "settings.provider.connection",
-            preferredLanguages: preferredLanguages
-        )
-        self.testButtonLabel = SettingsLocalization.string(
-            "settings.action.testConnection",
-            preferredLanguages: preferredLanguages
-        )
+    init(status: ProviderConnectionStatus) {
+        self.sectionTitle = SettingsLocalization.string("settings.provider.connection")
+        self.testButtonLabel = SettingsLocalization.string("settings.action.testConnection")
         switch status {
         case .idle:
             self.showsProgress = false
@@ -363,11 +318,8 @@ struct ProviderValidationPresentation: Equatable, Sendable {
         !messages.isEmpty
     }
 
-    init(errors: [String], preferredLanguages: [String] = Locale.preferredLanguages) {
-        self.title = SettingsLocalization.string(
-            "settings.provider.validation",
-            preferredLanguages: preferredLanguages
-        )
+    init(errors: [String]) {
+        self.title = SettingsLocalization.string("settings.provider.validation")
         self.messages = errors
     }
 }
@@ -380,11 +332,8 @@ struct ProviderLastErrorPresentation: Equatable, Sendable {
         message != nil
     }
 
-    init(message: String?, preferredLanguages: [String] = Locale.preferredLanguages) {
-        self.title = SettingsLocalization.string(
-            "settings.provider.lastError",
-            preferredLanguages: preferredLanguages
-        )
+    init(message: String?) {
+        self.title = SettingsLocalization.string("settings.provider.lastError")
         self.message = message
     }
 }

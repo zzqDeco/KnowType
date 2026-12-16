@@ -5,6 +5,8 @@ struct LexiconSettingsPresentation: Equatable, Sendable {
     var lastRefreshLabel: String
     var lastRefreshDate: Date?
     var refreshActionLabel: String
+    var loadingLabel: String
+    var isLoading: Bool
     var createSampleActionLabel: String
     var installRecommendedPackActionLabel: String
     var isInstallingRecommendedPack: Bool
@@ -21,7 +23,8 @@ struct LexiconSettingsPresentation: Equatable, Sendable {
             lastRefreshDate: viewModel.lastRefreshDate,
             directories: viewModel.directories,
             lastActionMessage: viewModel.lastActionMessage,
-            isInstallingRecommendedPack: viewModel.isInstallingRecommendedPack
+            isInstallingRecommendedPack: viewModel.isInstallingRecommendedPack,
+            isLoading: viewModel.isLoading
         )
     }
 
@@ -31,41 +34,30 @@ struct LexiconSettingsPresentation: Equatable, Sendable {
         directories: [LexiconDirectoryStatus],
         lastActionMessage: String?,
         isInstallingRecommendedPack: Bool = false,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        isLoading: Bool = false
     ) {
         self.loadedEntries = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.loadedEntries", preferredLanguages: preferredLanguages),
+            id: "lexicon.loadedEntries",
+            label: SettingsLocalization.string("settings.lexicon.loadedEntries"),
             value: "\(totalLoadedEntryCount)"
         )
-        self.lastRefreshLabel = SettingsLocalization.string(
-            "settings.lexicon.lastRefresh",
-            preferredLanguages: preferredLanguages
-        )
+        self.lastRefreshLabel = SettingsLocalization.string("settings.lexicon.lastRefresh")
         self.lastRefreshDate = lastRefreshDate
-        self.refreshActionLabel = SettingsLocalization.string(
-            "settings.lexicon.refresh",
-            preferredLanguages: preferredLanguages
-        )
-        self.createSampleActionLabel = SettingsLocalization.string(
-            "settings.lexicon.createSample",
-            preferredLanguages: preferredLanguages
-        )
+        self.refreshActionLabel = SettingsLocalization.string("settings.lexicon.refresh")
+        self.loadingLabel = SettingsLocalization.string("settings.lexicon.loading")
+        self.isLoading = isLoading
+        self.createSampleActionLabel = SettingsLocalization.string("settings.lexicon.createSample")
         self.installRecommendedPackActionLabel = isInstallingRecommendedPack
-            ? SettingsLocalization.string("settings.lexicon.installingRecommended", preferredLanguages: preferredLanguages)
-            : SettingsLocalization.string("settings.lexicon.installRecommended", preferredLanguages: preferredLanguages)
+            ? SettingsLocalization.string("settings.lexicon.installingRecommended")
+            : SettingsLocalization.string("settings.lexicon.installRecommended")
         self.isInstallingRecommendedPack = isInstallingRecommendedPack
-        self.createMissingDirectoriesActionLabel = SettingsLocalization.string(
-            "settings.lexicon.createMissingDirectories",
-            preferredLanguages: preferredLanguages
-        )
+        self.createMissingDirectoriesActionLabel = SettingsLocalization.string("settings.lexicon.createMissingDirectories")
         self.showsCreateMissingDirectoriesAction = directories.contains { !$0.exists }
         self.lastActionMessage = lastActionMessage
-        self.directories = directories.map {
-            LexiconDirectoryPresentation(status: $0, preferredLanguages: preferredLanguages)
-        }
+        self.directories = directories.map(LexiconDirectoryPresentation.init(status:))
         self.formatRows = [
-            SettingsKeyValuePresentation(label: "TSV", value: "pinyin<TAB>text<TAB>confidence"),
-            SettingsKeyValuePresentation(label: "JSON", value: "TraditionalInputLexiconEntry array")
+            SettingsKeyValuePresentation(id: "lexicon.format.tsv", label: "TSV", value: "pinyin<TAB>text<TAB>confidence"),
+            SettingsKeyValuePresentation(id: "lexicon.format.json", label: "JSON", value: "TraditionalInputLexiconEntry array")
         ]
     }
 }
@@ -81,31 +73,29 @@ struct LexiconDirectoryPresentation: Equatable, Identifiable, Sendable {
     var installedPacks: [InstalledLexiconPackPresentation]
     var diagnostics: [LexiconDiagnosticPresentation]
 
-    init(status: LexiconDirectoryStatus, preferredLanguages: [String] = Locale.preferredLanguages) {
+    init(status: LexiconDirectoryStatus) {
         self.id = status.id
-        self.sectionTitle = SettingsLocalization.string(
-            "settings.lexicon.directory",
-            preferredLanguages: preferredLanguages
-        )
+        self.sectionTitle = SettingsLocalization.string("settings.lexicon.directory")
         self.status = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.status", preferredLanguages: preferredLanguages),
+            id: "\(status.id).status",
+            label: SettingsLocalization.string("settings.lexicon.status"),
             value: status.exists
-                ? SettingsLocalization.string("settings.lexicon.status.available", preferredLanguages: preferredLanguages)
-                : SettingsLocalization.string("settings.lexicon.status.missing", preferredLanguages: preferredLanguages)
+                ? SettingsLocalization.string("settings.lexicon.status.available")
+                : SettingsLocalization.string("settings.lexicon.status.missing")
         )
         self.resourceFiles = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.resourceFiles", preferredLanguages: preferredLanguages),
+            id: "\(status.id).resourceFiles",
+            label: SettingsLocalization.string("settings.lexicon.resourceFiles"),
             value: "\(status.resourceFileCount)"
         )
         self.loadedEntries = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.loadedEntries", preferredLanguages: preferredLanguages),
+            id: "\(status.id).loadedEntries",
+            label: SettingsLocalization.string("settings.lexicon.loadedEntries"),
             value: "\(status.loadedEntryCount)"
         )
-        self.pathLabel = SettingsLocalization.string("settings.lexicon.path", preferredLanguages: preferredLanguages)
+        self.pathLabel = SettingsLocalization.string("settings.lexicon.path")
         self.path = status.directory.path
-        self.installedPacks = status.installedPacks.map {
-            InstalledLexiconPackPresentation(status: $0, preferredLanguages: preferredLanguages)
-        }
+        self.installedPacks = status.installedPacks.map(InstalledLexiconPackPresentation.init(status:))
         self.diagnostics = status.diagnostics.map(LexiconDiagnosticPresentation.init(diagnostic:))
     }
 }
@@ -118,23 +108,27 @@ struct InstalledLexiconPackPresentation: Equatable, Identifiable, Sendable {
     var source: SettingsKeyValuePresentation
     var installedAt: SettingsKeyValuePresentation
 
-    init(status: InstalledLexiconPackStatus, preferredLanguages: [String] = Locale.preferredLanguages) {
+    init(status: InstalledLexiconPackStatus) {
         self.id = status.id
         self.title = status.displayName
         self.entries = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.entries", preferredLanguages: preferredLanguages),
+            id: "\(status.id).entries",
+            label: SettingsLocalization.string("settings.lexicon.entries"),
             value: "\(status.entryCount)"
         )
         self.license = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.license", preferredLanguages: preferredLanguages),
+            id: "\(status.id).license",
+            label: SettingsLocalization.string("settings.lexicon.license"),
             value: status.licenseName
         )
         self.source = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.source", preferredLanguages: preferredLanguages),
+            id: "\(status.id).source",
+            label: SettingsLocalization.string("settings.lexicon.source"),
             value: status.sourceURL.absoluteString
         )
         self.installedAt = SettingsKeyValuePresentation(
-            label: SettingsLocalization.string("settings.lexicon.installedAt", preferredLanguages: preferredLanguages),
+            id: "\(status.id).installedAt",
+            label: SettingsLocalization.string("settings.lexicon.installedAt"),
             value: status.installedAt.formatted(date: .abbreviated, time: .shortened)
         )
     }

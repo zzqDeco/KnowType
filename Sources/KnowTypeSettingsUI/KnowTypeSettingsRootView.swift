@@ -2,27 +2,57 @@ import KnowTypeProviders
 import SwiftUI
 
 public struct KnowTypeSettingsRootView: View {
-    @StateObject private var viewModel: ProviderProfilesViewModel
-    @StateObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel
+    private enum Ownership {
+        case owned
+        case injected(
+            viewModel: ProviderProfilesViewModel,
+            runtimePreferencesViewModel: RuntimePreferencesViewModel,
+            lexiconViewModel: LexiconSettingsViewModel,
+            inputModeViewModel: InputModePreferencesViewModel
+        )
+    }
+
+    private let ownership: Ownership
+
+    public init() {
+        self.ownership = .owned
+    }
 
     public init(
-        viewModel: ProviderProfilesViewModel? = nil,
-        runtimePreferencesViewModel: RuntimePreferencesViewModel? = nil
+        viewModel: ProviderProfilesViewModel,
+        runtimePreferencesViewModel: RuntimePreferencesViewModel,
+        lexiconViewModel: LexiconSettingsViewModel,
+        inputModeViewModel: InputModePreferencesViewModel
     ) {
-        _viewModel = StateObject(wrappedValue: viewModel ?? Self.makeProviderProfilesViewModel())
-        _runtimePreferencesViewModel = StateObject(
-            wrappedValue: runtimePreferencesViewModel ?? RuntimePreferencesViewModel()
+        self.ownership = .injected(
+            viewModel: viewModel,
+            runtimePreferencesViewModel: runtimePreferencesViewModel,
+            lexiconViewModel: lexiconViewModel,
+            inputModeViewModel: inputModeViewModel
         )
     }
 
     public var body: some View {
-        ProviderProfilesView(
-            viewModel: viewModel,
-            runtimePreferencesViewModel: runtimePreferencesViewModel
-        )
+        switch ownership {
+        case .owned:
+            OwnedSettingsRootView()
+        case .injected(
+            let viewModel,
+            let runtimePreferencesViewModel,
+            let lexiconViewModel,
+            let inputModeViewModel
+        ):
+            ProviderProfilesView(
+                viewModel: viewModel,
+                lexiconViewModel: lexiconViewModel,
+                inputModeViewModel: inputModeViewModel,
+                runtimePreferencesViewModel: runtimePreferencesViewModel
+            )
+        }
     }
 
-    private static func makeProviderProfilesViewModel() -> ProviderProfilesViewModel {
+    @MainActor
+    fileprivate static func makeProviderProfilesViewModel() -> ProviderProfilesViewModel {
         do {
             return try ProviderProfilesViewModel()
         } catch {
@@ -31,6 +61,22 @@ public struct KnowTypeSettingsRootView: View {
                 secretStore: InMemorySecretStore()
             )
         }
+    }
+}
+
+private struct OwnedSettingsRootView: View {
+    @StateObject private var viewModel = KnowTypeSettingsRootView.makeProviderProfilesViewModel()
+    @StateObject private var runtimePreferencesViewModel = RuntimePreferencesViewModel()
+    @StateObject private var lexiconViewModel = LexiconSettingsViewModel()
+    @StateObject private var inputModeViewModel = InputModePreferencesViewModel()
+
+    var body: some View {
+        ProviderProfilesView(
+            viewModel: viewModel,
+            lexiconViewModel: lexiconViewModel,
+            inputModeViewModel: inputModeViewModel,
+            runtimePreferencesViewModel: runtimePreferencesViewModel
+        )
     }
 }
 

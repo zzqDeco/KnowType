@@ -1,16 +1,11 @@
 # LexiconSettingsViewModel
 
-`LexiconSettingsViewModel` is the SwiftUI settings model for local lexicon directory status.
+`LexiconSettingsViewModel` is the `@MainActor` SwiftUI settings model for local lexicon directory status.
 
-- It reports directories resolved by `TraditionalInputLexiconDirectoryResolver`.
-- It loads existing directories through `TraditionalInputLexiconFileSource`.
-- It summarizes loaded entry counts, resource file counts, and typed diagnostics.
-- Missing directories are shown as missing but are not treated as errors.
-- It can create missing lexicon directories and refresh status afterward.
-- It can create a non-overwriting `knowtype-sample.tsv` file in the first configured directory so users can verify local lexicon loading.
-- It can install the recommended managed lexicon pack on explicit user action,
-  with a reentrancy guard (`guard !isInstallingRecommendedPack else { return false }`)
-  so overlapping calls cannot run duplicate downloads/installs.
-- It displays installed `*.metadata.json` pack records while keeping those metadata files out of lexicon resource counts.
+- Initialization is completely lazy: `init` performs zero synchronous filesystem scanning or TSV/JSON parsing.
+- `refresh()` and `refreshIfNeeded()` run directory scanning and `TraditionalInputLexiconFileSource` parsing off the main actor via `Task.detached(priority: .utility)`, with a generation counter and task cancellation handler to drop stale results (matching `InstallationDiagnosticsViewModel`).
+- It reports directories resolved by `TraditionalInputLexiconDirectoryResolver`, loaded entry counts, resource file counts, installed `*.metadata.json` pack records, and typed diagnostics.
+- Missing directories are shown as missing and are not treated as errors.
+- `createMissingDirectories()`, `createSampleLexiconResource()`, and `installRecommendedLexiconPack(force:)` are async actions that perform the requested filesystem operation and refresh status afterward; `installRecommendedLexiconPack` includes a reentrancy guard (`guard !isInstallingRecommendedPack else { return false }`).
 
 The model does not import the input-method frontend. It depends on `KnowTypeCore` so settings status uses the same JSON/TSV parser as the runtime input engine.

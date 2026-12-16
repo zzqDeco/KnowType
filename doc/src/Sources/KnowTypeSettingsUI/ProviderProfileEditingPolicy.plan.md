@@ -8,13 +8,13 @@ SwiftUI state:
 - Draft validation for display name, HTTP(S) base URL, model requirements,
   timeout, and custom HTTP template fields.
 - Save-plan construction for updated profiles, default-provider exclusivity,
-  immutable credential references, post-save draft state, and staged metadata.
-- Secret mutation decisions for required cloud keys, optional local/custom HTTP
-  keys, blank-key keep or clear behavior, and provider kind or endpoint changes.
+  stable per-profile Keychain secret names, and post-save draft state.
+- Secret reuse rules across compatible protocol families (`openAIChat` ↔
+  `openAIResponses`) and endpoint edits without silent Keychain deletion.
 - Transient connection-test `ProviderConfiguration` construction without saving
   draft secrets.
-- Secret mutation planning, including shared-secret protection and identifying
-  new versus retired references for transactional sequencing in the ViewModel.
+- Identifying superseded legacy secret references so the ViewModel can clean up
+  unreferenced old keys best-effort after a key update.
 
 ## Boundaries
 
@@ -29,22 +29,25 @@ SwiftUI state:
 
 ## Behavior Notes
 
-- Remote cloud providers that require keys must either receive a non-blank draft
-  API key or reuse an existing secret for the same provider kind and endpoint
-  credential scope.
-- Blank draft API keys never cross provider kind or endpoint boundaries during
-  save or connection test. `canReuseExistingSecret` requires a non-nil saved
-  `existingProfile.secretName` matching `profile.secretName`.
-- A non-blank API key always receives a fresh
-  `knowtype.provider.<profileID>.credential.<UUID>` reference. Legacy references
-  remain reusable for unchanged profiles until their next secret change.
-- Local OpenAI-compatible endpoints may keep an optional saved key only when the
-  referenced secret still resolves and the provider kind plus credential scope
-  match.
-- Custom HTTP secrets are optional; unauthenticated custom HTTP profiles keep no
-  `secretName`.
-- At least one provider must remain default. Save-plan construction keeps only
-  the saved profile marked default when the draft is default.
+- New or updated API keys use the stable per-profile account name
+  `knowtype.provider.<profileID>.apiKey`.
+- Existing saved profiles referencing legacy `.credential.<UUID>` or shared
+  legacy secret names continue reading seamlessly on blank-key saves and
+  connection tests. Updating the API key migrates the profile to
+  `knowtype.provider.<profileID>.apiKey` and marks the superseded legacy
+  reference for best-effort cleanup if unreferenced by other profiles.
+- `canReuseExistingSecret` permits retaining an existing saved secret across
+  host, port, path, and compatible OpenAI protocol changes (`openAIChat` ↔
+  `openAIResponses`) when the draft API key box is left blank.
+- Switching to an incompatible protocol kind (for example OpenAI → Anthropic)
+  does not reuse the old provider's key, and saving with a blank API key never
+  silently deletes a Keychain secret. Keychain deletion happens only via explicit
+  `clearAPIKey()`, `deleteProfile(id:)`, or post-update cleanup of a superseded
+  legacy reference.
+- Local OpenAI-compatible and Custom HTTP secrets are optional.
+- At least one provider must remain default when saving an edit. Save-plan
+  construction keeps only the saved profile marked default when the draft is
+  default.
 
 ## Tests
 

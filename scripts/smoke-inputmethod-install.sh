@@ -980,9 +980,6 @@ if (( WITH_PREFPANE == 1 )); then
   assert_file "$prefpane_path/Contents/MacOS/KnowTypePreferencePane"
   assert_file "$prefpane_path/Contents/Frameworks/libKnowTypePreferencePane.dylib"
   assert_dir "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
-  assert_file_any "en settings localization" \
-    "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/en.lproj/Localizable.strings" \
-    "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/Contents/Resources/en.lproj/Localizable.strings"
   assert_file_any "zh-Hans settings localization" \
     "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/zh-Hans.lproj/Localizable.strings" \
     "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/zh-hans.lproj/Localizable.strings" \

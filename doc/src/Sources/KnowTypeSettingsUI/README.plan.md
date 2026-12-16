@@ -2,19 +2,16 @@
 
 `KnowTypeSettingsUI` owns the reusable SwiftUI settings surface.
 
-It is intentionally separate from `KnowTypeSettingsApp` so the standalone settings app, `KnowType.prefPane`, and the InputMethodKit preferences window all render the same controls and use the same stores.
+It is intentionally separate from `KnowTypeSettingsApp` so the standalone settings app and the InputMethodKit preferences window render the same controls and use the same stores.
 
 Current settings cover:
 
-- input mode defaults for punctuation and symbol width;
-- candidate page size and panel layout preference;
-- local lexicon status and recommended lexicon installation;
-- provider profile editing and connection diagnostics;
-- AI continuation enablement, length, and candidate count;
-- privacy/status copy and local install diagnostics.
+- overview status and common actions (`OverviewSettingsView.swift`);
+- AI continuation, provider management (add, edit, delete, custom HTTP headers, explicit API key clear, read-only connection test, and corrupt-config recovery) (`AISettingsView.swift`);
+- input mode defaults for punctuation and symbol width, candidate page size/layout, and privacy rules (`InputExperienceSettingsView.swift`);
+- async local lexicon status and recommended lexicon installation (`LexiconSettingsView.swift`);
+- read-only install/runtime diagnostics and end-user troubleshooting guidance (`AdvancedDiagnosticsSettingsView.swift`).
 
 The module persists user choices through shared `com.knowtype.preferences` defaults and provider/secret stores. It does not import `KnowTypeInputMethod`.
 
-Settings copy defaults to Simplified Chinese through `SettingsLocalization`.
-English resources remain available for explicit English locale queries and
-missing-key fallback.
+Settings copy is Simplified Chinese only through `SettingsLocalization` (`zh-Hans.lproj`).

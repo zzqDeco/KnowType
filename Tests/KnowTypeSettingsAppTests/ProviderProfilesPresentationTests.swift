@@ -6,92 +6,54 @@ import XCTest
 
 final class ProviderProfilesPresentationTests: XCTestCase {
     func testSettingsSidebarUsesChineseNativeSectionsAndSearch() {
-        let allSections = SettingsSidebarPresentation(searchText: "", preferredLanguages: ["zh-Hans-CN"])
+        let allSections = SettingsSidebarPresentation(searchText: "")
 
         XCTAssertEqual(
-            allSections.sections.map { $0.title(preferredLanguages: ["zh-Hans-CN"]) },
+            allSections.sections.map(\.title),
             ["概览", "AI 续写", "输入体验", "候选窗", "词库", "隐私", "高级"]
         )
         XCTAssertEqual(SettingsSection.overview.systemImage, "checkmark.seal")
         XCTAssertEqual(SettingsSection.aiProvider.systemImage, "sparkles")
         XCTAssertEqual(SettingsSection.advanced.systemImage, "wrench.and.screwdriver")
 
-        let aiSearch = SettingsSidebarPresentation(searchText: "模型", preferredLanguages: ["zh-Hans-CN"])
-        XCTAssertEqual(aiSearch.sections, [.aiProvider])
-
-        let lexiconSearch = SettingsSidebarPresentation(searchText: "Rime", preferredLanguages: ["zh-Hans-CN"])
-        XCTAssertEqual(lexiconSearch.sections, [.lexicons])
-
-        let baseURLSearch = SettingsSidebarPresentation(searchText: "Base URL", preferredLanguages: ["zh-Hans-CN"])
-        XCTAssertEqual(baseURLSearch.sections, [.aiProvider])
-
-        let customHTTPSearch = SettingsSidebarPresentation(searchText: "Custom HTTP", preferredLanguages: ["zh-Hans-CN"])
-        XCTAssertEqual(customHTTPSearch.sections, [.aiProvider])
-
-        let emptySearch = SettingsSidebarPresentation(searchText: "不存在", preferredLanguages: ["zh-Hans-CN"])
-        XCTAssertTrue(emptySearch.sections.isEmpty)
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "模型").sections, [.aiProvider])
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "Header").sections, [.aiProvider])
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "Rime").sections, [.lexicons])
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "Base URL").sections, [.aiProvider])
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "Custom HTTP").sections, [.aiProvider])
+        XCTAssertTrue(SettingsSidebarPresentation(searchText: "不存在").sections.isEmpty)
     }
 
-    func testSettingsLocalizationRespectsPreferredLanguagesAndFallbacks() {
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.window.title", preferredLanguages: ["zh-Hans-CN"]),
-            "KnowType 设置"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.section.ai", preferredLanguages: ["zh-Hant-TW"]),
-            "AI 续写"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.section.ai", preferredLanguages: ["en-US"]),
-            "AI 续写"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.section.ai", localeIdentifier: "en"),
-            "AI Continuation"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.action.testConnection", localeIdentifier: "en-US"),
-            "Test Connection"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.action.testConnection", localeIdentifier: "fr-FR"),
-            "测试连接"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.symbol.chinese", preferredLanguages: ["zh-Hans-CN"]),
-            "中文标点"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.symbol.english", preferredLanguages: ["zh-Hans-CN"]),
-            "英文标点"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.widthShortcut", preferredLanguages: ["zh-Hans-CN"]),
-            "全半角切换快捷键"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.defaultWidth", preferredLanguages: ["zh-Hans-CN"]),
-            "默认字符宽度"
-        )
+    func testSettingsLocalizationLoadsSimplifiedChineseDirectly() throws {
+        XCTAssertEqual(SettingsLocalization.string("settings.window.title"), "KnowType 设置")
+        XCTAssertEqual(SettingsLocalization.string("settings.section.ai"), "AI 续写")
+        XCTAssertEqual(SettingsLocalization.string("settings.action.testConnection"), "测试连接")
+        XCTAssertEqual(SettingsLocalization.string("settings.input.symbol.chinese"), "中文标点")
+        XCTAssertEqual(SettingsLocalization.string("settings.input.symbol.english"), "英文标点")
+        XCTAssertEqual(SettingsLocalization.string("settings.input.widthShortcut"), "全半角切换快捷键")
+        XCTAssertEqual(SettingsLocalization.string("settings.input.defaultWidth"), "默认字符宽度")
         XCTAssertTrue(
-            SettingsLocalization.string("settings.input.symbolPolicy.note", preferredLanguages: ["zh-Hans-CN"])
+            SettingsLocalization.string("settings.input.symbolPolicy.note")
                 .contains("所有 App 中，中文模式跟随中文标点")
         )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.symbol.chinese", localeIdentifier: "en"),
-            "Chinese Punctuation"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.widthShortcut", localeIdentifier: "en"),
-            "Width Shortcut"
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.input.defaultWidth", localeIdentifier: "en"),
-            "Default Character Width"
-        )
+        XCTAssertEqual(SettingsLocalization.string("settings.provider.clearAPIKey"), "清除 API Key")
+        XCTAssertEqual(SettingsLocalization.string("settings.provider.delete"), "删除此配置")
+        XCTAssertEqual(SettingsLocalization.string("settings.provider.recovery.reload"), "重新加载配置")
+        XCTAssertEqual(SettingsLocalization.string("settings.provider.recovery.reset"), "备份并恢复默认配置")
+
+        // Unknown keys fall back to the key string itself.
+        XCTAssertEqual(SettingsLocalization.string("settings.nonexistent.key"), "settings.nonexistent.key")
+
+        // Dead en.lproj resource directory must be removed.
+        let rootURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let enLprojURL = rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/Resources/en.lproj")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: enLprojURL.path))
     }
 
-    func testSettingsLocalizationFallsBackWhenPreferredBundleLacksKey() throws {
+    func testSettingsLocalizationResolvesFromProvidedBundle() throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-settings-localization-\(UUID().uuidString)", isDirectory: true)
         defer {
@@ -101,55 +63,119 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         let zhBundle = try makeLocalizationBundle(
             rootURL: temporaryDirectory,
             language: "zh-Hans",
-            strings: #""settings.window.title" = "KnowType 设置";"#
-        )
-        let englishBundle = try makeLocalizationBundle(
-            rootURL: temporaryDirectory,
-            language: "en",
-            strings: #""settings.test.englishOnly" = "English fallback";"#
+            strings: #""settings.test.key" = "测试文案";"#
         )
 
-        let value = SettingsLocalization.string(
-            "settings.test.englishOnly",
-            preferredLanguages: ["zh-Hans-CN"],
-            bundleResolver: { identifier in
-                identifier.hasPrefix("zh") ? zhBundle : englishBundle
-            }
-        )
-
-        XCTAssertEqual(value, "English fallback")
+        XCTAssertEqual(SettingsLocalization.string("settings.test.key", bundle: zhBundle), "测试文案")
+        XCTAssertEqual(SettingsLocalization.string("settings.test.missing", bundle: zhBundle), "settings.test.missing")
+        XCTAssertEqual(SettingsLocalization.string("settings.test.key", bundle: nil), "settings.test.key")
     }
 
-    func testSettingsDetailDoesNotReplaceWindowTitleWithSectionTitle() throws {
+    func testSettingsViewsAreSplitAndFollowSwiftUIHygiene() throws {
         let rootURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/ProviderProfilesView.swift"),
-            encoding: .utf8
-        )
+        let settingsUIDir = rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI")
 
-        XCTAssertFalse(source.contains(".navigationTitle(selectedSection.title)"))
-        XCTAssertTrue(source.contains("SettingsForm(title: SettingsSection.input.title)"))
-        XCTAssertTrue(source.contains("@State private var selectedSection: SettingsSection = .overview"))
+        let rootViewSource = try String(contentsOf: settingsUIDir.appendingPathComponent("KnowTypeSettingsRootView.swift"), encoding: .utf8)
+        let profilesViewSource = try String(contentsOf: settingsUIDir.appendingPathComponent("ProviderProfilesView.swift"), encoding: .utf8)
+        let overviewSource = try String(contentsOf: settingsUIDir.appendingPathComponent("OverviewSettingsView.swift"), encoding: .utf8)
+        let aiSource = try String(contentsOf: settingsUIDir.appendingPathComponent("AISettingsView.swift"), encoding: .utf8)
+        let inputSource = try String(contentsOf: settingsUIDir.appendingPathComponent("InputExperienceSettingsView.swift"), encoding: .utf8)
+        let lexiconSource = try String(contentsOf: settingsUIDir.appendingPathComponent("LexiconSettingsView.swift"), encoding: .utf8)
+        let diagnosticsSource = try String(contentsOf: settingsUIDir.appendingPathComponent("AdvancedDiagnosticsSettingsView.swift"), encoding: .utf8)
+
+        let allViewSources = [
+            rootViewSource,
+            profilesViewSource,
+            overviewSource,
+            aiSource,
+            inputSource,
+            lexiconSource,
+            diagnosticsSource
+        ].joined(separator: "\n")
+
+        // No @StateObject(wrappedValue:) mixing with injected view models.
+        XCTAssertFalse(rootViewSource.contains("StateObject(wrappedValue:"))
+        XCTAssertFalse(profilesViewSource.contains("StateObject(wrappedValue:"))
+        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var viewModel: ProviderProfilesViewModel"))
+        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var lexiconViewModel: LexiconSettingsViewModel"))
+        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var inputModeViewModel: InputModePreferencesViewModel"))
+        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel"))
+
+        // No ForEach(..., id: \.label) anti-pattern anywhere in Settings UI views.
+        XCTAssertFalse(allViewSources.contains(#"id: \.label"#))
+
+        // No developer ./scripts/ commands rendered in Settings UI views.
+        XCTAssertFalse(allViewSources.contains("./scripts/"))
+        XCTAssertFalse(allViewSources.contains("acceptedLearningCommands"))
+        XCTAssertFalse(allViewSources.contains("rollbackCommand"))
+        XCTAssertFalse(allViewSources.contains("DebugInstallGuidance.commands"))
+
+        // Detail views do not clobber window title and default section is overview.
+        XCTAssertFalse(allViewSources.contains(".navigationTitle(selectedSection.title)"))
+        XCTAssertTrue(profilesViewSource.contains("@State private var selectedSection: SettingsSection = .overview"))
+        XCTAssertTrue(inputSource.contains("SettingsForm(title: SettingsSection.input.title)"))
+
+        // Core AI configuration is promoted out of collapsed advancedServiceConfig drawer.
+        XCTAssertFalse(aiSource.contains("settings.provider.advancedServiceConfig"))
+        XCTAssertTrue(aiSource.contains("DisclosureGroup(settingsString(\"settings.provider.advancedParams\"))"))
+        XCTAssertTrue(aiSource.contains("ProviderHeadersEditor("))
+        XCTAssertTrue(aiSource.contains("viewModel.deleteSelectedProfile()"))
+        XCTAssertTrue(aiSource.contains("viewModel.clearAPIKey()"))
+        XCTAssertTrue(aiSource.contains("viewModel.reloadProfiles()"))
+        XCTAssertTrue(aiSource.contains("viewModel.resetToDefaultProfiles()"))
+
+        // Saved service and draft connection tests stay separated.
+        XCTAssertTrue(aiSource.contains("await viewModel.testSavedProfileConnection()"))
+        XCTAssertTrue(aiSource.contains("await viewModel.testDraftConnection()"))
+        XCTAssertTrue(aiSource.contains("ProviderConnectionStatusPresentation(status: viewModel.savedConnectionStatus)"))
+        XCTAssertTrue(aiSource.contains("ProviderConnectionStatusPresentation(status: viewModel.draftConnectionStatus)"))
+        XCTAssertFalse(aiSource.contains("viewModel.connectionStatus"))
+
+        // Async lexicon loading is triggered via .task, not synchronous init.
+        XCTAssertTrue(lexiconSource.contains("await viewModel.refreshIfNeeded()"))
+        XCTAssertTrue(overviewSource.contains("lexiconViewModel.refreshIfNeeded()"))
+        XCTAssertTrue(overviewSource.contains("diagnosticsViewModel.refreshIfNeeded()"))
+        XCTAssertTrue(diagnosticsSource.contains("SettingsForm(title: SettingsSection.advanced.title"))
     }
 
-    func testSettingsViewKeepsTechnicalDetailsBehindAdvancedDisclosures() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/ProviderProfilesView.swift"),
-            encoding: .utf8
+    func testOverviewPresentationUsesTypedBundleStatusAndShowsInstalledVersion() throws {
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-settings-overview-installed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
+        let bundle = temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true)
+        let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",
+            "CFBundleShortVersionString": "0.3.0",
+            "CFBundleVersion": "42"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: contents.appendingPathComponent("Info.plist"))
+
+        let diagnostics = InstallationDiagnosticsStatus(
+            applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
+            homeDirectoryURL: temporaryDirectory,
+            inputMethodBundleURL: bundle,
+            preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
+            runtimePreferences: .standard
+        )
+        XCTAssertEqual(diagnostics.bundleStatus, .installed(version: "0.3.0 (42)"))
+
+        let presentation = SettingsOverviewPresentation(
+            profiles: [],
+            selectedProfileID: nil,
+            runtimePreferences: .standard,
+            totalLoadedEntryCount: 0,
+            isLoadingLexicons: true,
+            diagnosticsStatus: diagnostics
         )
 
-        XCTAssertTrue(source.contains("SettingsOverviewView("))
-        XCTAssertTrue(source.contains("DisclosureGroup(settingsString(\"settings.provider.advancedServiceConfig\"))"))
-        XCTAssertTrue(source.contains("DisclosureGroup(settingsString(\"settings.lexicon.disclosure.directories\"))"))
-        XCTAssertTrue(source.contains("SettingsForm(title: SettingsSection.advanced.title"))
-        XCTAssertFalse(source.contains("SettingsForm(title: SettingsSection.diagnostics.title"))
+        XCTAssertEqual(presentation.statusRows.first { $0.id == "overview.input" }?.value, "已安装 0.3.0 (42)")
+        XCTAssertEqual(presentation.statusRows.first { $0.id == "overview.lexicon" }?.value, "正在载入词库...")
     }
 
     func testOverviewPresentationShowsUserFacingStatusWithoutProviderInternals() throws {
@@ -165,8 +191,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true),
             preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
-            runtimePreferences: .standard,
-            preferredLanguages: ["zh-Hans-CN"]
+            runtimePreferences: .standard
         )
         let profile = ProviderProfile(
             id: "local",
@@ -181,8 +206,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             selectedProfileID: profile.id,
             runtimePreferences: .standard,
             totalLoadedEntryCount: 123,
-            diagnosticsStatus: diagnostics,
-            preferredLanguages: ["zh-Hans-CN"]
+            diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(presentation.title, "概览")
@@ -193,10 +217,10 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         XCTAssertEqual(
             presentation.statusRows,
             [
-                SettingsKeyValuePresentation(label: "输入法", value: "需要检查安装状态"),
-                SettingsKeyValuePresentation(label: "AI 续写", value: "已启用：本地代理"),
-                SettingsKeyValuePresentation(label: "词库", value: "已载入 123 条词条"),
-                SettingsKeyValuePresentation(label: "隐私", value: "云端续写开启，受保护输入仍只走本地")
+                SettingsKeyValuePresentation(id: "overview.input", label: "输入法", value: "需要检查安装状态"),
+                SettingsKeyValuePresentation(id: "overview.ai", label: "AI 续写", value: "已启用：本地代理"),
+                SettingsKeyValuePresentation(id: "overview.lexicon", label: "词库", value: "已载入 123 条词条"),
+                SettingsKeyValuePresentation(id: "overview.privacy", label: "隐私", value: "云端续写开启，受保护输入仍只走本地")
             ]
         )
         let reflected = String(reflecting: presentation)
@@ -218,8 +242,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true),
             preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
-            runtimePreferences: .standard,
-            preferredLanguages: ["zh-Hans-CN"]
+            runtimePreferences: .standard
         )
         let defaultProfile = ProviderProfile(
             id: "runtime-default",
@@ -242,12 +265,11 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             selectedProfileID: editingProfile.id,
             runtimePreferences: .standard,
             totalLoadedEntryCount: 0,
-            diagnosticsStatus: diagnostics,
-            preferredLanguages: ["zh-Hans-CN"]
+            diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(
-            presentation.statusRows.first { $0.label == "AI 续写" }?.value,
+            presentation.statusRows.first { $0.id == "overview.ai" }?.value,
             "已启用：当前运行服务"
         )
     }
@@ -265,8 +287,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true),
             preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
-            runtimePreferences: .standard,
-            preferredLanguages: ["zh-Hans-CN"]
+            runtimePreferences: .standard
         )
         let profile = ProviderProfile(
             id: "configured-but-not-default",
@@ -281,12 +302,11 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             selectedProfileID: profile.id,
             runtimePreferences: .standard,
             totalLoadedEntryCount: 0,
-            diagnosticsStatus: diagnostics,
-            preferredLanguages: ["zh-Hans-CN"]
+            diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(
-            presentation.statusRows.first { $0.label == "AI 续写" }?.value,
+            presentation.statusRows.first { $0.id == "overview.ai" }?.value,
             "已启用，尚未配置服务"
         )
     }
@@ -307,27 +327,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         var isDirectory: ObjCBool = false
         XCTAssertTrue(FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory))
         XCTAssertTrue(isDirectory.boolValue)
-    }
-
-    func testSettingsViewSeparatesSavedServiceAndDraftConnectionTests() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/ProviderProfilesView.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(source.contains("await viewModel.testSavedProfileConnection()"))
-        XCTAssertTrue(source.contains("await viewModel.testDraftConnection()"))
-        XCTAssertTrue(source.contains("ProviderConnectionStatusPresentation(status: viewModel.savedConnectionStatus)"))
-        XCTAssertTrue(source.contains("ProviderConnectionStatusPresentation(status: viewModel.draftConnectionStatus)"))
-        XCTAssertFalse(source.contains("ProviderConnectionStatusPresentation(status: viewModel.connectionStatus)"))
-        XCTAssertTrue(source.contains("get: { activeProfileID }"))
-        XCTAssertTrue(source.contains("editProfileSelectionBinding"))
-        XCTAssertTrue(source.contains("settings.provider.editProfile"))
-        XCTAssertFalse(source.contains("try viewModel.setDefaultProfile(id: id)\n                        viewModel.selectProfile(id: id)"))
     }
 
     func testListItemUsesSavedDisplayNameAndProviderKind() {
@@ -359,7 +358,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         var customDraft = ProviderProfileDraft(profile: customProfile)
         customDraft.timeoutSeconds = 37
 
-        let customPresentation = ProviderProfileDraftPresentation(draft: customDraft, preferredLanguages: ["zh-Hans-CN"])
+        let customPresentation = ProviderProfileDraftPresentation(draft: customDraft)
 
         XCTAssertEqual(customPresentation.displayNameFieldLabel, "显示名称")
         XCTAssertEqual(customPresentation.kindPickerLabel, "Provider 类型")
@@ -380,19 +379,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             )
         )
 
-        XCTAssertFalse(
-            ProviderProfileDraftPresentation(
-                draft: chatDraft,
-                preferredLanguages: ["zh-Hans-CN"]
-            ).showsCustomHTTPFields
-        )
-
-        let englishPreferredPresentation = ProviderProfileDraftPresentation(draft: customDraft, preferredLanguages: ["en-US"])
-        XCTAssertEqual(englishPreferredPresentation.displayNameFieldLabel, "显示名称")
-        XCTAssertEqual(englishPreferredPresentation.kindPickerLabel, "Provider 类型")
-        XCTAssertEqual(englishPreferredPresentation.modelFieldLabel, "模型")
-        XCTAssertEqual(englishPreferredPresentation.timeoutLabel, "超时：37 秒")
-        XCTAssertEqual(englishPreferredPresentation.defaultProviderLabel, "设为默认 provider")
+        XCTAssertFalse(ProviderProfileDraftPresentation(draft: chatDraft).showsCustomHTTPFields)
     }
 
     func testSecretPresentationLabelsSecretReferenceWithoutExposingTypedAPIKey() {
@@ -408,27 +395,24 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         )
         draft.apiKey = "sk-typed-secret"
 
-        let presentation = ProviderProfileDraftPresentation(draft: draft, preferredLanguages: ["zh-Hans-CN"])
+        let presentation = ProviderProfileDraftPresentation(draft: draft)
 
         XCTAssertEqual(presentation.secret.sectionTitle, "API Key")
         XCTAssertEqual(presentation.secret.apiKeyFieldPrompt, "留空则保留现有 key")
         XCTAssertEqual(
             presentation.secret.reference,
             SettingsKeyValuePresentation(
+                id: "provider.secretReference",
                 label: "Secret 引用",
                 value: "knowtype.provider.work.apiKey"
             )
         )
-        XCTAssertTrue(presentation.secret.helpText.contains("Keychain"))
+        XCTAssertTrue(presentation.secret.helpText.contains("钥匙串"))
         XCTAssertFalse(String(reflecting: presentation).contains("sk-typed-secret"))
-
-        let englishPreferredPresentation = ProviderProfileDraftPresentation(draft: draft, preferredLanguages: ["en-US"])
-        XCTAssertEqual(englishPreferredPresentation.secret.apiKeyFieldPrompt, "留空则保留现有 key")
-        XCTAssertEqual(englishPreferredPresentation.secret.reference?.label, "Secret 引用")
     }
 
     func testConnectionStatusPresentationMapsProgressSuccessAndFailure() {
-        let idle = ProviderConnectionStatusPresentation(status: .idle, preferredLanguages: ["zh-Hans-CN"])
+        let idle = ProviderConnectionStatusPresentation(status: .idle)
         XCTAssertEqual(idle.sectionTitle, "连接")
         XCTAssertEqual(idle.testButtonLabel, "测试连接")
         XCTAssertFalse(idle.showsProgress)
@@ -439,10 +423,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         XCTAssertTrue(testing.showsProgress)
         XCTAssertTrue(testing.isTesting)
         XCTAssertNil(testing.message)
-
-        let englishPreferred = ProviderConnectionStatusPresentation(status: .idle, preferredLanguages: ["en-US"])
-        XCTAssertEqual(englishPreferred.sectionTitle, "连接")
-        XCTAssertEqual(englishPreferred.testButtonLabel, "测试连接")
 
         let success = ProviderConnectionStatusPresentation(status: .success("Connected to openai_chat."))
         XCTAssertFalse(success.showsProgress)
@@ -460,31 +440,22 @@ final class ProviderProfilesPresentationTests: XCTestCase {
     }
 
     func testValidationAndLastErrorPresentationsControlSectionVisibility() {
-        let emptyValidation = ProviderValidationPresentation(errors: [], preferredLanguages: ["zh-Hans-CN"])
+        let emptyValidation = ProviderValidationPresentation(errors: [])
         XCTAssertFalse(emptyValidation.isVisible)
         XCTAssertEqual(emptyValidation.title, "校验")
 
-        let validation = ProviderValidationPresentation(errors: ["模型不能为空。"], preferredLanguages: ["zh-Hans-CN"])
+        let validation = ProviderValidationPresentation(errors: ["模型不能为空。"])
         XCTAssertTrue(validation.isVisible)
         XCTAssertEqual(validation.messages, ["模型不能为空。"])
 
-        let emptyError = ProviderLastErrorPresentation(message: nil, preferredLanguages: ["zh-Hans-CN"])
+        let emptyError = ProviderLastErrorPresentation(message: nil)
         XCTAssertFalse(emptyError.isVisible)
         XCTAssertNil(emptyError.message)
 
-        let error = ProviderLastErrorPresentation(message: "save failed", preferredLanguages: ["zh-Hans-CN"])
+        let error = ProviderLastErrorPresentation(message: "save failed")
         XCTAssertTrue(error.isVisible)
         XCTAssertEqual(error.title, "最近错误")
         XCTAssertEqual(error.message, "save failed")
-
-        XCTAssertEqual(
-            ProviderValidationPresentation(errors: [], preferredLanguages: ["en-US"]).title,
-            "校验"
-        )
-        XCTAssertEqual(
-            ProviderLastErrorPresentation(message: nil, preferredLanguages: ["en-US"]).title,
-            "最近错误"
-        )
     }
 
     func testOverviewPresentationShowsCheckingStateWhenDiagnosticsStatusIsNil() {
@@ -493,17 +464,12 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             selectedProfileID: nil,
             runtimePreferences: .standard,
             totalLoadedEntryCount: 0,
-            diagnosticsStatus: nil,
-            preferredLanguages: ["zh-Hans-CN"]
+            diagnosticsStatus: nil
         )
 
         XCTAssertEqual(
-            presentation.statusRows.first { $0.label == "输入法" }?.value,
+            presentation.statusRows.first { $0.id == "overview.input" }?.value,
             "正在检查..."
-        )
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.overview.input.checking", localeIdentifier: "en"),
-            "Checking..."
         )
     }
 
@@ -511,58 +477,14 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         var draft = ProviderProfileDraft(profile: ProviderProfileTemplates.defaultProfile(kind: .openAIResponses))
         draft.displayName = "Draft Responses"
 
-        let presentation = ProviderProfileListItemPresentation(
-            unsavedDraft: draft,
-            preferredLanguages: ["zh-Hans-CN"]
-        )
+        let presentation = ProviderProfileListItemPresentation(unsavedDraft: draft)
         XCTAssertEqual(presentation.id, draft.id)
         XCTAssertEqual(presentation.title, "Draft Responses (未保存)")
         XCTAssertEqual(presentation.subtitle, "openai_responses")
 
         draft.displayName = "   "
-        let fallbackPresentation = ProviderProfileListItemPresentation(
-            unsavedDraft: draft,
-            preferredLanguages: ["zh-Hans-CN"]
-        )
+        let fallbackPresentation = ProviderProfileListItemPresentation(unsavedDraft: draft)
         XCTAssertEqual(fallbackPresentation.title, "openai_responses (未保存)")
-        XCTAssertEqual(
-            SettingsLocalization.string("settings.provider.unsavedDraft", localeIdentifier: "en"),
-            "Unsaved"
-        )
-    }
-
-    func testSettingsViewsAvoidEagerInitSyncDiagnosticsAndCrossSectionResets() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let rootViewSource = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/KnowTypeSettingsRootView.swift"),
-            encoding: .utf8
-        )
-        let profilesViewSource = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/ProviderProfilesView.swift"),
-            encoding: .utf8
-        )
-        let preferencePaneSource = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypePreferencePane/KnowTypePreferencePane.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(rootViewSource.contains("runtimePreferencesViewModel: RuntimePreferencesViewModel? = nil"))
-        XCTAssertFalse(rootViewSource.contains("runtimePreferencesViewModel: RuntimePreferencesViewModel = RuntimePreferencesViewModel()"))
-
-        XCTAssertTrue(profilesViewSource.contains("lexiconViewModel: LexiconSettingsViewModel? = nil"))
-        XCTAssertTrue(profilesViewSource.contains("inputModeViewModel: InputModePreferencesViewModel? = nil"))
-        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel"))
-        XCTAssertFalse(profilesViewSource.contains("@State private var status = InstallationDiagnosticsStatus()"))
-        XCTAssertFalse(profilesViewSource.contains("runtimePreferencesViewModel.resetToDefaults()"))
-        XCTAssertFalse(profilesViewSource.contains(".frame(minWidth: 220)"))
-        XCTAssertTrue(profilesViewSource.contains("ProviderProfileListItemPresentation(unsavedDraft: viewModel.draft)"))
-
-        XCTAssertFalse(preferencePaneSource.contains("minWidth: 840"))
-        XCTAssertTrue(preferencePaneSource.contains("width: 668, height: 560"))
-        XCTAssertTrue(preferencePaneSource.contains(".frame(minHeight: 480)"))
     }
 }
 

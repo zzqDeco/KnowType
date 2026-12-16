@@ -67,6 +67,8 @@ public struct InstalledLexiconPackStatus: Sendable, Equatable, Identifiable {
 
 @MainActor
 public final class LexiconSettingsViewModel: ObservableObject {
+    public typealias DirectoryScanner = @Sendable ([URL]) async -> [LexiconDirectoryStatus]
+
     public static let environmentDirectoryKey = TraditionalInputLexiconDirectoryResolver.environmentDirectoryKey
     public static let environmentDirectoriesKey = TraditionalInputLexiconDirectoryResolver.environmentDirectoriesKey
     public static let sampleResourceFileName = "knowtype-sample.tsv"
@@ -81,12 +83,15 @@ public final class LexiconSettingsViewModel: ObservableObject {
     @Published public private(set) var lastRefreshDate: Date?
     @Published public private(set) var lastActionMessage: String?
     @Published public private(set) var isInstallingRecommendedPack: Bool
+    @Published public private(set) var isLoading: Bool
 
     private let directoryURLs: [URL]
     private let fileManager: FileManager
-    private let fileSource: TraditionalInputLexiconFileSource
     private let dateProvider: () -> Date
     private let recommendedPackInstaller: (ManagedLexiconPack, URL, Bool) async throws -> InstalledLexiconPackMetadata
+    private let directoryScanner: DirectoryScanner
+    private var refreshGeneration: UInt64 = 0
+    private var activeRefreshTask: Task<Void, Never>?
 
     public init(
         directoryURLs: [URL] = LexiconSettingsViewModel.defaultLexiconDirectories(),
@@ -99,18 +104,26 @@ public final class LexiconSettingsViewModel: ObservableObject {
                 destinationDirectory: directory,
                 force: force
             )
-        }
+        },
+        directoryScanner: DirectoryScanner? = nil
     ) {
         self.directoryURLs = TraditionalInputLexiconDirectoryResolver.uniqueDirectories(directoryURLs)
         self.fileManager = fileManager
-        self.fileSource = fileSource
         self.dateProvider = dateProvider
         self.recommendedPackInstaller = recommendedPackInstaller
+        self.directoryScanner = directoryScanner ?? { urls in
+            Self.scanDirectories(urls, fileSource: fileSource)
+        }
         self.directories = []
         self.totalLoadedEntryCount = 0
+        self.lastRefreshDate = nil
         self.lastActionMessage = nil
         self.isInstallingRecommendedPack = false
-        refresh()
+        self.isLoading = false
+    }
+
+    deinit {
+        activeRefreshTask?.cancel()
     }
 
     public static func defaultLexiconDirectories(
@@ -123,17 +136,28 @@ public final class LexiconSettingsViewModel: ObservableObject {
         )
     }
 
-    public func refresh() {
-        let snapshots = directoryURLs.map(loadDirectoryStatus)
-        directories = snapshots
-        totalLoadedEntryCount = snapshots.reduce(0) { total, snapshot in
-            total + snapshot.loadedEntryCount
+    public func refreshIfNeeded() async {
+        guard lastRefreshDate == nil else {
+            return
         }
-        lastRefreshDate = dateProvider()
+        if let activeRefreshTask {
+            await activeRefreshTask.value
+            return
+        }
+        await refresh()
+    }
+
+    public func triggerRefresh() {
+        _ = startRefreshTask()
+    }
+
+    public func refresh() async {
+        let task = startRefreshTask()
+        await task.value
     }
 
     @discardableResult
-    public func createMissingDirectories() -> Bool {
+    public func createMissingDirectories() async -> Bool {
         var createdCount = 0
         do {
             for directory in directoryURLs where !isDirectory(directory) {
@@ -146,20 +170,20 @@ public final class LexiconSettingsViewModel: ObservableObject {
                     format: SettingsLocalization.string("settings.lexicon.action.createdDirectories"),
                     createdCount
                 )
-            refresh()
+            await refresh()
             return true
         } catch {
             lastActionMessage = error.localizedDescription
-            refresh()
+            await refresh()
             return false
         }
     }
 
     @discardableResult
-    public func createSampleLexiconResource() -> Bool {
+    public func createSampleLexiconResource() async -> Bool {
         guard let directory = directoryURLs.first else {
             lastActionMessage = SettingsLocalization.string("settings.lexicon.action.noDirectory")
-            refresh()
+            await refresh()
             return false
         }
 
@@ -174,7 +198,7 @@ public final class LexiconSettingsViewModel: ObservableObject {
                     format: SettingsLocalization.string("settings.lexicon.action.sampleExists"),
                     Self.sampleResourceFileName
                 )
-                refresh()
+                await refresh()
                 return true
             }
 
@@ -183,11 +207,11 @@ public final class LexiconSettingsViewModel: ObservableObject {
                 format: SettingsLocalization.string("settings.lexicon.action.sampleCreated"),
                 Self.sampleResourceFileName
             )
-            refresh()
+            await refresh()
             return true
         } catch {
             lastActionMessage = error.localizedDescription
-            refresh()
+            await refresh()
             return false
         }
     }
@@ -199,16 +223,12 @@ public final class LexiconSettingsViewModel: ObservableObject {
         }
         guard let directory = directoryURLs.first else {
             lastActionMessage = SettingsLocalization.string("settings.lexicon.action.noDirectory")
-            refresh()
+            await refresh()
             return false
         }
 
         isInstallingRecommendedPack = true
-        defer {
-            isInstallingRecommendedPack = false
-            refresh()
-        }
-
+        let succeeded: Bool
         do {
             let metadata = try await recommendedPackInstaller(
                 ManagedLexiconPacks.recommended,
@@ -220,15 +240,72 @@ public final class LexiconSettingsViewModel: ObservableObject {
                 metadata.displayName,
                 metadata.entryCount
             )
-            return true
+            succeeded = true
         } catch {
             lastActionMessage = error.localizedDescription
-            return false
+            succeeded = false
+        }
+        isInstallingRecommendedPack = false
+        await refresh()
+        return succeeded
+    }
+
+    private func startRefreshTask() -> Task<Void, Never> {
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        activeRefreshTask?.cancel()
+        isLoading = true
+
+        let urls = directoryURLs
+        let scanner = directoryScanner
+        let task = Task { @MainActor [weak self] in
+            let detachedTask = Task.detached(priority: .utility) {
+                await scanner(urls)
+            }
+            let snapshots = await withTaskCancellationHandler {
+                await detachedTask.value
+            } onCancel: {
+                detachedTask.cancel()
+            }
+            guard let self, generation == self.refreshGeneration else {
+                return
+            }
+            self.activeRefreshTask = nil
+            self.directories = snapshots
+            self.totalLoadedEntryCount = snapshots.reduce(0) { total, snapshot in
+                total + snapshot.loadedEntryCount
+            }
+            self.lastRefreshDate = self.dateProvider()
+            self.isLoading = false
+        }
+        activeRefreshTask = task
+        return task
+    }
+
+    private func isDirectory(_ directory: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+    }
+
+    nonisolated private static func scanDirectories(
+        _ directoryURLs: [URL],
+        fileSource: TraditionalInputLexiconFileSource
+    ) -> [LexiconDirectoryStatus] {
+        let fileManager = FileManager()
+        return directoryURLs.map { directory in
+            loadDirectoryStatus(directory, fileManager: fileManager, fileSource: fileSource)
         }
     }
 
-    private func loadDirectoryStatus(_ directory: URL) -> LexiconDirectoryStatus {
-        guard isDirectory(directory) else {
+    nonisolated private static func loadDirectoryStatus(
+        _ directory: URL,
+        fileManager: FileManager,
+        fileSource: TraditionalInputLexiconFileSource
+    ) -> LexiconDirectoryStatus {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: directory.path, isDirectory: &isDir),
+              isDir.boolValue else {
             return LexiconDirectoryStatus(
                 directory: directory,
                 exists: false,
@@ -243,9 +320,9 @@ public final class LexiconSettingsViewModel: ObservableObject {
         return LexiconDirectoryStatus(
             directory: directory,
             exists: true,
-            resourceFileCount: resourceFileCount(in: directory),
+            resourceFileCount: resourceFileCount(in: directory, fileManager: fileManager),
             loadedEntryCount: catalog.entries.count,
-            installedPacks: installedPackStatuses(in: directory),
+            installedPacks: installedPackStatuses(in: directory, fileManager: fileManager),
             diagnostics: catalog.diagnostics.map { diagnostic in
                 LexiconDiagnosticStatus(
                     resourceID: diagnostic.resourceID,
@@ -255,13 +332,7 @@ public final class LexiconSettingsViewModel: ObservableObject {
         )
     }
 
-    private func isDirectory(_ directory: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        return fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory)
-            && isDirectory.boolValue
-    }
-
-    private func resourceFileCount(in directory: URL) -> Int {
+    nonisolated private static func resourceFileCount(in directory: URL, fileManager: FileManager) -> Int {
         guard let files = try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
@@ -279,7 +350,10 @@ public final class LexiconSettingsViewModel: ObservableObject {
         }.count
     }
 
-    private func installedPackStatuses(in directory: URL) -> [InstalledLexiconPackStatus] {
+    nonisolated private static func installedPackStatuses(
+        in directory: URL,
+        fileManager: FileManager
+    ) -> [InstalledLexiconPackStatus] {
         guard let files = try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],

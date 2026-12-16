@@ -3,6 +3,12 @@ import XCTest
 import KnowTypeCore
 @testable import KnowTypeProviders
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 private struct StubProvider: LLMProvider {
     let providerName = "stub"
 
@@ -495,32 +501,109 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertEqual(store.legacySnapshotURL?.lastPathComponent, "providers.legacy.json")
     }
 
-    func testDefaultProfileStoreRequiresMigrationInsteadOfTreatingLegacyAsEmpty() throws {
+    func testFreshStoreSaveDoesNotCreateLegacyTombstoneFile() throws {
         let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-migration-required-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("provider-profile-fresh-save-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: applicationSupport) }
         let store = try FileProviderProfileStore.defaultStore(
             applicationSupportDirectory: applicationSupport
         )
         let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let legacy = PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        try JSONEncoder().encode(legacy).write(to: legacyURL, options: [.atomic])
+        let profile = ProviderProfileDefaults.openAICompatible()
 
-        XCTAssertThrowsError(try store.loadProfiles()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .migrationRequired(path: legacyURL.path)
-            )
+        let committed = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [profile]
+            return updated
         }
-        XCTAssertThrowsError(try store.transactProfiles(expectedRevision: 0) { $0 }) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .migrationRequired(path: legacyURL.path)
-            )
-        }
+
+        XCTAssertEqual(committed.revision, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+        XCTAssertEqual(store.legacyStorageState(), .absent)
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)
+        let perms = try XCTUnwrap(attrs[.posixPermissions] as? NSNumber).uint16Value & 0o777
+        XCTAssertEqual(perms, 0o600)
     }
 
-    func testLegacyProfileMigrationRekeysCredentialsAndTombstonesOldPath() throws {
+    func testDeletingCanonicalFileResetsToEmptyEvenWithLeftoverLegacyTombstone() throws {
+        let applicationSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-reset-tombstone-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: applicationSupport) }
+        let store = try FileProviderProfileStore.defaultStore(
+            applicationSupportDirectory: applicationSupport
+        )
+        let legacyURL = try XCTUnwrap(store.legacyFileURL)
+
+        _ = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [ProviderProfileDefaults.openAICompatible()]
+            return updated
+        }
+        // Simulate a leftover legacy tombstone from an older install alongside deleted providers.v2.json.
+        try Data(
+            """
+            {
+              "canonicalFile" : "providers.v2.json",
+              "canonicalExpected" : true,
+              "profiles" : [],
+              "schemaVersion" : "migrated-to-providers.v2.json"
+            }
+            """.utf8
+        ).write(to: legacyURL, options: [.atomic])
+        try FileManager.default.removeItem(at: store.fileURL)
+
+        let loaded = try store.loadProfiles()
+        XCTAssertEqual(loaded, ProviderProfilesFile())
+
+        let saved = try store.transactProfiles(expectedRevision: 0) { $0 }
+        XCTAssertEqual(saved.revision, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
+    func testLoadProfilesTransparentlyReadsV1LegacyFileAndFirstSaveMigratesWithBackup() throws {
+        let applicationSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-transparent-v1-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: applicationSupport) }
+        let store = try FileProviderProfileStore.defaultStore(
+            applicationSupportDirectory: applicationSupport
+        )
+        let legacyURL = try XCTUnwrap(store.legacyFileURL)
+        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
+        let profile = ProviderProfile(
+            id: "v1-profile",
+            displayName: "Legacy V1",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://example.com/v1")!,
+            model: "gpt-4.1-mini",
+            isDefault: true
+        )
+        let legacyData = try JSONEncoder().encode(
+            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
+        )
+        try legacyData.write(to: legacyURL, options: [.atomic])
+
+        let loaded = try store.loadProfiles()
+        XCTAssertEqual(loaded.schemaVersion, 1)
+        XCTAssertEqual(loaded.revision, 0)
+        XCTAssertEqual(loaded.profiles, [profile])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
+
+        let committed = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles[0].displayName = "Migrated V2"
+            return updated
+        }
+        XCTAssertEqual(committed.schemaVersion, 2)
+        XCTAssertEqual(committed.revision, 1)
+        XCTAssertEqual(committed.profiles.first?.displayName, "Migrated V2")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL.path))
+        XCTAssertEqual(try Data(contentsOf: snapshotURL), legacyData)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
+    func testLegacyProfileMigrationRekeysCredentialsWritesBackupAndRemovesLegacyFile() throws {
         let applicationSupport = FileManager.default.temporaryDirectory
             .appendingPathComponent("provider-profile-migrate-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: applicationSupport) }
@@ -565,264 +648,8 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
         XCTAssertEqual(try secrets.secret(named: "legacy.secret"), "secret-value")
         XCTAssertEqual(try Data(contentsOf: snapshotURL), legacyData)
-        XCTAssertEqual(store.legacyStorageState(), .tombstone)
-        XCTAssertThrowsError(
-            try JSONDecoder().decode(
-                PreV2ProviderProfilesFile.self,
-                from: Data(contentsOf: legacyURL)
-            )
-        )
-    }
-
-    func testMigrationRecoversInterruptedProvisionalTombstoneFromSnapshot() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-provisional-recovery-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let profile = ProviderProfile(
-            id: "recovered",
-            displayName: "Recovered",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            isDefault: true
-        )
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        )
-        try legacyData.write(to: snapshotURL, options: [.atomic])
-        let claimURL = legacyURL.deletingLastPathComponent().appendingPathComponent(
-            "\(FileProviderProfileStore.legacyConflictFilenamePrefix)interrupted.json"
-        )
-        try legacyData.write(to: claimURL, options: [.atomic])
-        try Data(
-            """
-            {
-              "canonicalFile" : "providers.v2.json",
-              "canonicalExpected" : false,
-              "profiles" : [],
-              "schemaVersion" : "migrated-to-providers.v2.json"
-            }
-            """.utf8
-        ).write(to: legacyURL, options: [.atomic])
-        XCTAssertThrowsError(try store.loadProfiles()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .migrationRequired(path: legacyURL.path)
-            )
-        }
-
-        let result = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-
-        XCTAssertEqual(result.status, .migrated)
-        XCTAssertEqual(result.profileCount, 1)
-        XCTAssertEqual(try store.loadProfiles().profiles.map(\.id), ["recovered"])
-        let tombstone = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(contentsOf: legacyURL)) as? [String: Any]
-        )
-        XCTAssertEqual(tombstone["canonicalExpected"] as? Bool, true)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: claimURL.path))
-    }
-
-    func testMigrationRecoversInterruptedClaimBeforeProvisionalTombstone() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-claim-recovery-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        )
-        let claimURL = legacyURL.deletingLastPathComponent().appendingPathComponent(
-            "\(FileProviderProfileStore.legacyConflictFilenamePrefix)interrupted.json"
-        )
-        try legacyData.write(to: snapshotURL, options: [.atomic])
-        try legacyData.write(to: claimURL, options: [.atomic])
-
-        XCTAssertThrowsError(try store.loadProfiles()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .migrationRequired(path: legacyURL.path)
-            )
-        }
-        let result = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-
-        XCTAssertEqual(result.status, .migrated)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL.path))
-        XCTAssertEqual(store.legacyStorageState(), .tombstone)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: claimURL.path))
-    }
-
-    func testDowngradeRecoversInterruptedProvisionalTombstone() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-provisional-downgrade-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let profile = ProviderProfile(
-            id: "recovered",
-            displayName: "Recovered",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            isDefault: true
-        )
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        )
-        try legacyData.write(to: snapshotURL, options: [.atomic])
-        let claimURL = legacyURL.deletingLastPathComponent().appendingPathComponent(
-            "\(FileProviderProfileStore.legacyConflictFilenamePrefix)interrupted.json"
-        )
-        try legacyData.write(to: claimURL, options: [.atomic])
-        try Data(
-            """
-            {
-              "canonicalFile" : "providers.v2.json",
-              "canonicalExpected" : false,
-              "profiles" : [],
-              "schemaVersion" : "migrated-to-providers.v2.json"
-            }
-            """.utf8
-        ).write(to: legacyURL, options: [.atomic])
-
-        let result = try store.downgradeCanonicalProfilesForLegacyRuntime()
-
-        XCTAssertEqual(
-            result,
-            ProviderProfileStorageDowngradeResult(
-                status: .alreadyLegacy,
-                revision: 0,
-                profileCount: 1
-            )
-        )
-        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: claimURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
-    }
-
-    func testDowngradeRecoversInterruptedClaimBeforeProvisionalTombstone() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-claim-downgrade-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let profile = ProviderProfile(
-            id: "recovered",
-            displayName: "Recovered",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            isDefault: true
-        )
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        )
-        try legacyData.write(to: snapshotURL, options: [.atomic])
-        let claimURL = legacyURL.deletingLastPathComponent().appendingPathComponent(
-            "\(FileProviderProfileStore.legacyConflictFilenamePrefix)interrupted.json"
-        )
-        try legacyData.write(to: claimURL, options: [.atomic])
-
-        let result = try store.downgradeCanonicalProfilesForLegacyRuntime()
-
-        XCTAssertEqual(result.profileCount, 1)
-        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: claimURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
-    }
-
-    func testMigrationRejectsSnapshotWithoutMatchingInterruptedClaim() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-unproven-recovery-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        )
-        try legacyData.write(to: snapshotURL, options: [.atomic])
-
-        XCTAssertThrowsError(try store.loadProfiles()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .migrationRequired(path: legacyURL.path)
-            )
-        }
-        XCTAssertThrowsError(
-            try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        ) { error in
-            XCTAssertEqual(error as? ProviderProfileStoreError, .migrationRollbackFailed)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
+        XCTAssertEqual(store.legacyStorageState(), .absent)
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
-        XCTAssertEqual(try Data(contentsOf: snapshotURL), legacyData)
-    }
-
-    func testMigrationDoesNotOverwriteWriterPayloadArrivingDuringCutover() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-cutover-writer-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let directory = applicationSupport.appendingPathComponent("KnowType", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let legacyURL = directory.appendingPathComponent(FileProviderProfileStore.legacyFilename)
-        let initialData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        )
-        let lateWriterProfile = ProviderProfile(
-            id: "late",
-            displayName: "Late writer",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://late.example.com/v1")!,
-            model: "late-model",
-            isDefault: true
-        )
-        let lateWriterData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [lateWriterProfile])
-        )
-        try initialData.write(to: legacyURL, options: [.atomic])
-        let store = FileProviderProfileStore(
-            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
-            legacyFileURL: legacyURL,
-            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
-            migrationCutoverHook: {
-                try lateWriterData.write(to: legacyURL, options: [.atomic])
-            }
-        )
-
-        XCTAssertThrowsError(try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .legacyChangedDuringMigration(path: legacyURL.path)
-            )
-        }
-        XCTAssertEqual(try Data(contentsOf: legacyURL), lateWriterData)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-        let conflictURLs = try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ).filter {
-            $0.lastPathComponent.hasPrefix(FileProviderProfileStore.legacyConflictFilenamePrefix)
-        }
-        XCTAssertEqual(conflictURLs.count, 1)
-        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(conflictURLs.first)), initialData)
     }
 
     func testLegacyMigrationRollbackRestoresMetadataBeforeRemovingNewCredential() throws {
@@ -942,7 +769,7 @@ final class ProviderProfileTests: XCTestCase {
             )
         }
         XCTAssertEqual(try store.loadProfiles().revision, 2)
-        XCTAssertEqual(store.legacyStorageState(), .tombstone)
+        XCTAssertEqual(store.legacyStorageState(), .absent)
     }
 
     func testLegacyNumericV2WithoutRevisionStillMigrates() throws {
@@ -961,65 +788,6 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertEqual(result.status, .migrated)
         XCTAssertEqual(result.revision, 1)
         XCTAssertEqual(try store.loadProfiles().revision, 1)
-    }
-
-    func testLegacyWriterAfterCutoverCannotChangeCanonicalProfilesOrCredential() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-old-writer-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let original = ProviderProfile(
-            id: "profile-a",
-            displayName: "Canonical",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model-a",
-            secretName: "legacy.secret",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [original])
-        ).write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: ["legacy.secret": "secret-value"])
-        _ = try store.migrateLegacyProfiles(
-            secretStore: secrets,
-            credentialReferenceGenerator: { "new.\($0)" }
-        )
-        let canonical = try store.loadProfiles()
-
-        var overwritten = original
-        overwritten.displayName = "Stale writer"
-        overwritten.model = "model-stale"
-        let staleWriterData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [overwritten])
-        )
-        try staleWriterData.write(to: legacyURL, options: [.atomic])
-        try secrets.deleteSecret(named: "legacy.secret")
-
-        XCTAssertEqual(try store.loadProfiles(), canonical)
-        XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
-        XCTAssertThrowsError(
-            try store.transactProfiles(expectedRevision: canonical.revision) { $0 }
-        ) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .legacyWriterDetected(path: legacyURL.path)
-            )
-        }
-
-        XCTAssertThrowsError(try store.migrateLegacyProfiles(secretStore: secrets)) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .legacyWriterDetected(path: legacyURL.path)
-            )
-        }
-        XCTAssertEqual(try store.loadProfiles(), canonical)
-        XCTAssertEqual(try Data(contentsOf: legacyURL), staleWriterData)
-        XCTAssertEqual(store.legacyStorageState(), .configuration)
-        XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
     }
 
     func testCanonicalProfilesDowngradePreservesCurrentProfilesForLegacyRuntime() throws {
@@ -1074,124 +842,6 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertEqual(decoded.profiles.first?.displayName, "Current")
         XCTAssertEqual(decoded.profiles.first?.secretName, "new.profile-a")
         XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
-    }
-
-    func testCanonicalProfilesDowngradeRejectsLateLegacyWriter() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-downgrade-late-writer-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let staleWriterData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        )
-        try staleWriterData.write(to: legacyURL, options: [.atomic])
-        _ = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        try staleWriterData.write(to: legacyURL, options: [.atomic])
-
-        XCTAssertThrowsError(try store.downgradeCanonicalProfilesForLegacyRuntime()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .legacyWriterDetected(path: legacyURL.path)
-            )
-        }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL.path))
-        XCTAssertEqual(try Data(contentsOf: legacyURL), staleWriterData)
-    }
-
-    func testCanonicalProfilesDowngradePreservesWriterArrivingDuringCutover() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-downgrade-cutover-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let initialStore = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(initialStore.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(initialStore.legacySnapshotURL)
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        ).write(to: legacyURL, options: [.atomic])
-        _ = try initialStore.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        let lateWriterProfile = ProviderProfile(
-            id: "late",
-            displayName: "Late writer",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://late.example.com/v1")!,
-            model: "late-model",
-            isDefault: true
-        )
-        let lateWriterData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [lateWriterProfile])
-        )
-        let store = FileProviderProfileStore(
-            fileURL: initialStore.fileURL,
-            legacyFileURL: legacyURL,
-            legacySnapshotURL: snapshotURL,
-            migrationCutoverHook: {
-                try lateWriterData.write(to: legacyURL, options: [.atomic])
-            }
-        )
-
-        XCTAssertThrowsError(try store.downgradeCanonicalProfilesForLegacyRuntime()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .legacyChangedDuringMigration(path: legacyURL.path)
-            )
-        }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL.path))
-        XCTAssertEqual(try Data(contentsOf: legacyURL), lateWriterData)
-    }
-
-    func testTransactionDoesNotOverwriteWriterPayloadArrivingBeforeTombstoneCheck() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-transaction-writer-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let initialStore = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(initialStore.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(initialStore.legacySnapshotURL)
-        let original = ProviderProfile(
-            id: "canonical",
-            displayName: "Canonical",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [original])
-        ).write(to: legacyURL, options: [.atomic])
-        _ = try initialStore.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        let canonicalBefore = try initialStore.loadProfiles()
-        let lateWriterData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        )
-        let store = FileProviderProfileStore(
-            fileURL: initialStore.fileURL,
-            legacyFileURL: legacyURL,
-            legacySnapshotURL: snapshotURL,
-            migrationCutoverHook: {
-                try lateWriterData.write(to: legacyURL, options: [.atomic])
-            }
-        )
-
-        XCTAssertThrowsError(
-            try store.transactProfiles(expectedRevision: canonicalBefore.revision) { current in
-                var updated = current
-                updated.profiles[0].displayName = "Should roll back"
-                return updated
-            }
-        ) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .legacyWriterDetected(path: legacyURL.path)
-            )
-        }
-        XCTAssertEqual(try initialStore.loadProfiles(), canonicalBefore)
-        XCTAssertEqual(try Data(contentsOf: legacyURL), lateWriterData)
     }
 
     func testMigrationClearsMissingCredentialReference() throws {
@@ -1361,103 +1011,205 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertEqual(try store.loadProfiles().profiles.first?.id, "c")
     }
 
-    func testMigrationRollbackFailureRetainsNewCredential() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-rollback-failure-\(UUID().uuidString)", isDirectory: true)
-        let canonicalDirectory = root.appendingPathComponent("canonical", isDirectory: true)
-        let legacyDirectory = root.appendingPathComponent("legacy", isDirectory: true)
-        try FileManager.default.createDirectory(at: canonicalDirectory, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: canonicalDirectory.path)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: legacyDirectory.path)
-            try? FileManager.default.removeItem(at: root)
-        }
-        let legacyURL = legacyDirectory.appendingPathComponent("providers.json")
-        let profile = ProviderProfile(
-            id: "a",
-            displayName: "A",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            secretName: "legacy.a",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        ).write(to: legacyURL, options: [.atomic])
+    func testBackupCorruptFileAndResetMovesCorruptFileToRestrictedBackupAndWritesDefaults() throws {
+        let applicationSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-corrupt-reset-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: applicationSupport) }
+        let signal = RecordingProviderProfileRevisionSignal()
+        let directory = applicationSupport.appendingPathComponent("KnowType", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let store = FileProviderProfileStore(
-            fileURL: canonicalDirectory.appendingPathComponent("providers.v2.json"),
-            legacyFileURL: legacyURL,
-            legacySnapshotURL: canonicalDirectory.appendingPathComponent("providers.legacy.json"),
-            migrationCutoverHook: {
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: 0o400],
-                    ofItemAtPath: legacyURL.path
-                )
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: 0o500],
-                    ofItemAtPath: canonicalDirectory.path
-                )
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: 0o500],
-                    ofItemAtPath: legacyDirectory.path
-                )
-            }
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            legacyFileURL: directory.appendingPathComponent(FileProviderProfileStore.legacyFilename),
+            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
+            revisionSignal: signal
         )
-        let secrets = InMemorySecretStore(values: ["legacy.a": "secret-value"])
+        let corruptBytes = Data("{not valid json".utf8)
+        try corruptBytes.write(to: store.fileURL, options: [.atomic])
 
+        XCTAssertThrowsError(try store.loadProfiles())
+
+        let fixedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T15:30:00Z"))
+        let expectedTimeFloor = UInt64(Int64(fixedDate.timeIntervalSince1970))
+        let defaults = ProviderProfileTemplates.defaultProfiles()
+        let outcome = try store.backupCorruptFileAndReset(to: defaults, timestamp: fixedDate)
+        let backupURL = try XCTUnwrap(outcome.backupURL)
+
+        XCTAssertEqual(backupURL.lastPathComponent, "providers.v2.json.corrupt.20261216T153000Z.bak")
+        XCTAssertEqual(try Data(contentsOf: backupURL), corruptBytes)
+        let backupAttrs = try FileManager.default.attributesOfItem(atPath: backupURL.path)
+        let backupPerms = try XCTUnwrap(backupAttrs[.posixPermissions] as? NSNumber).uint16Value & 0o777
+        XCTAssertEqual(backupPerms, 0o600)
+
+        let reloaded = try store.loadProfiles()
+        XCTAssertEqual(reloaded.schemaVersion, 2)
+        XCTAssertEqual(reloaded.revision, expectedTimeFloor)
+        XCTAssertGreaterThan(reloaded.revision, 1)
+        XCTAssertEqual(reloaded.profiles, defaults)
+        XCTAssertEqual(signal.revisions, [expectedTimeFloor])
+    }
+
+    func testBackupCorruptFileAndResetProducesMonotonicRevisionForExtractableAndGarbageFiles() throws {
+        let applicationSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-corrupt-monotonic-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: applicationSupport) }
+        let signal = RecordingProviderProfileRevisionSignal()
+        let directory = applicationSupport.appendingPathComponent("KnowType", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            legacyFileURL: directory.appendingPathComponent(FileProviderProfileStore.legacyFilename),
+            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
+            revisionSignal: signal
+        )
+        let fixedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T15:30:00Z"))
+        let timeFloor = UInt64(Int64(fixedDate.timeIntervalSince1970))
+        let defaults = ProviderProfileTemplates.defaultProfiles()
+
+        // 1. Totally garbage non-UTF8 bytes after normal prior revision N = 50:
+        //    timeFloor still produces a revision strictly greater than N.
+        let garbageBytes = Data([0xFF, 0xFE, 0x00, 0x42, 0x7B])
+        try garbageBytes.write(to: store.fileURL, options: [.atomic])
+        let garbageReset = try store.backupCorruptFileAndReset(to: defaults, timestamp: fixedDate)
+        XCTAssertEqual(garbageReset.file.revision, timeFloor)
+        XCTAssertGreaterThan(garbageReset.file.revision, 50)
+
+        // 2. Same-second repeated reset with minimumRevision advances strictly beyond prior reset.
+        try garbageBytes.write(to: store.fileURL, options: [.atomic])
+        let secondReset = try store.backupCorruptFileAndReset(
+            to: defaults,
+            minimumRevision: garbageReset.file.revision,
+            timestamp: fixedDate
+        )
+        XCTAssertEqual(secondReset.file.revision, timeFloor + 1)
+
+        // 3. Corrupt JSON containing an extractable revision higher than timeFloor advances beyond it.
+        let highRevision: UInt64 = timeFloor + 500_000
+        let truncatedCorruptJSON = Data("{\"schemaVersion\":2,\"revision\": \(highRevision), \"profiles\":[{".utf8)
+        try truncatedCorruptJSON.write(to: store.fileURL, options: [.atomic])
+        let extractedReset = try store.backupCorruptFileAndReset(to: defaults, timestamp: fixedDate)
+        XCTAssertEqual(extractedReset.file.revision, highRevision + 1)
+        XCTAssertEqual(try store.loadProfiles().revision, highRevision + 1)
+
+        // 4. Overflow guard throws revisionOverflow before moving the corrupt file.
+        try garbageBytes.write(to: store.fileURL, options: [.atomic])
         XCTAssertThrowsError(
-            try store.migrateLegacyProfiles(
-                secretStore: secrets,
-                credentialReferenceGenerator: { "new.\($0)" }
+            try store.backupCorruptFileAndReset(
+                to: defaults,
+                minimumRevision: UInt64.max,
+                timestamp: fixedDate
             )
         ) { error in
-            XCTAssertEqual(error as? ProviderProfileStoreError, .migrationRollbackFailed)
+            XCTAssertEqual(error as? ProviderProfileStoreError, .revisionOverflow)
         }
-        XCTAssertEqual(try secrets.secret(named: "new.a"), "secret-value")
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), garbageBytes)
+        XCTAssertEqual(signal.revisions, [timeFloor, timeFloor + 1, highRevision + 1])
     }
 
-    func testMissingCanonicalAfterCompletedMigrationFailsClosed() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-missing-canonical-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        ).write(to: legacyURL, options: [.atomic])
-        _ = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        try FileManager.default.removeItem(at: store.fileURL)
+    func testDeleteSecretIfUnreferencedSkipsDeletionWhenPersistedStoreReferencesSecret() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-delete-secret-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
 
-        XCTAssertThrowsError(try store.loadProfiles()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .canonicalFileMissing(path: store.fileURL.path)
-            )
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let secretName = "knowtype.provider.work.apiKey"
+        let secrets = InMemorySecretStore(values: [secretName: "sk-replacement"])
+        let referenced = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+
+        _ = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [referenced]
+            return updated
         }
+
+        // Still referenced on disk: must NOT delete.
+        try store.deleteSecretIfUnreferenced(secretName, from: secrets)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-replacement")
+
+        // Once unreferenced on disk: deletes cleanly under the store lock.
+        _ = try store.transactProfiles(expectedRevision: 1) { current in
+            var updated = current
+            updated.profiles = [
+                ProviderProfile(
+                    id: "work",
+                    displayName: "Work",
+                    kind: .ollamaNative,
+                    baseURL: URL(string: "http://localhost:11434")!,
+                    model: "llama3.2",
+                    secretName: nil,
+                    isDefault: true
+                )
+            ]
+            return updated
+        }
+
+        try store.deleteSecretIfUnreferenced(secretName, from: secrets)
+        XCTAssertNil(try secrets.secret(named: secretName))
     }
 
-    func testMissingCanonicalAfterFreshStoreSaveFailsClosed() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-fresh-missing-canonical-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let initial = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        XCTAssertEqual(initial.status, .noLegacyConfiguration)
-        _ = try store.transactProfiles(expectedRevision: 0) { $0 }
-        try FileManager.default.removeItem(at: store.fileURL)
-
-        XCTAssertThrowsError(try store.loadProfiles()) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .canonicalFileMissing(path: store.fileURL.path)
-            )
+    func testTransactProfilesOnCommitFailureRunsWhenDiskWriteFails() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-commit-failure-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
         }
+
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+
+        var failureCallbackCount = 0
+        _ = try store.transactProfiles(
+            expectedRevision: 0,
+            { current in
+                var updated = current
+                updated.profiles = [initial]
+                return updated
+            },
+            onCommitFailure: {
+                failureCallbackCount += 1
+            }
+        )
+        XCTAssertEqual(failureCallbackCount, 0)
+
+        // Lock file exists with 0600, so flock(LOCK_EX) succeeds, while 0500 directory blocks temp file creation.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        XCTAssertThrowsError(
+            try store.transactProfiles(
+                expectedRevision: 1,
+                { current in
+                    var updated = current
+                    updated.profiles[0].displayName = "Should Fail"
+                    return updated
+                },
+                onCommitFailure: {
+                    failureCallbackCount += 1
+                }
+            )
+        )
+        XCTAssertEqual(failureCallbackCount, 1)
     }
 
     func testInMemorySecretStoreSupportsMutation() throws {
@@ -1617,6 +1369,126 @@ final class ProviderProfileTests: XCTestCase {
         )
 
         XCTAssertNil(loader.loadDefaultProvider())
+    }
+
+    func testRuntimeLoaderReturnsNilForExplicitlyEmptiedStoreWithNonZeroRevision() throws {
+        let uninitialized = ProviderProfilesFile()
+        let explicitlyEmptied = ProviderProfilesFile(
+            schemaVersion: ProviderProfilesFile.currentSchemaVersion,
+            revision: 3,
+            profiles: []
+        )
+        XCTAssertTrue(uninitialized.isUninitializedEmpty)
+        XCTAssertFalse(explicitlyEmptied.isUninitializedEmpty)
+
+        let loader = ProviderRuntimeLoader(
+            profileStore: StubProfileStore(result: .success(explicitlyEmptied)),
+            secretStore: DictionarySecretStore(values: [:]),
+            loadDefaultsWhenEmpty: true,
+            providerBuilder: { _ in
+                XCTFail("Provider builder must not seed defaults for an explicitly emptied store")
+                return StubProvider()
+            }
+        )
+
+        let runtime = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        XCTAssertEqual(runtime.revision, 3)
+        XCTAssertNil(runtime.provider)
+    }
+
+    func testRuntimeLoaderReadsMetadataAndSecretUnderSameSharedLock() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-runtime-shared-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let secretName = "knowtype.provider.work.apiKey"
+        let backingSecrets = InMemorySecretStore(values: [secretName: "sk-old"])
+        let oldURL = URL(string: "https://old.example.com/v1")!
+        let newURL = URL(string: "https://new.example.com/v1")!
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: oldURL,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        _ = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [initial]
+            return updated
+        }
+
+        let writerStarted = DispatchSemaphore(value: 0)
+        let writerEnteredLock = DispatchSemaphore(value: 0)
+        let writerFinished = DispatchSemaphore(value: 0)
+        var nonBlockingExclusiveLockBlocked = false
+        var writerBlockedDuringSecretLookup = false
+        var hasTriggeredConcurrentWriter = false
+
+        let probingSecrets = HookedSecretStore(base: backingSecrets) {
+            // 1. Verify flock(LOCK_SH) is actively held on store.lockFileURL during secret resolution.
+            let fd = open(store.lockFileURL.path, O_RDONLY | O_CLOEXEC)
+            if fd >= 0 {
+                let lockResult = flock(fd, LOCK_EX | LOCK_NB)
+                if lockResult != 0 && errno == EWOULDBLOCK {
+                    nonBlockingExclusiveLockBlocked = true
+                } else if lockResult == 0 {
+                    _ = flock(fd, LOCK_UN)
+                }
+                _ = close(fd)
+            }
+
+            // 2. Launch a concurrent transactProfiles writer updating both baseURL and Keychain key;
+            //    it MUST block until the reader's shared lock is released.
+            if !hasTriggeredConcurrentWriter {
+                hasTriggeredConcurrentWriter = true
+                DispatchQueue.global(qos: .userInitiated).async {
+                    writerStarted.signal()
+                    _ = try? store.transactProfiles(expectedRevision: 1) { current in
+                        writerEnteredLock.signal()
+                        try backingSecrets.setSecret("sk-new", named: secretName)
+                        var updated = current
+                        updated.profiles[0].baseURL = newURL
+                        return updated
+                    }
+                    writerFinished.signal()
+                }
+                _ = writerStarted.wait(timeout: .now() + .seconds(2))
+                writerBlockedDuringSecretLookup =
+                    writerEnteredLock.wait(timeout: .now() + .milliseconds(40)) == .timedOut
+            }
+        }
+
+        let capture = ConfigurationCapture()
+        let loader = ProviderRuntimeLoader(
+            profileStore: store,
+            secretStore: probingSecrets,
+            providerBuilder: { configuration in
+                capture.append(configuration)
+                return StubProvider()
+            }
+        )
+
+        let firstRuntime = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        XCTAssertTrue(nonBlockingExclusiveLockBlocked)
+        XCTAssertTrue(writerBlockedDuringSecretLookup)
+        XCTAssertEqual(firstRuntime.revision, 1)
+        XCTAssertEqual(capture.configurations.last?.baseURL, oldURL)
+        XCTAssertEqual(capture.configurations.last?.apiKey, "sk-old")
+
+        // Once the reader releases LOCK_SH, the concurrent writer commits cleanly.
+        XCTAssertEqual(writerFinished.wait(timeout: .now() + .seconds(5)), .success)
+
+        let secondRuntime = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        XCTAssertEqual(secondRuntime.revision, 2)
+        XCTAssertEqual(capture.configurations.last?.baseURL, newURL)
+        XCTAssertEqual(capture.configurations.last?.apiKey, "sk-new")
     }
 
     func testRuntimeLoaderReturnsNilWhenNoDefaultProfileExists() throws {
@@ -1881,69 +1753,12 @@ final class ProviderProfileTests: XCTestCase {
 
         _ = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
 
-        for url in [store.fileURL, snapshotURL, legacyURL] {
+        for url in [store.fileURL, snapshotURL] {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             let perms = try XCTUnwrap(attrs[.posixPermissions] as? NSNumber).uint16Value & 0o777
             XCTAssertEqual(perms, 0o600, "Expected 0600 permissions for \(url.lastPathComponent)")
         }
-    }
-
-    func testPostCommitCleanupFailureDoesNotRollbackMigrationOrDowngrade() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-postcommit-\(UUID().uuidString)", isDirectory: true)
-        let directory = root.appendingPathComponent("KnowType", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let canonicalURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
-        let legacyURL = directory.appendingPathComponent(FileProviderProfileStore.legacyFilename)
-        let snapshotURL = directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename)
-        let profile = ProviderProfile(
-            id: "kept",
-            displayName: "Kept",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        ).write(to: legacyURL, options: [.atomic])
-
-        // Delete the provisional claim file during cutover so post-commit finishLegacyFilePreparation
-        // sees ENOENT; migration must still succeed and NEVER roll back providers.v2.json!
-        let migrateStore = FileProviderProfileStore(
-            fileURL: canonicalURL,
-            legacyFileURL: legacyURL,
-            legacySnapshotURL: snapshotURL,
-            migrationCutoverHook: {
-                let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                for item in items where item.lastPathComponent.hasPrefix(FileProviderProfileStore.legacyConflictFilenamePrefix) {
-                    try FileManager.default.removeItem(at: item)
-                }
-            }
-        )
-        let migrationResult = try migrateStore.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        XCTAssertEqual(migrationResult.status, .migrated)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalURL.path))
-        XCTAssertEqual(try migrateStore.loadProfiles().profiles.map(\.id), ["kept"])
-
-        // Same for downgrade: deleting the claim file during cutover must NOT trigger rollback.
-        let downgradeStore = FileProviderProfileStore(
-            fileURL: canonicalURL,
-            legacyFileURL: legacyURL,
-            legacySnapshotURL: snapshotURL,
-            migrationCutoverHook: {
-                let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                for item in items where item.lastPathComponent.hasPrefix(FileProviderProfileStore.legacyConflictFilenamePrefix) {
-                    try FileManager.default.removeItem(at: item)
-                }
-            }
-        )
-        let downgradeResult = try downgradeStore.downgradeCanonicalProfilesForLegacyRuntime()
-        XCTAssertEqual(downgradeResult.status, .downgraded)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalURL.path))
-        XCTAssertEqual(downgradeStore.legacyStorageState(), .configuration)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
     }
 
     func testDistributedRevisionSignalValidatedRevisionRejectsBooleansFloatsAndNegatives() {
@@ -2131,6 +1946,29 @@ private final class RecordingProviderProfileRevisionSignal: ProviderProfileRevis
         lock.lock()
         values.append(revision)
         lock.unlock()
+    }
+}
+
+private final class HookedSecretStore: SecretStore, @unchecked Sendable {
+    private let base: any SecretStore
+    private let onBeforeSecretRead: () -> Void
+
+    init(base: any SecretStore, onBeforeSecretRead: @escaping () -> Void) {
+        self.base = base
+        self.onBeforeSecretRead = onBeforeSecretRead
+    }
+
+    func secret(named name: String) throws -> String? {
+        onBeforeSecretRead()
+        return try base.secret(named: name)
+    }
+
+    func setSecret(_ value: String, named name: String) throws {
+        try base.setSecret(value, named: name)
+    }
+
+    func deleteSecret(named name: String) throws {
+        try base.deleteSecret(named: name)
     }
 }
 

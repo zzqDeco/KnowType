@@ -1,21 +1,20 @@
 # SettingsLocalization
 
-`SettingsLocalization` owns settings-facing localized string lookup for
+`SettingsLocalization` owns settings-facing Simplified Chinese string lookup for
 `KnowTypeSettingsUI` and the input-method settings menu.
 
 ## Responsibility
 
-- Resolve settings copy from the bundled `Localizable.strings` resources.
-- Default normal UI lookup to Simplified Chinese by checking `zh-Hans` before
-  system preferred languages.
-- Preserve explicit English lookup through `localeIdentifier: "en"` or
-  region-specific English identifiers such as `en-US`.
-- Fall back from missing Simplified Chinese keys to English, then to the key.
+- Resolve settings copy directly from the bundled `zh-Hans.lproj/Localizable.strings`
+  resource inside `KnowType_KnowTypeSettingsUI.bundle`.
+- Fall back to the lookup key itself if a key is missing or the resource bundle
+  cannot be located.
 
 ## Boundaries
 
-- This type does not choose input-source display names; those stay in
-  InputMethodKit bundle resources.
+- Settings UI is Simplified Chinese only (`en.lproj` is removed).
+- This type does not choose macOS input-source display names; those stay in
+  InputMethodKit `Resources/InputMethod/*.lproj/InfoPlist.strings`.
 - Provider output, system errors, and external diagnostic text are not
   translated here.
 - Settings views should consume keys through this helper instead of hard-coding
