@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 #if canImport(AppKit)
@@ -135,6 +134,7 @@ final class CandidatePanelWindowController: CandidatePanelContentInteractionHand
 
         let renderModel = CandidatePanelRenderer(locale: locale).render(
             windowState.viewModel,
+            rowList: state.cachedRowList,
             selected: windowState.selection,
             paging: windowState.paging
         )
@@ -326,8 +326,8 @@ final class CachingCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
     private let base: any CandidatePanelTextMeasuring
     private var textWidthCache: [TextWidthKey: CGFloat] = [:]
     private var textWidthOrder: [TextWidthKey] = []
-    private var shortcutWidthCache: [SHA256.Digest: CGFloat] = [:]
-    private var shortcutWidthOrder: [SHA256.Digest] = []
+    private var shortcutWidthCache: [String: CGFloat] = [:]
+    private var shortcutWidthOrder: [String] = []
 
     convenience init(appearance: CandidatePanelAppearance = .native) {
         self.init(base: AppKitCandidatePanelTextMeasurer(appearance: appearance))
@@ -347,7 +347,7 @@ final class CachingCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
 
     func textWidth(for row: CandidatePanelRenderRow) -> CGFloat {
         let key = TextWidthKey(
-            textDigest: SHA256.hash(data: Data(row.text.utf8)),
+            text: row.text,
             role: row.visualRole
         )
         if let width = textWidthCache[key] {
@@ -364,8 +364,7 @@ final class CachingCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
     }
 
     func shortcutWidth(for label: String) -> CGFloat {
-        let key = SHA256.hash(data: Data(label.utf8))
-        if let width = shortcutWidthCache[key] {
+        if let width = shortcutWidthCache[label] {
             return width
         }
         let width = base.shortcutWidth(for: label)
@@ -373,14 +372,14 @@ final class CachingCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
             let evicted = shortcutWidthOrder.removeFirst()
             shortcutWidthCache.removeValue(forKey: evicted)
         }
-        shortcutWidthCache[key] = width
-        shortcutWidthOrder.append(key)
+        shortcutWidthCache[label] = width
+        shortcutWidthOrder.append(label)
         return width
     }
 }
 
 private struct TextWidthKey: Hashable {
-    var textDigest: SHA256.Digest
+    var text: String
     var role: CandidatePanelVisualRole
 }
 

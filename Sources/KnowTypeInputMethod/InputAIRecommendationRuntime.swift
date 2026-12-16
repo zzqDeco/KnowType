@@ -97,6 +97,14 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
         return body()
     }
 
+    func tryAcquireStateLockForTesting() -> Bool {
+        guard stateLock.try() else {
+            return false
+        }
+        stateLock.unlock()
+        return true
+    }
+
     @discardableResult
     func schedule(
         context: InputAIRecommendationRuntimeContext,
@@ -255,89 +263,92 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
 
     @MainActor
     private func finishTransport(work: Work, state result: AIRecommendationState, elapsedMilliseconds: Int) {
-        withStateLock {
+        let snapshot = work.currentSnapshot()
+        let stateToPublish: AIRecommendationState? = withStateLock {
             let ownsActiveRequest = activeWork?.requestID == work.requestID
             if ownsActiveRequest {
                 transportTask = nil
             }
             let isCurrent = ownsActiveRequest && generation == work.generation
             if case .stale = result {
-                finishStaleTransport(
+                return finishStaleTransportLocked(
                     work: work,
                     elapsedMilliseconds: elapsedMilliseconds,
                     reason: "provider_generation_changed",
                     publishIdle: true
                 )
-                return
             }
-            guard isCurrent, let snapshot = work.currentSnapshot() else {
-                let staleReason = (ownsActiveRequest || activeWork == nil || work.currentSnapshot() == nil)
+            guard isCurrent, let snapshot else {
+                let staleReason = (ownsActiveRequest || activeWork == nil || snapshot == nil)
                     ? "coordinator_released"
                     : "request_inactive"
-                finishStaleTransport(
+                return finishStaleTransportLocked(
                     work: work,
                     elapsedMilliseconds: elapsedMilliseconds,
                     reason: staleReason,
                     publishIdle: false
                 )
-                return
             }
             guard snapshot.compositionID == work.context.compositionID,
                   snapshot.rawRevision == work.context.rawRevision,
                   snapshot.rawInput == work.context.rawInput else {
-                finishStaleTransport(
+                return finishStaleTransportLocked(
                     work: work,
                     elapsedMilliseconds: elapsedMilliseconds,
                     reason: "snapshot_mismatch",
                     publishIdle: false
                 )
-                return
             }
             activeWork = nil
+            let publishState: AIRecommendationState?
             if work.context.isProviderAvailabilityProbe,
                !Self.shouldApplyProviderAvailabilityProbeState(result) {
                 record(.stateApplied, requestID: work.requestID, context: work.context, elapsedMilliseconds: elapsedMilliseconds, reason: "availability_probe_suppressed_\(Self.diagnosticReason(for: result))")
+                publishState = nil
             } else {
                 record(.stateApplied, requestID: work.requestID, context: work.context, elapsedMilliseconds: elapsedMilliseconds, reason: Self.diagnosticReason(for: result))
-                work.onStateChange(result)
+                publishState = result
             }
             dispatchTrailingIfNeeded()
+            return publishState
+        }
+        if let stateToPublish {
+            work.onStateChange(stateToPublish)
         }
     }
 
     @MainActor
-    private func finishStaleTransport(
+    private func finishStaleTransportLocked(
         work: Work,
         elapsedMilliseconds: Int,
         reason: String,
         publishIdle: Bool
-    ) {
-        withStateLock {
-            let ownsActiveRequest = activeWork?.requestID == work.requestID
-            let ownsCurrentPublishSlot = ownsActiveRequest && generation == work.generation
-            let hasTrailingWork = trailingWork != nil
-            if ownsActiveRequest {
-                activeWork = nil
-            }
-            record(
-                .staleResultDropped,
-                requestID: work.requestID,
-                context: work.context,
-                elapsedMilliseconds: elapsedMilliseconds,
-                reason: reason
-            )
-            guard ownsActiveRequest else {
-                return
-            }
-            if hasTrailingWork {
-                dispatchTrailingIfNeeded()
-            } else {
-                state = activeWork == nil ? .idle : state
-                if publishIdle, ownsCurrentPublishSlot, !work.context.isProviderAvailabilityProbe {
-                    work.onStateChange(.idle)
-                }
-            }
+    ) -> AIRecommendationState? {
+        let ownsActiveRequest = activeWork?.requestID == work.requestID
+        let ownsCurrentPublishSlot = ownsActiveRequest && generation == work.generation
+        let hasTrailingWork = trailingWork != nil
+        if ownsActiveRequest {
+            activeWork = nil
         }
+        record(
+            .staleResultDropped,
+            requestID: work.requestID,
+            context: work.context,
+            elapsedMilliseconds: elapsedMilliseconds,
+            reason: reason
+        )
+        guard ownsActiveRequest else {
+            return nil
+        }
+        if hasTrailingWork {
+            dispatchTrailingIfNeeded()
+            return nil
+        }
+        state = activeWork == nil ? .idle : state
+        if publishIdle, ownsCurrentPublishSlot, !work.context.isProviderAvailabilityProbe {
+            return .idle
+        }
+        return nil
     }
 
     @MainActor

@@ -81,7 +81,10 @@ and publishes matching `AIRecommendationState` updates back to the coordinator.
 - Mutable runtime state (`state`, `generation`, `activeWork`, `trailingWork`,
   `deferredTask`, and `transportTask`) is synchronized with a recursive lock so
   background debounce/transport tasks and `@MainActor` callbacks cannot race
-  with synchronous `schedule` or `reset` calls.
+  with synchronous `schedule` or `reset` calls. Both `finishTransport` and
+  `finishStaleTransport` read `work.currentSnapshot()` before acquiring
+  `stateLock` and release `stateLock` BEFORE invoking `work.onStateChange(...)`
+  so `@MainActor`, IMK, and AX callbacks never execute while holding the lock.
 - A provider-generation `.stale` result clears its own pending UI slot to
   `.idle` only when it still owns the active request, no trailing work is
   queued, and the request is not an availability probe.

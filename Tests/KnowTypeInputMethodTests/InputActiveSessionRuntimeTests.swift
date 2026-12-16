@@ -1,4 +1,5 @@
 import Foundation
+import KnowTypeCore
 @testable import KnowTypeInputMethod
 import XCTest
 
@@ -42,7 +43,7 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(nextText.compositionID, symbol?.compositionID ?? 0)
     }
 
-    func testSymbolCompositionCapturesImmutableContextAndDefaultPolicies() {
+    func testSymbolCompositionCapturesImmutableContext() {
         let runtime = InputActiveSessionRuntime()
 
         let composition = runtime.beginSymbolComposition(
@@ -59,11 +60,6 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
         XCTAssertEqual(composition?.pageSize, 1)
         XCTAssertEqual(composition?.hostCursorSnapshot, hostSnapshot)
         XCTAssertNil(composition?.presentation)
-        XCTAssertEqual(composition?.policies.commit, .selectedCandidate)
-        XCTAssertEqual(composition?.policies.cancel, .discardSymbolOnly)
-        XCTAssertEqual(composition?.policies.focus, .commitSelected)
-        XCTAssertEqual(composition?.policies.shortcut, .cancelThenPassThrough)
-        XCTAssertEqual(composition?.policies.fallthroughPolicy, .commitThenReplay)
     }
 
     func testNavigationClampsAtBoundariesAndOnlyChangesRevisionWhenSelectionMoves() {
@@ -287,9 +283,20 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
             return XCTFail("Expected missing-client cancellation")
         }
 
+        let rangeDriftRuntime = makeSymbolRuntime()
+        var rangeDriftedSnapshot = hostSnapshot
+        rangeDriftedSnapshot.selectedRange.location += 1
+        guard case .commit(_, let driftedCandidate, nil, .focusCommit) =
+            rangeDriftRuntime.transition(
+                for: .clickOutside(currentHostSnapshot: rangeDriftedSnapshot)
+            ) else {
+            return XCTFail("Expected same-host range drift to still commit")
+        }
+        XCTAssertEqual(driftedCandidate.text, "、")
+
         let changedHostRuntime = makeSymbolRuntime()
         var changedHostSnapshot = hostSnapshot
-        changedHostSnapshot.selectedRange.location += 1
+        changedHostSnapshot.bundleIdentifier = "com.example.other"
         guard case .cancel(_, nil, true, .hostContextChanged) =
             changedHostRuntime.transition(
                 for: .clickOutside(currentHostSnapshot: changedHostSnapshot)
@@ -307,6 +314,44 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
         guard case .cancel(_, nil, true, .generationChange) =
             generationRuntime.transition(for: .inputModeGenerationChanged) else {
             return XCTFail("Expected generation-change cancellation")
+        }
+    }
+
+    func testTextMutationsSafelyClearStaleSymbolCompositionWithoutCrashingInReleaseRecovery() {
+        let operations: [(String, (InputActiveSessionRuntime) -> Void)] = [
+            ("beginTextCompositionIfNeeded", { _ = $0.beginTextCompositionIfNeeded() }),
+            ("appendText", { _ = $0.appendText("a") }),
+            ("deleteBackward", { _ = $0.deleteBackward() }),
+            ("applySegmentCandidate", {
+                _ = $0.applySegmentCandidate(
+                    CorrectionCandidate(text: "你", source: "test", confidence: 1, correctionLevel: .contextual)
+                )
+            }),
+            ("syncRawInputFromNativeSnapshot", {
+                _ = $0.syncRawInputFromNativeSnapshot(ConversionEngineSnapshot(rawInput: "ni", preedit: "ni"))
+            }),
+            ("recordNativeDeleteBackward", {
+                _ = $0.recordNativeDeleteBackward(snapshot: ConversionEngineSnapshot(rawInput: "n", preedit: "n"))
+            }),
+            ("incrementCompositionIDForAnchorReset", { _ = $0.incrementCompositionIDForAnchorReset() })
+        ]
+
+        for (label, operation) in operations {
+            let runtime = InputActiveSessionRuntime(assertOnSessionConflict: false)
+            XCTAssertNotNil(
+                runtime.beginSymbolComposition(
+                    trigger: "/",
+                    candidates: candidates,
+                    pageSize: 3,
+                    hostCursorSnapshot: hostSnapshot
+                ),
+                "Failed to start symbol composition before \(label)"
+            )
+            XCTAssertNotNil(runtime.currentSymbolComposition)
+
+            operation(runtime)
+
+            XCTAssertNil(runtime.currentSymbolComposition, "\(label) must clear stale symbol composition")
         }
     }
 

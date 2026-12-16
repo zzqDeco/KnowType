@@ -824,6 +824,61 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
         XCTAssertEqual(measurer.cachedShortcutWidthCount, CachingCandidatePanelTextMeasurer.maxShortcutWidthEntries)
     }
 
+    func testCachingCandidatePanelTextMeasurerDistinguishesRolesWithoutSHA256() throws {
+        final class RoleAwareMeasurer: CandidatePanelTextMeasuring {
+            var textCalls = 0
+            var shortcutCalls = 0
+
+            func textWidth(for row: CandidatePanelRenderRow) -> CGFloat {
+                textCalls += 1
+                let roleOffset: CGFloat = row.visualRole == .aiRecommendation ? 10 : 0
+                return CGFloat(row.text.count * 10) + roleOffset
+            }
+
+            func shortcutWidth(for label: String) -> CGFloat {
+                shortcutCalls += 1
+                return CGFloat(label.count * 8)
+            }
+        }
+
+        let base = RoleAwareMeasurer()
+        let measurer = CachingCandidatePanelTextMeasurer(base: base)
+        let prefixRow = CandidatePanelRenderRow(
+            kind: .prefixCandidate,
+            shortcutLabel: "1",
+            text: "你好",
+            isSelected: false,
+            visualRole: .lockedPrefix
+        )
+        let aiRow = CandidatePanelRenderRow(
+            kind: .aiRecommendation,
+            shortcutLabel: "⇥",
+            text: "你好",
+            isSelected: false,
+            visualRole: .aiRecommendation
+        )
+
+        XCTAssertEqual(measurer.textWidth(for: prefixRow), 20)
+        XCTAssertEqual(measurer.textWidth(for: aiRow), 30)
+        XCTAssertEqual(measurer.textWidth(for: prefixRow), 20)
+        XCTAssertEqual(base.textCalls, 2)
+
+        for digit in 1...9 {
+            XCTAssertEqual(measurer.shortcutWidth(for: "\(digit)"), 8)
+            XCTAssertEqual(measurer.shortcutWidth(for: "\(digit)"), 8)
+        }
+        XCTAssertEqual(base.shortcutCalls, 9)
+
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/KnowTypeInputMethod/CandidatePanelWindowController.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+        XCTAssertFalse(source.contains("import CryptoKit"))
+        XCTAssertFalse(source.contains("SHA256"))
+    }
+
     private func fakeScreenProvider() -> FakeCandidatePanelScreenProvider {
         FakeCandidatePanelScreenProvider(screens: fakeScreens())
     }

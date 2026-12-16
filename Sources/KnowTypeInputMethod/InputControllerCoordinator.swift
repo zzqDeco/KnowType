@@ -14,8 +14,6 @@ import KnowTypeProviders
 /// - Asynchronous callbacks (AI recommendation state updates, candidate-panel async publications,
 ///   mode-status auto-clear, delayed re-anchor, and post-insert caret verification) hop onto `MainActor`
 ///   before reading or mutating coordinator state.
-/// - Detached background work (`publishRuntimeEvent`) captures only immutable value snapshots and
-///   actor-isolated dependencies (`InputEventBus`).
 final class InputControllerCoordinator: @unchecked Sendable {
     private let canRequestAIRecommendations: Bool
     private var conversionEngine: any KnowTypeConversionEngine
@@ -24,7 +22,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private let candidateListBuilder = InputCandidateListBuilder()
     private let anchorResolver: CandidateAnchorResolver
     private weak var host: InputControllerHost?
-    private let inputEventBus = InputEventBus()
     private let activeSessionRuntime = InputActiveSessionRuntime()
     private let compositionLifecycleRuntime = InputCompositionLifecycleRuntime()
     private let suggestionStateRuntime = InputSuggestionStateRuntime()
@@ -42,7 +39,9 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private let commitApplicationRuntime = InputCommitApplicationRuntime()
     private let commitDecisionRuntime = InputCommitDecisionRuntime()
     private let turnSequencingRuntime = InputTurnSequencingRuntime()
+    #if DEBUG
     private let turnSequenceValidator = InputTurnSequenceValidator()
+    #endif
     private let enablesAsyncSuggestionRefresh: Bool
     private let asyncSuggestionDelayNanoseconds: UInt64
     private let aiAcceptedFeedbackProvider: (any AIAcceptedFeedbackSnapshotProviding)?
@@ -451,7 +450,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
     func deactivateServer(client: InputControllerClient?) {
         taskSupervisor.cancel(.modeStatusClear)
         modeStatusText = nil
-        flushUserSelectionHistory()
         aiAcceptanceRuntime.cancelFeedback(reason: "deactivate")
         resetPunctuationSessionContext()
         let symbolClient = activeSessionRuntime.currentSymbolComposition == nil
@@ -477,7 +475,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
     func inputControllerWillClose() {
         taskSupervisor.cancel(.modeStatusClear)
         modeStatusText = nil
-        flushUserSelectionHistory()
         let needsLifecycleClient = activeSessionRuntime.currentSymbolComposition != nil
             || compositionState.hasActiveTextComposition
             || conversionEngine.snapshot.hasComposition
@@ -515,10 +512,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return
         }
         publishLocalSuggestionSynchronously(client: client)
-        updateCandidatePanelImmediately(
-            suggestion: suggestionStateRuntime.currentSnapshot().suggestion,
-            client: client
-        )
     }
 
     private func handle(
@@ -537,17 +530,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         synchronizeInputModeSnapshot(client: client)
         clearTransientModeStatusBeforeUserInputIfNeeded(intent)
         if activeSessionRuntime.currentSymbolComposition != nil {
-            if case .ignored = intent {
-                if let plan = activeSessionRuntime.transition(for: .reset) {
-                    _ = executeActiveSymbolTransitionPlan(
-                        plan,
-                        client: client,
-                        hideReason: .escape
-                    )
-                }
-                resetPunctuationSessionContext()
-                return false
-            }
             switch handleActiveSymbolCandidateIntent(intent, client: client) {
             case .handled(let handled):
                 return handled
@@ -688,14 +670,14 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 if let fullWidthSpace = fullWidthIdleText(for: " ") {
                     return insertDirectPassthroughText(fullWidthSpace, client: client)
                 }
+                return insertDirectPassthroughText(" ", client: client)
             }
             return commit(action: action, client: client)
         case .cancelComposition:
-            guard !rawBuffer.isEmpty else {
+            guard hasActiveTextComposition() else {
                 return false
             }
             resetComposition(client: client)
-            refreshComposition(client: client)
             return true
         case .selectCandidate(let number):
             guard hasActiveTextComposition() else {
@@ -773,15 +755,18 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return false
         case .hostShortcut:
             if hasActiveTextComposition() {
-                _ = finishCompositionLifecycle(reason: .reset, client: client, commitPolicy: .none)
+                _ = finishCompositionLifecycle(
+                    reason: .commit,
+                    client: client,
+                    commitPolicy: .commitRawIfNeeded
+                )
             }
             resetPunctuationSessionContext()
             return false
         case .ignored:
-            if hasActiveTextComposition() {
-                _ = finishCompositionLifecycle(reason: .reset, client: client, commitPolicy: .none)
+            if !hasActiveTextComposition() {
+                resetPunctuationSessionContext()
             }
-            resetPunctuationSessionContext()
             return false
         }
     }
@@ -953,7 +938,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
 
         let currentHostSnapshot = hostCursorSnapshot(client: client)
         if let presentation = composition.presentation {
-            guard currentHostSnapshot == presentation.hostCursorSnapshot else {
+            guard currentHostSnapshot.matchesHostFocus(presentation.hostCursorSnapshot) else {
                 return false
             }
             if presentation.revision == composition.revision,
@@ -964,7 +949,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 )
                 return true
             }
-        } else if currentHostSnapshot != composition.hostCursorSnapshot {
+        } else if !currentHostSnapshot.matchesHostFocus(composition.hostCursorSnapshot) {
             return false
         }
 
@@ -1033,7 +1018,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             )
             return
         }
-        guard hostCursorSnapshot(client: client) == composition.focusValidationSnapshot else {
+        guard hostCursorSnapshot(client: client).matchesHostFocus(composition.focusValidationSnapshot) else {
             clearSymbolCompositionPresentation(composition, client: client)
             return
         }
@@ -1220,8 +1205,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
         suggestionStateRuntime.store(suggestion: suggestion, rawInput: rawInput)
         refreshComposition(client: client)
+        scheduleAIRecommendation(for: suggestion, client: client, publishesPanelUpdate: false)
         updateCandidatePanel(suggestion: suggestion, client: client)
-        scheduleAIRecommendation(for: suggestion, client: client)
     }
 
     private func resolvedCompositionSuggestion(
@@ -1481,6 +1466,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             hasActiveTextComposition: hasActiveTextComposition(),
             enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh,
             isNativeActive: conversionEngine.isNativeActive,
+            canPreemptPendingNativePrewarm: conversionEngine.canPreemptPendingNativePrewarm,
             selectedCandidateShouldSelectBeforeSpace: selectedCandidate.map(shouldSelectNativeCandidateBeforeSpace) ?? false,
             selectedCandidateHasNativeIndex: selectedCandidateHasNativeIndex,
             appBundleID: appBundleIdentifier(client: client),
@@ -1554,8 +1540,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         let rimeSuggestion = rebuildCandidates(from: suggestion)
         suggestionStateRuntime.store(suggestion: rimeSuggestion, rawInput: rawBuffer)
         refreshComposition(client: client)
+        scheduleAIRecommendation(for: rimeSuggestion, client: client, publishesPanelUpdate: false)
         updateCandidatePanelImmediately(suggestion: rimeSuggestion, client: client)
-        scheduleAIRecommendation(for: rimeSuggestion, client: client)
     }
 
     private func refreshNativeHighlightPresentation(client: InputControllerClient?) {
@@ -1585,7 +1571,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
         return text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? text : nil
     }
 
-    private func scheduleAIRecommendation(for suggestion: SuggestionResponse, client: InputControllerClient?) {
+    private func scheduleAIRecommendation(
+        for suggestion: SuggestionResponse,
+        client: InputControllerClient?,
+        publishesPanelUpdate: Bool = true
+    ) {
         let currentAppBundleID = appBundleIdentifier(client: client)
         let lockedPrefixText = Self.confirmedLockedPrefixText(for: suggestion)
         let shouldScheduleRecommendationRequest = aiRecommendationRuntime.shouldScheduleRecommendationRequest
@@ -1651,7 +1641,9 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 self.applyAIRecommendationStateUpdate(state)
             }
         )
-        updateCandidatePanel(suggestion: suggestion, client: client)
+        if publishesPanelUpdate {
+            updateCandidatePanel(suggestion: suggestion, client: client)
+        }
     }
 
     @MainActor
@@ -2023,20 +2015,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             schemaID: conversionEngine.activeSchemaID,
             compositionID: compositionID
         )
-        guard let event = lexicalCommitRuntime.recordSelection(context: context) else {
-            return
-        }
-        publishRuntimeEvent(event)
-    }
-
-    private func publishRuntimeEvent(_ event: InputRuntimeEvent) {
-        Task.detached(priority: .utility) { [inputEventBus] in
-            await inputEventBus.publish(event)
-        }
-    }
-
-    private func flushUserSelectionHistory() {
-        lexicalCommitRuntime.flushSelectionHistory()
+        _ = lexicalCommitRuntime.recordSelection(context: context)
     }
 
     private func applySegmentCandidate(
@@ -2112,6 +2091,19 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return false
         }
         let directWriteState = writeState(hasActiveComposition: false)
+        if !hasActiveTextComposition(),
+           activeSessionRuntime.currentSymbolComposition == nil {
+            aiAcceptanceRuntime.cancelFeedback(reason: "idle_passthrough")
+            hideCandidatePanelIfVisible(reason: .compositionEnded)
+            insertTextAndRecordPunctuationContext(
+                text,
+                client: lifecycleClient,
+                state: directWriteState,
+                reason: "idle_passthrough",
+                clearsOwnedMarkedText: false
+            )
+            return true
+        }
         let turn = turnSequencingRuntime.beginTurn(
             kind: .directPassthrough,
             snapshot: compositionState
@@ -2158,9 +2150,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             context: contexts.aiAcceptance
         )
         if effects.shouldRecordLexicalCommit {
-            if let event = lexicalCommitRuntime.recordCommit(context: contexts.lexicalCommit) {
-                publishRuntimeEvent(event)
-            }
+            _ = lexicalCommitRuntime.recordCommit(context: contexts.lexicalCommit)
         }
     }
 
@@ -2220,7 +2210,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
         client: InputControllerClient?,
         directPassthroughWriteState: InputClientCompositionWriteState? = nil
     ) -> Bool {
+        #if DEBUG
         let sequenceViolations = turnSequenceValidator.validate(sequence)
+        #else
+        let sequenceViolations: [InputTurnSequenceViolation] = []
+        #endif
         var preparedAcceptedFeedbackID: UUID?
         for effect in sequence.effects {
             traceTurnEffect(effect, sequence: sequence) {
@@ -2282,10 +2276,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 inputClientCompositionWriter.finishLifecycle(
                     shouldClearOwnedMarkedTextWhenEndingWithoutCommit: shouldClearOwnedMarkedTextWhenEndingWithoutCommit
                 )
-            case .publishCompositionEnded(let reason, let compositionID):
-                publishRuntimeEvent(
-                    .compositionEnded(reason: reason, compositionID: compositionID)
-                )
+            case .publishCompositionEnded:
+                break
             case .cancelAIFeedback(let reason):
                 aiAcceptanceRuntime.cancelFeedback(reason: reason)
             case .insertDirectPassthroughText(let text):
@@ -2406,15 +2398,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         if beginPlan.shouldReloadRuntimeLexicon {
             reloadRuntimeLexiconEngineIfNeeded()
         }
-        let beginResult = activeSessionRuntime.beginTextCompositionIfNeeded()
-        if beginPlan.shouldPublishCompositionStarted {
-            publishRuntimeEvent(
-                .compositionStarted(
-                    compositionID: beginResult.snapshot.compositionID,
-                    rawRevision: beginResult.snapshot.rawRevision
-                )
-            )
-        }
+        _ = activeSessionRuntime.beginTextCompositionIfNeeded()
         if beginPlan.shouldResetAnchor {
             anchorResolver.reset()
         }
@@ -2654,17 +2638,19 @@ final class InputControllerCoordinator: @unchecked Sendable {
         if let result = candidatePanelPublicationRuntime.publish(
             snapshot: snapshot,
             enablesAsyncRefresh: enablesAsyncSuggestionRefresh,
-            request: { [weak self, client, suggestion] in
+            request: { [weak self, client] in
                 guard let self else {
                     return nil
                 }
-                return self.candidatePanelPublicationRequest(suggestion: suggestion, client: client)
+                let liveSuggestion = self.suggestionStateRuntime.currentSnapshot().suggestion
+                return self.candidatePanelPublicationRequest(suggestion: liveSuggestion, client: client)
             },
-            currentSnapshot: { [weak self, suggestion] in
+            currentSnapshot: { [weak self] in
                 guard let self else {
                     return snapshot
                 }
-                return self.candidatePanelPublicationSnapshot(suggestion: suggestion)
+                let liveSuggestion = self.suggestionStateRuntime.currentSnapshot().suggestion
+                return self.candidatePanelPublicationSnapshot(suggestion: liveSuggestion)
             },
             locale: locale,
             onPublication: { @MainActor [weak self] result in
@@ -2848,7 +2834,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
             client: client,
             context: CandidateAnchorContext(
                 compositionID: compositionID,
-                appBundleID: appBundleIdentifier(client: client)
+                appBundleID: appBundleIdentifier(client: client),
+                clientPID: client?.processIdentifier
             )
         )
     }
@@ -2961,7 +2948,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
                           let current = self.activeSessionRuntime.currentSymbolComposition,
                           current.compositionID == composition.compositionID,
                           current.revision == composition.revision,
-                          self.hostCursorSnapshot(client: client) == current.presentation?.hostCursorSnapshot else {
+                          let presentedSnapshot = current.presentation?.hostCursorSnapshot,
+                          self.hostCursorSnapshot(client: client).matchesHostFocus(presentedSnapshot) else {
                         return
                     }
                     self.publishSymbolPanel(

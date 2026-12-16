@@ -61,8 +61,11 @@ public struct CandidatePanelRowBuilder: Sendable {
     }
 
     public func defaultSelection(in viewModel: CandidatePanelViewModel) -> CandidatePanelSelection? {
-        buildRows(in: viewModel)
-            .pageableRows
+        defaultSelection(in: buildRows(in: viewModel).pageableRows)
+    }
+
+    public func defaultSelection(in pageableRows: [CandidatePanelRowItem]) -> CandidatePanelSelection? {
+        pageableRows
             .first { row in
                 guard row.isEnabled,
                       let selection = row.selection else {

@@ -22,6 +22,9 @@ side effects.
   without clearing stale host marked text.
 - Violations include turn id, turn kind, composition id, raw revision, effect
   index, and effect name. They intentionally exclude committed text and raw input.
+- `InputControllerCoordinator` gates runtime invocation with `#if DEBUG` so
+  debug builds and unit tests retain full turn-order verification with zero
+  release hot-path cost.
 - `KNOWTYPE_TURN_DEBUG=1` logs the planned effect names and validation result
   for turn replay without recording user content.
 

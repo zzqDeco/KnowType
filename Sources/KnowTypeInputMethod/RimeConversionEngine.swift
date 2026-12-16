@@ -104,6 +104,7 @@ public struct ConversionEngineResult: Sendable, Equatable {
 
 public protocol KnowTypeConversionEngine: Sendable {
     var isNativeActive: Bool { get }
+    var canPreemptPendingNativePrewarm: Bool { get }
     var snapshot: ConversionEngineSnapshot { get }
     var activeSchemaID: String { get }
 
@@ -113,6 +114,10 @@ public protocol KnowTypeConversionEngine: Sendable {
 }
 
 public extension KnowTypeConversionEngine {
+    var canPreemptPendingNativePrewarm: Bool {
+        false
+    }
+
     var activeSchemaID: String {
         "pinyin_simp"
     }
@@ -127,7 +132,8 @@ public extension KnowTypeConversionEngine {
 public struct RimeConversionEngine: KnowTypeConversionEngine {
     private let nativeConfiguration: NativeRimeConfiguration?
     private var nativeSession: NativeRimeSession?
-    private var nativeSessionCreationAttempted = false
+    private var nativeSessionCreationFailedUntilReset = false
+    private var nativeSessionPreemptedByPrewarm = false
     private var currentSnapshot: ConversionEngineSnapshot
     private var nativeBypassUntilReset = false
     private var nativeRawInputMirror = ""
@@ -137,6 +143,18 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
 
     public var isNativeActive: Bool {
         nativeSession != nil && !nativeBypassUntilReset
+    }
+
+    public var canPreemptPendingNativePrewarm: Bool {
+        guard nativeSession == nil,
+              !nativeBypassUntilReset,
+              !nativeSessionCreationFailedUntilReset,
+              let nativeConfiguration else {
+            return false
+        }
+        return nativeSessionPreemptedByPrewarm
+            || NativeRimeSession.isSpeculativePrewarmInFlight
+            || NativeRimeSession.hasPrewarmedSession(for: nativeConfiguration)
     }
 
     public var snapshot: ConversionEngineSnapshot {
@@ -181,6 +199,8 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
 
     public mutating func reset() {
         nativeBypassUntilReset = false
+        nativeSessionCreationFailedUntilReset = false
+        nativeSessionPreemptedByPrewarm = false
         nativeRawInputMirror = ""
         nativeSession?.reset()
         currentSnapshot = nativeSession?.snapshot() ?? Self.unavailableSnapshot(rawInput: "")
@@ -238,7 +258,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         if let nativeSession {
             return nativeSession
         }
-        guard !nativeSessionCreationAttempted,
+        guard !nativeSessionCreationFailedUntilReset,
               let nativeConfiguration else {
             return nil
         }
@@ -254,7 +274,8 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         let details: String
         switch creationResult {
         case .created(let session):
-            nativeSessionCreationAttempted = true
+            nativeSessionCreationFailedUntilReset = false
+            nativeSessionPreemptedByPrewarm = false
             nativeSession = session
             appliedNativeInputModeSnapshot = nil
             synchronizeNativeInputModeIfNeeded()
@@ -270,10 +291,12 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
             success = true
             details = "schema=\(configuredSchemaID) success=true"
         case .preemptedBySpeculativePrewarm:
+            nativeSessionPreemptedByPrewarm = true
             success = false
             details = "schema=\(configuredSchemaID) success=false reason=prewarm_busy"
         case .failed:
-            nativeSessionCreationAttempted = true
+            nativeSessionCreationFailedUntilReset = true
+            nativeSessionPreemptedByPrewarm = false
             success = false
             details = "schema=\(configuredSchemaID) success=false"
         }
@@ -829,6 +852,25 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
              .failed:
             return false
         }
+    }
+
+    static var isSpeculativePrewarmInFlight: Bool {
+        creationState.condition.lock()
+        defer {
+            creationState.condition.unlock()
+        }
+        return creationState.activeCreationMode == .speculative
+    }
+
+    static func hasPrewarmedSession(for configuration: NativeRimeConfiguration) -> Bool {
+        creationState.condition.lock()
+        defer {
+            creationState.condition.unlock()
+        }
+        guard let cached = creationState.prewarmedSession else {
+            return false
+        }
+        return cached.configuration == configuration
     }
 
     static func prewarmMetricsForTesting() -> (sessionCreateCalls: Int, prewarmCacheHits: Int, hasCachedSession: Bool) {
@@ -1697,7 +1739,7 @@ extension ConversionEngineSnapshot {
                 source: ConversionCandidateSource.encode(candidate.source, nativeIndex: candidate.index),
                 confidence: candidate.confidence,
                 correctionLevel: .contextual,
-                protectedRanges: TextProtection.detectProtectedRanges(in: candidate.text),
+                protectedRanges: [],
                 rawRange: TextRange(start: 0, length: originalRawInput.count)
             )
         }

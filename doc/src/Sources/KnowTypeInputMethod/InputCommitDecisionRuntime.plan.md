@@ -15,7 +15,11 @@ Responsibilities:
   `resolveLegacySegmentedTabDecisionIfNeeded`) that return `nil` immediately on
   the Rime-only hot path (`!context.compositionBuffer.hasResolvedSegments`)
 - preserve Rime/native priority by returning plans such as native Space,
-  native candidate selection, segment application, or ordinary commit result
+  native candidate selection, segment application, or ordinary commit result;
+  when `canPreemptPendingNativePrewarm` is `true` during cold-start Rime
+  prewarm, `Space` still routes to `.processNativeSpace` (and does not let an
+  auto-selected `.rawInput` row bypass it) so `RimeConversionEngine` can claim
+  the prewarmed session and commit the real Chinese candidate
 - decide accepted-AI candidate identity and prefix-learning candidate text
   without recording learning side effects
 

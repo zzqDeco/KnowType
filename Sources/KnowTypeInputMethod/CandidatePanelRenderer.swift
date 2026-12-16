@@ -125,7 +125,21 @@ public struct CandidatePanelRenderer: Sendable {
         selected selection: CandidatePanelSelection? = nil,
         paging explicitPaging: CandidatePanelPagingState? = nil
     ) -> CandidatePanelRenderModel {
-        let rowList = rowBuilder.buildRows(in: viewModel)
+        render(
+            viewModel,
+            rowList: nil,
+            selected: selection,
+            paging: explicitPaging
+        )
+    }
+
+    func render(
+        _ viewModel: CandidatePanelViewModel,
+        rowList prebuiltRowList: CandidatePanelRowList?,
+        selected selection: CandidatePanelSelection? = nil,
+        paging explicitPaging: CandidatePanelPagingState? = nil
+    ) -> CandidatePanelRenderModel {
+        let rowList = prebuiltRowList ?? rowBuilder.buildRows(in: viewModel)
         let allRows = rowList.pageableRows
         let paging = explicitPaging ?? pagingState(containing: selection, in: allRows)
         let visibleRange = paging.visibleRange(in: allRows)

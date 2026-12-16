@@ -15,8 +15,8 @@ refresh parameters.
 - It may trim committed text, maintain the recent commit buffer, call
   `InputSelectionHistoryRuntime`, request lexical context snapshots, and
   schedule or cancel lexical profile refreshes.
-- It returns `InputRuntimeEvent` values for the coordinator to publish through
-  `InputEventBus`.
+- It returns `InputRuntimeEvent` values for tests and diagnostics without
+  requiring an async event-bus dispatch on the keystroke hot path.
 - It must not call Rime conversion, host insertion, marked-text APIs,
   candidate-panel publication, AI recommendation scheduling, or AI acceptance
   learning.
@@ -27,7 +27,8 @@ refresh parameters.
   events or schedule lexical refresh.
 - Recent commits are capped at 32 entries by default.
 - Selection recording preserves `InputSelectionHistoryRuntime` protected-input
-  filtering, recent selection cache, and persistence semantics.
+  filtering and in-process recent selection tracking without blocking disk I/O
+  on the IMK hot path.
 - Lexical profile refresh receives only the current runtime's bounded recent
   commits and in-process recent selection history.
 

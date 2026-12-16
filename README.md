@@ -446,7 +446,7 @@ placement.
 | `0` | Commit the raw composition when correction candidates are visible; with no active composition, produce `0` or pass it through in compatibility hosts. |
 | Plain punctuation | Let Rime handle composing schema keys first, then resolve one final direct output or an ordered symbol-candidate list. Host compatibility decides whether idle half-width ASCII is inserted by KnowType or passed through; passthrough never opens a symbol session. |
 | `/` and other ambiguous symbols | In Chinese punctuation mode, start a symbol composition. Inline hosts preview the selected symbol as marked text; commit-only hosts show it above the candidates while retaining their placeholder. `Space`, Return, valid visible numbers, or mouse selection commit; `Escape` and Backspace cancel; pressing the same trigger advances selection. Arrow and paging commands are consumed, including at list boundaries. Other printable input commits the selected symbol and is then processed once normally. |
-| Command/Control host shortcuts | Clear and cancel an open symbol composition before passing the shortcut to the focused host, so no stale marked text or later `Space` commit remains. |
+| Command/Control host shortcuts | Commit active raw text composition (or cancel an open symbol composition) before passing the shortcut to the focused host, while harmless ignored/function keys leave active compositions intact. |
 | `Option + .` | In Chinese text mode, manually toggle Chinese/English punctuation until the next text-mode switch. In ASCII mode it leaves punctuation English and only repeats the mode status. |
 | `Option + /` | Toggle the process-wide Chinese/ASCII text mode. The switch also restores linked Chinese/English punctuation and is shared across apps. |
 | `Shift + Space` | Toggle process-wide half-width/full-width characters without changing text or punctuation mode. Full width maps ASCII `!` through `~` and normal space; controls, Tab, and newline are unchanged. |
@@ -483,10 +483,10 @@ symbol candidates are active, preventing the same arrow from moving the host
 caret or selection. Text composition is fully committed before a symbol session
 opens; cancelling the symbol does not restore or delete that committed text.
 Explicit composition commit confirms the selected symbol. Click-outside and
-deactivate confirm it only when focus and cursor ranges still match the host
-context captured when the symbol session opened; changed or missing host
-context cancels without writing. Reset, close, host shortcuts, and input-mode
-changes also cancel it. Symbol sessions do not start AI or Rime learning and do
+deactivate confirm it only when host focus identity (`hostIdentity` and
+bundle identifier) still matches the host context captured when the symbol
+session opened; changed or missing host context cancels without writing. Reset,
+close, host shortcuts, and input-mode changes also cancel it. Symbol sessions do not start AI or Rime learning and do
 not reach Provider context. Inline hosts show the selected symbol as marked
 text; terminal-style or override commit-only hosts retain the U+3000 carrier
 and show the same current symbol in the panel preedit row. Selection changes

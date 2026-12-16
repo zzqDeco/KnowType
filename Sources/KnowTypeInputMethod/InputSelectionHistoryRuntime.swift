@@ -4,16 +4,14 @@ import KnowTypeCore
 final class InputSelectionHistoryRuntime: @unchecked Sendable {
     private let persistence: (any InputControllerUserSelectionHistoryPersisting)?
     private let maxEntries: Int
-    private var persistedHistory: [String]
     private var recentSelections: [String] = []
 
     init(
-        persistence: (any InputControllerUserSelectionHistoryPersisting)?,
+        persistence: (any InputControllerUserSelectionHistoryPersisting)? = nil,
         maxEntries: Int
     ) {
         self.persistence = persistence
         self.maxEntries = max(0, maxEntries)
-        self.persistedHistory = persistence?.loadHistory(maxEntries: self.maxEntries) ?? []
     }
 
     var recentSelectionHistory: [String] {
@@ -38,7 +36,13 @@ final class InputSelectionHistoryRuntime: @unchecked Sendable {
         }
 
         recordRecentSelection(trimmed)
-        recordPersistedSelection(trimmed)
+        if let persistence {
+            _ = persistence.recordSelection(
+                trimmed,
+                currentHistory: recentSelections,
+                maxEntries: maxEntries
+            )
+        }
         return .candidateSelected(
             text: trimmed,
             schemaID: schemaID,
@@ -47,26 +51,13 @@ final class InputSelectionHistoryRuntime: @unchecked Sendable {
     }
 
     func flush() {
-        persistence?.flushHistory(persistedHistory, maxEntries: maxEntries)
+        // Persisted user-selection history is unused by the IMK hot path;
+        // avoid blocking main-thread disk flushes on deactivate/close.
     }
 
     private func recordRecentSelection(_ text: String) {
         recentSelections.append(text)
         trimToMaxEntries(&recentSelections)
-    }
-
-    private func recordPersistedSelection(_ text: String) {
-        if let persistence {
-            persistedHistory = persistence.recordSelection(
-                text,
-                currentHistory: persistedHistory,
-                maxEntries: maxEntries
-            )
-            return
-        }
-
-        persistedHistory.append(text)
-        trimToMaxEntries(&persistedHistory)
     }
 
     private func trimToMaxEntries(_ history: inout [String]) {

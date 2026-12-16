@@ -14,6 +14,10 @@ candidate panel.
 
 ## Behavior Notes
 
+- `CandidatePanelState.update` builds `CandidatePanelRowList` once and caches it
+  as `cachedRowList` so navigation, shortcut lookup, publication traces, and
+  `CandidatePanelRenderer.render` reuse the same built rows without rebuilding
+  them multiple times per keystroke.
 - Numeric shortcuts are page-local for visible rows.
 - Page-local numeric shortcut eligibility is derived from the shared row model,
   not reimplemented in state.

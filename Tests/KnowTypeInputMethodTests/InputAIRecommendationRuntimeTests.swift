@@ -978,6 +978,68 @@ final class InputAIRecommendationRuntimeTests: XCTestCase {
         XCTAssertTrue(applied)
     }
 
+    @MainActor
+    func testFinishTransportAndStaleTransportReleaseStateLockBeforeCallbacks() async {
+        let readyProvider = RecordingRuntimeAIRecommendationProvider(response: readyState("锁外回调"))
+        let readyRuntime = InputAIRecommendationRuntime(
+            provider: readyProvider,
+            providerAvailability: nil,
+            hasEagerProvider: true,
+            dispatchDebounceMilliseconds: 0,
+            diagnosticSink: RecordingRuntimeDiagnosticSink()
+        )
+        var snapshotLockWasFree = false
+        var onStateChangeLockWasFree = false
+        var publishedReadyStates: [AIRecommendationState] = []
+
+        _ = readyRuntime.schedule(
+            context: context(rawInput: "abc", compositionID: 1, rawRevision: 1),
+            currentSnapshot: {
+                snapshotLockWasFree = DispatchQueue.global().sync {
+                    readyRuntime.tryAcquireStateLockForTesting()
+                }
+                return snapshot(rawInput: "abc", compositionID: 1, rawRevision: 1)
+            },
+            onStateChange: { state in
+                onStateChangeLockWasFree = DispatchQueue.global().sync {
+                    readyRuntime.tryAcquireStateLockForTesting()
+                }
+                publishedReadyStates.append(state)
+            }
+        )
+
+        let didPublishReady = await waitUntil { !publishedReadyStates.isEmpty }
+        XCTAssertTrue(didPublishReady)
+        XCTAssertTrue(snapshotLockWasFree, "stateLock must not be held when reading currentSnapshot")
+        XCTAssertTrue(onStateChangeLockWasFree, "stateLock must be released before calling onStateChange")
+
+        let staleProvider = RecordingRuntimeAIRecommendationProvider(response: .stale)
+        let staleRuntime = InputAIRecommendationRuntime(
+            provider: staleProvider,
+            providerAvailability: nil,
+            hasEagerProvider: true,
+            dispatchDebounceMilliseconds: 0,
+            diagnosticSink: RecordingRuntimeDiagnosticSink()
+        )
+        var staleCallbackLockWasFree = false
+        var publishedStaleStates: [AIRecommendationState] = []
+
+        _ = staleRuntime.schedule(
+            context: context(rawInput: "abc", compositionID: 2, rawRevision: 1),
+            currentSnapshot: { snapshot(rawInput: "abc", compositionID: 2, rawRevision: 1) },
+            onStateChange: { state in
+                staleCallbackLockWasFree = DispatchQueue.global().sync {
+                    staleRuntime.tryAcquireStateLockForTesting()
+                }
+                publishedStaleStates.append(state)
+            }
+        )
+
+        let didPublishIdle = await waitUntil { publishedStaleStates == [.idle] }
+        XCTAssertTrue(didPublishIdle)
+        XCTAssertTrue(staleCallbackLockWasFree, "stateLock must be released before calling onStateChange on stale idle publish")
+    }
+
     private func pendingRequestID(_ state: AIRecommendationState) -> UUID? {
         guard case .pending(let requestID) = state else {
             return nil

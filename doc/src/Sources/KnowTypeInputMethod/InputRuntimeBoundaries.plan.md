@@ -3,21 +3,19 @@
 ## Responsibility
 
 Defines the small value types that keep the IMK runtime split into hot-path
-input, candidate-panel presentation, AI slot patches, and background events.
+input, candidate-panel presentation, and value-only lifecycle events.
 The runtime extractions listed here are current `main` boundaries, not pending
 implementation plans.
 
 ## Boundaries
 
-- `InputFrame` and `InputHotPathContext` describe the key-event boundary; the
-  hot path should produce marked text, commit commands, panel frame intents, and
-  side-effect events without performing disk IO, AI requests, or AppKit panel
-  operations directly.
 - First-key performance belongs at the existing boundaries: the IMK wrapper may
   schedule a one-time native Rime prewarm after controller initialization, the
   host adapter may delay re-anchor callbacks to avoid same-runloop caret XPC,
   and the coordinator may run cheap AI eligibility before building lexical
-  context.
+  context. The key-event hot path should produce marked text, commit commands,
+  and panel frame intents without performing blocking disk IO, AI requests, or
+  unnecessary AppKit panel operations directly.
 - `CandidatePanelFrame` is the only shape passed to `CandidatePanelPresenter`.
   It carries composition id, raw revision, raw length, anchor source, panel
   model, `CandidatePanelVisibilityReason`, and a presentation generation used
@@ -44,9 +42,9 @@ implementation plans.
   may drive conversion-engine navigation keys, but host writes, commit result
   side effects, and candidate-panel publication stay in the coordinator and
   publication runtime.
-- `AIRecommendationPatch` is slot-only. `InputAIRecommendationRuntime` creates
-  and validates patches, and they can be applied only when request id, AI
-  generation, composition id, raw revision, and raw input still match.
+- `InputAIRecommendationRuntime` owns AI slot-only updates, validating request
+  id, AI generation, composition id, raw revision, and raw input before
+  publishing an `AIRecommendationState` callback.
 - `InputAIAcceptanceRuntime` owns post-commit AI learning and feedback side
   effects. It receives commit context after the coordinator has chosen the
   inserted text, but it must not perform host writes, Rime updates, or panel
@@ -85,10 +83,9 @@ implementation plans.
   source, and handled state; they must not directly format raw input,
   candidates, committed text, prompt/context bodies, provider output, or API
   keys.
-- `InputEventBus` records typed lifecycle/commit/selection events for
-  background consumers. Publishing an event must not block key handling, and
-  retained recent-event history is bounded so the long-running input-method
-  process cannot accumulate unbounded memory when no consumer is attached.
+- `InputRuntimeEvent` defines typed value-only lifecycle/commit/selection
+  events returned by lexical and selection runtimes without spawning background
+  detached tasks on the keystroke hot path.
 
 ## Behavior Notes
 
@@ -116,9 +113,9 @@ implementation plans.
   authoritative.
 - AI patches must not change Rime selection, marked text, base candidates, or
   panel visibility.
-- Lexical commit and selection events are returned to the coordinator for
-  asynchronous event-bus publication; lexical refresh can use only bounded
-  recent commits and in-process recent selection history.
+- Lexical commit and selection events are returned as `InputRuntimeEvent`
+  values; lexical refresh can use only bounded recent commits and in-process
+  recent selection history.
 - Suggestion commit snapshots retain `usesPendingFallback = false`; the retired
   async local-candidate path remains disabled.
 - Commit decision plans are values. Rime conversion, segment mutation,
@@ -128,11 +125,10 @@ implementation plans.
   finishing composition snapshot before composition state is reset.
 - Input turn effect sequences make this ordering explicit for tests; they do
   not replace the coordinator as the owner of IMK/AppKit side effects.
-- Turn sequence validation can emit `KNOWTYPE_TURN_DEBUG=1` diagnostics for
-  replaying effect order, but it must not fail production input or log user
+- Turn sequence validation runs under `#if DEBUG` on the coordinator path (and
+  in unit tests) and can emit `KNOWTYPE_TURN_DEBUG=1` diagnostics for replaying
+  effect order, with zero release hot-path overhead and without logging user
   content.
-- Background consumers may observe events, but they must not call back into the
-  active Rime session or AppKit panel.
 
 ## Tests
 

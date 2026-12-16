@@ -281,7 +281,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
         XCTAssertEqual(client.insertTextWrites.map(\.text), ["你", " "])
         XCTAssertEqual(host.panelStates.count, updatesAfterCommit)
         XCTAssertEqual(coordinator.composedString() as? String, "")
-        XCTAssertGreaterThanOrEqual(host.hideCandidatePanelCount, 2)
+        XCTAssertEqual(host.hideCandidatePanelCount, 1)
     }
 
     func testSingleLetterFastSpacePublishesOrderedHiddenFrameAfterVisibleFrame() throws {
@@ -1507,8 +1507,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(host.scheduledOperations.count, 0)
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
-        XCTAssertEqual(client.markedTextWrites.last?.text, "")
-        XCTAssertEqual(client.markedTextWrites.last?.isAttributed, true)
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["n", "ni"])
         XCTAssertEqual(Array(client.writeEventKinds.suffix(2)), ["markedText", "insertText"])
         XCTAssertEqual(client.insertTextWrites.last?.text, firstCandidate)
         XCTAssertEqual(coordinator.composedString() as? String, "")
@@ -3603,7 +3602,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
         client.firstRectValue = CGRect(x: 200, y: 500, width: 0, height: 18)
         host.runScheduledOperations()
 
-        XCTAssertEqual(persistenceSpy.flushCalls.count, 1)
+        XCTAssertEqual(persistenceSpy.flushCalls.count, 0)
         XCTAssertEqual(client.insertTextWrites.last?.text, "n")
         XCTAssertEqual(coordinator.composedString() as? String, "")
         XCTAssertEqual(host.panelStates.count, updatesBeforeDeactivate)
@@ -3611,7 +3610,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
 
         coordinator.inputControllerWillClose()
 
-        XCTAssertEqual(persistenceSpy.flushCalls.count, 2)
+        XCTAssertEqual(persistenceSpy.flushCalls.count, 0)
         XCTAssertEqual(host.hideCandidatePanelCount, 2)
     }
 
@@ -3629,7 +3628,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
 
         coordinator.deactivateServer(client: nil)
 
-        XCTAssertEqual(persistenceSpy.flushCalls.count, 1)
+        XCTAssertEqual(persistenceSpy.flushCalls.count, 0)
         XCTAssertEqual(client.insertTextWrites.count, 0)
         XCTAssertEqual(client.markedTextWrites.last?.text, "n")
         XCTAssertEqual(host.hideCandidatePanelCount, 1)
@@ -4697,7 +4696,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
         XCTAssertEqual(client.insertTextWrites.last?.text, "、")
-        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", ""])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、"])
         XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, false)
     }
 
@@ -4714,7 +4713,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", "/", ""])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", "/"])
         XCTAssertEqual(client.insertTextWrites.map(\.text), ["/"])
         XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, false)
     }
@@ -4780,7 +4779,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
         coordinator.commitCandidatePanelSelection(.symbolCandidate(2), client: client)
 
         XCTAssertEqual(client.insertTextWrites.map(\.text), ["／"])
-        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", "／", ""])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", "／"])
         XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, false)
     }
 
@@ -4809,8 +4808,8 @@ final class InputControllerCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.handleText("a", client: client))
 
         XCTAssertEqual(client.insertTextWrites.map(\.text), ["、"])
-        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", "", "a"])
-        XCTAssertEqual(Array(client.writeEventKinds.prefix(3)), ["markedText", "markedText", "insertText"])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", "a"])
+        XCTAssertEqual(Array(client.writeEventKinds.prefix(3)), ["markedText", "insertText", "markedText"])
         XCTAssertEqual(coordinator.composedString() as? String, "a")
         XCTAssertEqual(host.panelStates.last?.windowState.viewModel.symbolCandidates, [])
     }
@@ -4999,7 +4998,7 @@ final class InputControllerCoordinatorTests: XCTestCase {
         coordinator.hidePalettes()
 
         XCTAssertEqual(client.insertTextWrites.map(\.text), ["、"])
-        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", ""])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、"])
         XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, false)
     }
 
@@ -5020,19 +5019,25 @@ final class InputControllerCoordinatorTests: XCTestCase {
         XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, false)
     }
 
-    func testExplicitCommitCancelsAndClearsOwnedSymbolMarkAfterSameHostRangeDrift() {
+    func testExplicitCommitAndNavigationSucceedAfterSameHostAsyncRangeDrift() {
         let client = FakeInputControllerClient()
+        client.bundleIdentifier = "com.google.Chrome"
         client.selectedRangeValue = NSRange(location: 4, length: 0)
         let (coordinator, host, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
+        // Simulate Chrome/Electron async selectedRange/markedRange drift on the same focused host.
         client.selectedRangeValue = NSRange(location: 20, length: 0)
+        client.markedRangeValue = NSRange(location: 19, length: 1)
 
+        XCTAssertTrue(coordinator.handle(commandSelectorName: "moveRight:", client: client))
+        XCTAssertEqual(host.panelStates.last?.windowState.selection, .symbolCandidate(1))
+        XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, true)
+
+        client.selectedRangeValue = NSRange(location: 25, length: 0)
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
-        XCTAssertTrue(client.insertTextWrites.isEmpty)
-        XCTAssertEqual(client.markedTextWrites.map(\.text), ["、", ""])
-        XCTAssertNil(client.markedRangeValue)
+        XCTAssertEqual(client.insertTextWrites.map(\.text), ["/"])
         XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, false)
     }
 
@@ -6815,7 +6820,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
         XCTAssertEqual(Array(client.writeEventKinds.suffix(2)), ["markedText", "insertText"])
-        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["n", "ni"])
         XCTAssertEqual(client.insertTextWrites.last?.text, firstCandidate)
         XCTAssertEqual(host.hideCandidatePanelCount, 1)
         XCTAssertEqual(coordinator.composedString() as? String, "")
@@ -6879,7 +6884,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         coordinator.deactivateServer(client: client)
 
         XCTAssertEqual(host.hideCandidatePanelCount, 1)
-        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["n"])
         XCTAssertEqual(client.insertTextWrites.last?.text, "n")
         XCTAssertEqual(conversionRecorder.resetCount, 1)
         XCTAssertEqual(coordinator.composedString() as? String, "")
@@ -7292,7 +7297,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         XCTAssertFalse(coordinator.handleText("a", client: client))
     }
 
-    func testHostShortcutAndIgnoredKeyDownCancelCompositionWhileKeyUpDoesNot() {
+    func testHostShortcutCommitsRawWhileIgnoredKeyDownAndKeyUpPreserveComposition() {
         let client = FakeInputControllerClient()
         let (coordinator, host, _) = makeCoordinator(client: client)
 
@@ -7308,7 +7313,31 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         )
         XCTAssertEqual(coordinator.composedString() as? String, "ni")
 
-        // .hostShortcut (.keyDown) cancels composition and passes through.
+        // .ignored (.keyDown, e.g. Option+R, Shift+Tab, F1) preserves active text composition and passes through.
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "r", keyCode: 15, modifiers: [.option]),
+                client: client
+            )
+        )
+        XCTAssertEqual(coordinator.composedString() as? String, "ni")
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "\u{19}", keyCode: 48, modifiers: [.shift]),
+                client: client
+            )
+        )
+        XCTAssertEqual(coordinator.composedString() as? String, "ni")
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "\u{F704}", keyCode: 122),
+                client: client
+            )
+        )
+        XCTAssertEqual(coordinator.composedString() as? String, "ni")
+        XCTAssertTrue(client.insertTextWrites.isEmpty)
+
+        // .hostShortcut (.keyDown, e.g. Cmd+C / Cmd+Space / Ctrl+Space) commits raw text instead of silently discarding it, and passes through.
         XCTAssertFalse(
             coordinator.handle(
                 stroke: InputKeyStroke(text: "c", keyCode: 8, modifiers: [.command]),
@@ -7316,19 +7345,19 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
             )
         )
         XCTAssertEqual(coordinator.composedString() as? String, "")
-        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertEqual(client.insertTextWrites.map(\.text), ["ni"])
         XCTAssertGreaterThanOrEqual(host.hideCandidatePanelCount, 1)
 
-        // .ignored (.keyDown, e.g. Option+R) also cancels active composition and passes through.
-        XCTAssertTrue(coordinator.handleText("n", client: client))
+        // .ignored (.keyDown) during active symbol composition also preserves the symbol panel.
+        XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertFalse(
             coordinator.handle(
-                stroke: InputKeyStroke(text: "r", keyCode: 15, modifiers: [.option]),
+                stroke: InputKeyStroke(text: "\u{F704}", keyCode: 122),
                 client: client
             )
         )
-        XCTAssertEqual(coordinator.composedString() as? String, "")
-        XCTAssertEqual(client.markedTextWrites.last?.text, "")
+        XCTAssertEqual(coordinator.composedString() as? String, "、")
+        XCTAssertEqual(host.candidatePanelFrames.last?.isVisible, true)
     }
 
     func testIMKCandidateCallbacksHandleActiveSymbolCompositionCleanly() {
@@ -7384,6 +7413,141 @@ final class InputControllerCoordinatorRefactorRegressionTests: XCTestCase {
         XCTAssertEqual(client.markedRangeReadCount, 0)
         XCTAssertEqual(client.bundleIdentifierReadCount, 0)
         XCTAssertEqual(host.currentClientReadCount, 0)
+    }
+
+    func testColdStartPrewarmRaceRoutesSpaceToNativeConversionInsteadOfCommittingRawPinyin() {
+        let client = FakeInputControllerClient()
+        let (coordinator, _, _) = makeCoordinator(
+            client: client,
+            conversionEngine: PrewarmingNativeConversionEngine(spaceCommitText: "你")
+        )
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        XCTAssertTrue(coordinator.handleText(" ", client: client))
+
+        XCTAssertEqual(client.insertTextWrites.map(\.text), ["你"])
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+    }
+
+    func testIdleDigitAndSpaceDirectPassthroughAvoidConversionResetAndOrderOut() {
+        let client = FakeInputControllerClient()
+        let conversionRecorder = RefactorRegressionConversionRecorder()
+        let (coordinator, host, _) = makeCoordinator(
+            client: client,
+            conversionEngine: ResetRecordingNativeConversionEngine(recorder: conversionRecorder)
+        )
+
+        XCTAssertTrue(coordinator.handleText(" ", client: client))
+        XCTAssertTrue(coordinator.handleText("5", client: client))
+        XCTAssertTrue(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "7", keyCode: 26),
+                client: client
+            )
+        )
+
+        XCTAssertEqual(client.insertTextWrites.map(\.text), [" ", "5", "7"])
+        XCTAssertTrue(client.markedTextWrites.isEmpty)
+        XCTAssertEqual(conversionRecorder.resetCount, 0)
+        XCTAssertEqual(host.hideCandidatePanelCount, 0)
+        XCTAssertTrue(host.candidatePanelFrames.isEmpty)
+    }
+
+    func testEscapeCancelsNativeOnlyCompositionWithoutRedundantRefresh() {
+        let client = FakeInputControllerClient()
+        let conversionRecorder = RefactorRegressionConversionRecorder()
+        let (coordinator, host, _) = makeCoordinator(
+            client: client,
+            conversionEngine: NativeOnlySnapshotConversionEngine(recorder: conversionRecorder)
+        )
+
+        XCTAssertTrue(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "\u{1B}", keyCode: 53),
+                client: client
+            )
+        )
+
+        XCTAssertEqual(conversionRecorder.resetCount, 1)
+        XCTAssertEqual(host.hideCandidatePanelCount, 1)
+        XCTAssertTrue(client.markedTextWrites.isEmpty)
+    }
+
+    func testExternalPreferenceReloadPublishesCandidatePanelOnlyOnce() {
+        let client = FakeInputControllerClient()
+        let runtimeStore = MutableInputMethodRuntimePreferenceStore(
+            preferences: InputMethodRuntimePreferences(cloudContinuationEnabled: true)
+        )
+        let host = FakeInputControllerHost()
+        host.currentClientValue = client
+        let coordinator = InputControllerCoordinator(
+            provider: nil,
+            traditionalInputEngine: nil,
+            inputModePreferenceStore: FixedInputModePreferenceStore(preferences: .standard),
+            runtimePreferenceStore: runtimeStore,
+            initialRuntimePreferences: runtimeStore.preferences,
+            initialAppBundleID: client.bundleIdentifier,
+            userSelectionHistoryPersistence: nil,
+            conversionEngine: FixtureNativeConversionEngine(),
+            host: host,
+            anchorResolver: CandidateAnchorResolver(
+                screenProvider: FixedInputControllerScreenProvider(),
+                accessibilityProvider: NoopAccessibilityAnchorProvider(),
+                traceEnabled: false
+            ),
+            enablesAsyncSuggestionRefresh: true
+        )
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        XCTAssertTrue(coordinator.handleText("i", client: client))
+        let frameCountBeforeReload = host.candidatePanelFrames.count
+
+        runtimeStore.preferences = InputMethodRuntimePreferences(cloudContinuationEnabled: false)
+        coordinator.reloadRuntimePreferencesForExternalChange()
+
+        XCTAssertEqual(host.candidatePanelFrames.count, frameCountBeforeReload + 1)
+    }
+
+    func testDelayedSymbolReanchorSucceedsAfterSameHostRangeDrift() {
+        let client = FakeInputControllerClient()
+        client.bundleIdentifier = "com.microsoft.VSCode"
+        client.selectedRangeValue = NSRange(location: 10, length: 0)
+        let (coordinator, host, _) = makeCoordinator(client: client)
+
+        XCTAssertTrue(coordinator.handleText("/", client: client))
+        let framesBeforeReanchor = host.candidatePanelFrames.count
+
+        // Same host client reports async selectedRange/markedRange update before delayed reanchor fires.
+        client.selectedRangeValue = NSRange(location: 11, length: 0)
+        client.markedRangeValue = NSRange(location: 10, length: 1)
+        client.firstRectValue = CGRect(x: 180, y: 420, width: 0, height: 18)
+        host.runScheduledOperations()
+
+        XCTAssertEqual(host.candidatePanelFrames.count, framesBeforeReanchor + 1)
+        XCTAssertEqual(host.candidatePanelFrames.last?.panelModel.windowState.anchorRect, CGRect(x: 180, y: 420, width: 0, height: 18))
+    }
+
+    func testHostFocusShortcutsCommitRawTextWithoutDiscarding() {
+        let client = FakeInputControllerClient()
+        let (coordinator, _, _) = makeCoordinator(client: client)
+
+        for (shortcutText, keyCode, modifiers) in [
+            (" ", 49, Set<InputModifier>([.command])),
+            (" ", 49, Set<InputModifier>([.control]))
+        ] {
+            XCTAssertTrue(coordinator.handleText("w", client: client))
+            XCTAssertTrue(coordinator.handleText("o", client: client))
+            XCTAssertFalse(
+                coordinator.handle(
+                    stroke: InputKeyStroke(text: shortcutText, keyCode: keyCode, modifiers: modifiers),
+                    client: client
+                )
+            )
+            XCTAssertEqual(coordinator.composedString() as? String, "")
+        }
+
+        XCTAssertEqual(client.insertTextWrites.map(\.text), ["wo", "wo"])
     }
 
     #if canImport(InputMethodKit)
@@ -7639,6 +7803,84 @@ private final class FakeInputControllerHost: InputControllerHost {
         let operations = postInsertVerificationOperations
         postInsertVerificationOperations.removeAll()
         operations.forEach { $0() }
+    }
+}
+
+private struct PrewarmingNativeConversionEngine: KnowTypeConversionEngine {
+    var spaceCommitText: String
+    private var didActivateNative = false
+    private var buffer = ""
+
+    init(spaceCommitText: String) {
+        self.spaceCommitText = spaceCommitText
+    }
+
+    var isNativeActive: Bool {
+        didActivateNative
+    }
+
+    var canPreemptPendingNativePrewarm: Bool {
+        !didActivateNative
+    }
+
+    var snapshot: ConversionEngineSnapshot {
+        ConversionEngineSnapshot(
+            rawInput: buffer,
+            preedit: buffer,
+            candidates: [],
+            engineName: didActivateNative ? "rime-native" : "rime-unavailable"
+        )
+    }
+
+    mutating func reset() {
+        buffer = ""
+    }
+
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        switch key {
+        case .text(let text):
+            buffer += text
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        case .space:
+            didActivateNative = true
+            let committed = buffer.isEmpty ? nil : spaceCommitText
+            buffer = ""
+            return ConversionEngineResult(handled: committed != nil, commitText: committed, snapshot: snapshot)
+        default:
+            return ConversionEngineResult(handled: false, snapshot: snapshot)
+        }
+    }
+}
+
+private struct NativeOnlySnapshotConversionEngine: KnowTypeConversionEngine {
+    let recorder: RefactorRegressionConversionRecorder
+    private var hasActiveSnapshot = true
+
+    init(recorder: RefactorRegressionConversionRecorder) {
+        self.recorder = recorder
+    }
+
+    var isNativeActive: Bool { true }
+
+    var snapshot: ConversionEngineSnapshot {
+        guard hasActiveSnapshot else {
+            return ConversionEngineSnapshot(engineName: "rime-native")
+        }
+        return ConversionEngineSnapshot(
+            rawInput: "",
+            preedit: "ni",
+            candidates: [ConversionEngineCandidate(text: "你", index: 0, source: "rime-native")],
+            engineName: "rime-native"
+        )
+    }
+
+    mutating func reset() {
+        hasActiveSnapshot = false
+        recorder.resetCount += 1
+    }
+
+    mutating func process(_: ConversionEngineKey) -> ConversionEngineResult {
+        ConversionEngineResult(handled: false, snapshot: snapshot)
     }
 }
 

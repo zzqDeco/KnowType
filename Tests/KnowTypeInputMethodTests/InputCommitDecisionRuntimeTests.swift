@@ -217,6 +217,21 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.resultPlan(context: context), .processNativeSpace)
     }
 
+    func testSpaceRoutesToProcessNativeSpaceWhileNativePrewarmIsPendingEvenWhenRawRowIsSelected() {
+        let autoSelectedRaw = InputCandidateSelection(text: "ni", kind: .rawInput)
+        let context = makeContext(
+            action: .space,
+            rawInput: "ni",
+            suggestion: nil,
+            selectedCandidate: autoSelectedRaw,
+            isNativeActive: false,
+            canPreemptPendingNativePrewarm: true
+        )
+
+        XCTAssertEqual(runtime.commitPlan(context: context), .processNativeSpace)
+        XCTAssertEqual(runtime.resultPlan(context: context), .processNativeSpace)
+    }
+
     func testCommitRawCommitsRawInputOnRimeHotPathAndLegacyResolvedSegments() {
         let hotPathContext = makeContext(action: .commitRaw, rawInput: "nishi", isNativeActive: true)
         XCTAssertEqual(runtime.commitPlan(context: hotPathContext), .resolve(.result(.commit("nishi"))))
@@ -260,6 +275,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         hasActiveTextComposition: Bool? = nil,
         enablesAsyncSuggestionRefresh: Bool = true,
         isNativeActive: Bool = false,
+        canPreemptPendingNativePrewarm: Bool = false,
         selectedCandidateShouldSelectBeforeSpace: Bool = false,
         selectedCandidateHasNativeIndex: Bool = false
     ) -> InputCommitDecisionContext {
@@ -285,6 +301,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
             hasActiveTextComposition: hasActiveTextComposition ?? !rawInput.isEmpty,
             enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh,
             isNativeActive: isNativeActive,
+            canPreemptPendingNativePrewarm: canPreemptPendingNativePrewarm,
             selectedCandidateShouldSelectBeforeSpace: selectedCandidateShouldSelectBeforeSpace,
             selectedCandidateHasNativeIndex: selectedCandidateHasNativeIndex,
             appBundleID: "com.example.Editor",

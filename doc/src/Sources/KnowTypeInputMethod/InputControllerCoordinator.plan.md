@@ -16,9 +16,12 @@ Current behavior:
   every list position, including clamped boundaries; changed selection updates
   the same symbol marked range, while an unchanged revision performs no
   duplicate marked-text write and never moves the host caret or selection
-- cancels an active text or symbol session before returning `false` for a
-  `.keyDown` `.hostShortcut` or `.ignored` event, preventing stale compositions
-  from surviving host shortcuts while keeping `.keyUp` as a pure no-op
+- on `.keyDown` `.hostShortcut` (such as Command/Control shortcuts), commits an
+  active text composition's raw text if needed (`commitPolicy: .commitRawIfNeeded`)
+  or cancels an active symbol session before returning `false`; on `.ignored`
+  keys (such as function keys, `Shift+Tab`, or unbound `Option+*`), preserves
+  any active text or symbol composition intact and returns `false` while
+  keeping `.keyUp` as a pure no-op
 - delegates mutually exclusive text/symbol ownership, monotonic ids, symbol
   selection, and value-only symbol transitions to
   `InputActiveSessionRuntime`; text storage remains in
@@ -28,14 +31,15 @@ Current behavior:
   symbol mark, perform at most one host insertion, publish or hide the panel,
   then replay at most one original intent
 - commits active symbols for explicit commit, mouse selection, click-outside,
-  and deactivate only when the current host snapshot matches the latest
-  successful presentation snapshot; focus lifecycle synchronizes the shared
-  mode generation before this decision, while reset, close, missing or changed
-  host context, host shortcut, and mode-generation transitions clear/cancel;
-  when no symbol session is active, `hidePalettes` and `deactivateServer` skip
-  `hostCursorSnapshot` (`selectedRange`, `markedRange`, and `bundleIdentifier`)
-  so idle focus switches never make synchronous reverse-XPC queries back into a
-  transitioning host responder
+  and deactivate only when the current host focus identity (`hostIdentity` and
+  `bundleIdentifier`, tolerating async range updates in Chrome/Electron/VS Code)
+  matches the latest successful presentation snapshot; focus lifecycle
+  synchronizes the shared mode generation before this decision, while reset,
+  close, missing or changed host focus, host shortcut, and mode-generation
+  transitions clear/cancel; when no symbol session is active, `hidePalettes` and
+  `deactivateServer` skip `hostCursorSnapshot` (`selectedRange`, `markedRange`,
+  and `bundleIdentifier`) so idle focus switches never make synchronous
+  reverse-XPC queries back into a transitioning host responder
 - queries `host.currentClient` during controller close only when an active
   symbol, text, or native composition needs cleanup, passing that captured
   client through symbol and text lifecycle cleanup so a matching owned mark is
@@ -75,15 +79,16 @@ Current behavior:
   session, missing callback clients never fall back to a stale host client, and
   unchanged Unicode remains passthrough in ASCII mode
 - treats host `markedRange` as advisory geometry/diagnostic state only; future reconversion must introduce an explicit owned range before replacing existing text
-- tracks KnowType-owned marked text by client and composition id and clears only
-  that exact mark; `InputClientCompositionWriter` owns clear-before-insert
-  ordering and stale ownership release, while idle Return/Enter returns to the
-  host without clearing stale host marked ranges
+- tracks KnowType-owned marked text by client, composition id, and placeholder
+  flag; `InputClientCompositionWriter` pre-clears placeholder marks before
+  insert while normal inline hosts atomically replace marked text through
+  `insertText`, and idle Return/Enter returns to the host without clearing stale
+  host marked ranges
 - clears a text composition's final owned mark before advancing the anchor
   composition id after Backspace
 - retains the short-lived IMK client adapter through the 50 ms symbol reanchor
-  callback, then revalidates composition id, revision, and host snapshot before
-  publishing
+  callback, then revalidates composition id, revision, and host focus identity
+  before publishing
 - maps Return/Enter to raw commit; retired local segment selection is no longer generated on the production IMK path
 - publishes raw marked text and current-page Rime candidates synchronously
 - reads text composition snapshots from `InputActiveSessionRuntime` when building
@@ -101,7 +106,22 @@ Current behavior:
 - supplies candidate-panel publication context: raw input, composition id, raw
   revision, suggestion snapshots, preferred native highlight, AI slot state,
   placement preference, preedit display text, and resolved anchor facts
-- keeps `Space` tied to Rime's highlighted/current candidate for the current raw input; while Rime handles composition without commit, the key is consumed and the marked text refreshes
+- keeps `Space` tied to Rime's highlighted/current candidate for the current raw
+  input (including routing `.space` through `.processNativeSpace` while
+  `RimeConversionEngine.canPreemptPendingNativePrewarm` is `true` so cold-start
+  prewarm completes and commits the real Chinese candidate instead of literal
+  ASCII pinyin); while Rime handles composition without commit, the key is
+  consumed and the marked text refreshes
+- fast-paths idle `Space` and digits when neither text nor symbol composition is
+  active, inserting text directly without running full composition teardown (no
+  Rime reset FFI, no unnecessary `NSPanel.orderOut`, and no fake composition-end
+  lifecycle)
+- checks `hasActiveTextComposition()` for Escape (covering native-only
+  compositions too) without issuing a redundant `refreshComposition` after
+  `resetComposition`; reloads external preferences with a single immediate
+  candidate-panel update (scheduling AI before publishing), and reads live
+  `suggestionStateRuntime` state inside async panel update closures instead of
+  capturing a stale suggestion parameter
 - passes idle printable ASCII back to compatibility hosts when no composition is
   active; native candidate-only snapshots still count as active composition for
   number selection
@@ -151,9 +171,10 @@ Current behavior:
   the coordinator executes ordered effects returned by the runtime instead of
   embedding commit, native conversion, lifecycle finish, and direct passthrough
   ordering inline
-- validates planned turn effect order through `InputTurnSequenceValidator` before
-  executing effects; violations and `KNOWTYPE_TURN_DEBUG=1` traces contain only
-  turn metadata and effect names, never user text
+- validates planned turn effect order through `InputTurnSequenceValidator` under
+  `#if DEBUG` before executing effects (zero release hot-path overhead);
+  violations and `KNOWTYPE_TURN_DEBUG=1` traces contain only turn metadata and
+  effect names, never user text
 - emits privacy-safe input latency stages through `InputDebugDiagnostics`,
   including `handle_key_total`, `commit_decision`,
   `turn_effect.<effectName>`, `refresh_composition`, and
@@ -192,7 +213,7 @@ Current behavior:
   profile construction cost
 - applies AI publications only to the AI slot after
   `InputAIRecommendationRuntime` validates request id, generation, composition
-  id, raw revision, and raw input through `AIRecommendationPatch`
+  id, raw revision, and raw input
 - delegates real-time AI schedule eligibility and skipped-state diagnostics to
   `InputAIRecommendationSchedulePolicy`; request construction, task lifecycle,
   stale-result checks, and patch validation are handled by
@@ -264,10 +285,9 @@ Current behavior:
   raw input; stale suggestions, AI results, or delayed reanchors cannot revive a
   hidden panel
 - resets the conversion engine when Delete clears the raw buffer, including native raw-bypass state from non-ASCII compositions
-- flushes user selection history through `InputLexicalCommitRuntime` on
-  deactivate and close; deactivate falls back
-  to the current IMK client before committing active raw composition through the
-  normal clear-owned-marked-text plus insert path without reading
+- avoids synchronous disk flushes of unused selection history on deactivate and
+  close; deactivate falls back to the current IMK client before committing
+  active raw composition through the normal insert path without reading
   `selectedRange` for post-insert punctuation context on the deactivating host
 - clears KnowType-owned marked text when native handled/no-commit output ends
   with no active raw/preedit, because composition ended without inserted text

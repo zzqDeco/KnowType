@@ -17,15 +17,18 @@ public enum CandidateAnchorSource: String, Sendable, Equatable {
 public struct CandidateAnchorContext: Sendable, Equatable {
     public var compositionID: Int
     public var appBundleID: String?
+    public var clientPID: pid_t?
     public var now: Date
 
     public init(
         compositionID: Int,
         appBundleID: String? = nil,
+        clientPID: pid_t? = nil,
         now: Date = Date()
     ) {
         self.compositionID = compositionID
         self.appBundleID = appBundleID
+        self.clientPID = clientPID
         self.now = now
     }
 }
@@ -85,12 +88,32 @@ public extension ScreenGeometryProviding {
 public protocol InputClientGeometryProviding {
     var selectedRange: NSRange { get }
     var markedRange: NSRange? { get }
+    var processIdentifier: pid_t? { get }
     func firstRect(forCharacterRange range: NSRange) -> CGRect
     func lineHeightRect(forCharacterIndex index: Int) -> CGRect
 }
 
+public extension InputClientGeometryProviding {
+    var processIdentifier: pid_t? { nil }
+}
+
 public protocol AccessibilityAnchorProviding {
     func focusedCaretRect(screenProvider: ScreenGeometryProviding) -> CGRect?
+    func focusedCaretRect(
+        screenProvider: ScreenGeometryProviding,
+        preferredPID: pid_t?,
+        preferredBundleID: String?
+    ) -> CGRect?
+}
+
+public extension AccessibilityAnchorProviding {
+    func focusedCaretRect(
+        screenProvider: ScreenGeometryProviding,
+        preferredPID _: pid_t?,
+        preferredBundleID _: String?
+    ) -> CGRect? {
+        focusedCaretRect(screenProvider: screenProvider)
+    }
 }
 
 public struct NoopAccessibilityAnchorProvider: AccessibilityAnchorProviding {
@@ -111,9 +134,25 @@ public enum CandidateAnchorRejectionReason: String, Sendable, Equatable {
 
 public enum CandidateAnchorValidation {
     public static let minimumCaretHeight: CGFloat = 3
+    public static let fallbackCaretHeight: CGFloat = 18
 
     public static func normalized(_ rect: CGRect) -> CGRect {
-        rect.standardized
+        let standardized = rect.standardized
+        guard standardized.hasAllFiniteGeometry else {
+            return standardized
+        }
+        if isZeroSentinelRect(standardized) {
+            return standardized
+        }
+        if standardized.height <= minimumCaretHeight {
+            return CGRect(
+                x: standardized.minX,
+                y: standardized.minY,
+                width: standardized.width,
+                height: fallbackCaretHeight
+            )
+        }
+        return standardized
     }
 
     public static func rejectionReason(
@@ -129,17 +168,30 @@ public enum CandidateAnchorValidation {
         guard rect.hasAllFiniteGeometry else {
             return .nonFiniteCoordinate
         }
-        let normalizedRect = normalized(rect)
-        guard normalizedRect.hasAllFiniteGeometry else {
+        let standardized = rect.standardized
+        guard standardized.hasAllFiniteGeometry else {
             return .nonFiniteCoordinate
         }
-        if normalizedRect.height <= minimumCaretHeight {
+        if isZeroSentinelRect(standardized) {
             return .zeroHeight
+        }
+        if screenProvider.screen(containing: standardized) == nil {
+            return .offscreen
+        }
+        let normalizedRect = normalized(standardized)
+        guard normalizedRect.hasAllFiniteGeometry else {
+            return .nonFiniteCoordinate
         }
         if screenProvider.screen(containing: normalizedRect) == nil {
             return .offscreen
         }
         return nil
+    }
+
+    private static func isZeroSentinelRect(_ standardized: CGRect) -> Bool {
+        standardized.origin == .zero
+            && standardized.width == 0
+            && standardized.height <= minimumCaretHeight
     }
 
     public static func isUsable(
@@ -287,7 +339,12 @@ public final class CandidateAnchorResolver {
 
         if shouldProbeAccessibility(context: context) {
             probeCount += 1
-            if let accessibilityRect = accessibilityProvider.focusedCaretRect(screenProvider: screenProvider) {
+            let preferredPID = context.clientPID ?? client?.processIdentifier
+            if let accessibilityRect = accessibilityProvider.focusedCaretRect(
+                screenProvider: screenProvider,
+                preferredPID: preferredPID,
+                preferredBundleID: context.appBundleID
+            ) {
                 if let result = freshResult(
                     rect: accessibilityRect,
                     source: .accessibilityFocusedRange,
@@ -413,8 +470,7 @@ public final class CandidateAnchorResolver {
     }
 
     private func canPrioritizeScopedAnchor(_ anchor: ScopedAnchor) -> Bool {
-        let screens = screenProvider.screens
-        return screens.count == 1 && screens[0].identifier == anchor.screenID
+        screenProvider.screens.contains { $0.identifier == anchor.screenID }
     }
 
     private func scopedLastUsableResult(
@@ -594,12 +650,72 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
     public init() {}
 
     public func focusedCaretRect(screenProvider: ScreenGeometryProviding) -> CGRect? {
-        guard AXIsProcessTrusted(),
-              let app = NSWorkspace.shared.frontmostApplication else {
+        focusedCaretRect(
+            screenProvider: screenProvider,
+            preferredPID: nil,
+            preferredBundleID: nil
+        )
+    }
+
+    public func focusedCaretRect(
+        screenProvider: ScreenGeometryProviding,
+        preferredPID: pid_t?,
+        preferredBundleID: String?
+    ) -> CGRect? {
+        guard AXIsProcessTrusted() else {
             return nil
         }
 
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        let bundlePIDs: [pid_t]
+        if let preferredBundleID, !preferredBundleID.isEmpty {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: preferredBundleID)
+            let active = running.filter(\.isActive).map(\.processIdentifier)
+            let inactive = running.filter { !$0.isActive }.map(\.processIdentifier)
+            bundlePIDs = active + inactive
+        } else {
+            bundlePIDs = []
+        }
+
+        let candidatePIDs = Self.candidatePIDs(
+            preferredPID: preferredPID,
+            bundlePIDs: bundlePIDs,
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+        )
+
+        for pid in candidatePIDs {
+            if let rect = focusedCaretRect(forPID: pid, screenProvider: screenProvider) {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    static func candidatePIDs(
+        preferredPID: pid_t?,
+        bundlePIDs: [pid_t],
+        frontmostPID: pid_t?
+    ) -> [pid_t] {
+        var ordered: [pid_t] = []
+        var seen: Set<pid_t> = []
+        func appendIfValid(_ pid: pid_t?) {
+            guard let pid, pid > 0, seen.insert(pid).inserted else {
+                return
+            }
+            ordered.append(pid)
+        }
+        appendIfValid(preferredPID)
+        for pid in bundlePIDs {
+            appendIfValid(pid)
+        }
+        appendIfValid(frontmostPID)
+        return ordered
+    }
+
+    private func focusedCaretRect(
+        forPID pid: pid_t,
+        screenProvider: ScreenGeometryProviding
+    ) -> CGRect? {
+        let appElement = AXUIElementCreateApplication(pid)
         var focusedValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
             appElement,
@@ -670,6 +786,18 @@ struct IMKTextInputGeometryAdapter: InputClientGeometryProviding {
             return nil
         }
         return range
+    }
+
+    var processIdentifier: pid_t? {
+        guard let bundleID = client.bundleIdentifier(), !bundleID.isEmpty else {
+            return nil
+        }
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.bundleIdentifier == bundleID {
+            return frontmost.processIdentifier
+        }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        return (running.first(where: \.isActive) ?? running.first)?.processIdentifier
     }
 
     func firstRect(forCharacterRange range: NSRange) -> CGRect {

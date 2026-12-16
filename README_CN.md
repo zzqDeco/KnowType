@@ -378,7 +378,7 @@ launchctl unsetenv KNOWTYPE_ANCHOR_DEBUG
 | `0` | 有纠错候选可见时提交原始 composition；没有 active composition 时输入 `0`，或在兼容宿主中直通给宿主。 |
 | 普通标点 | composition 活跃时先交给 Rime schema 处理；Rime 不处理时只生成最终 direct 输出或有序符号候选。空闲半角 ASCII 由宿主兼容 writer 决定由 KnowType 插入还是交还宿主；直通时不会打开符号 session。 |
 | `/` 等多义符号 | 中文标点模式下打开符号 composition。inline 宿主以 marked text 预览当前符号；commit-only 宿主保留 placeholder，并在候选窗顶部显示同一预览。`Space`、Return、当前页有效数字或鼠标选择提交；`Escape`、Backspace 取消；再次按相同 trigger 会移动到下一候选。候选活动期间方向键和翻页命令均被消费，包括首尾边界；其他 printable 输入会先提交当前符号，再正常处理一次原按键。 |
-| Command/Control 宿主快捷键 | 先清理并取消已打开的符号 composition，再把快捷键交给当前宿主，避免残留 marked text 或后续 `Space` 提交旧符号。 |
+| Command/Control 宿主快捷键 | 在把快捷键交给当前宿主前，提交活跃文字 composition 的原始文本（或取消已打开的符号 composition）；功能键等无害忽略按键会保留活跃 composition 不被清空。 |
 | `Option + .` | 中文输入模式下手动切换中文/英文标点，覆盖持续到下一次中英切换；ASCII 模式下保持英文标点并仅重显状态。 |
 | `Option + /` | 切换进程级中文/ASCII 输入模式，同时恢复中文/英文标点联动；所有 App 共享。 |
 | `Shift + Space` | 切换进程级半角/全角字符，不改变中英输入或标点模式。全角会转换 ASCII `!` 到 `~` 及普通空格，不转换控制字符、Tab 或换行。 |
@@ -405,9 +405,9 @@ IDE、Electron shell 和未知客户端默认都使用 inline attributed marked 
 flags 读取。InputMethodKit responder 导航命令只在符号候选活动时单独处理，避免
 同一次方向键继续移动宿主光标或选区。文字 composition 会在符号 session 打开前先
 完整提交；取消符号不会恢复或删除已经提交的文字。显式 commit 会确认当前符号；
-点击外部或 deactivate 只有在焦点、宿主身份和光标范围仍与 session 创建时一致时
-才确认，宿主上下文变化或缺失时会取消且不写入。reset、close、宿主快捷键和输入
-模式变化也会取消。符号 session 不启动 AI、Rime 学习或 Provider context。inline
+点击外部或 deactivate 只有在焦点与宿主身份（host identity 与 bundle）仍与
+session 打开时一致时才确认，宿主上下文变化或缺失时会取消且不写入。reset、
+close、宿主快捷键和输入模式变化也会取消。符号 session 不启动 AI、Rime 学习或 Provider context。inline
 宿主以 marked text 显示当前符号；终端类或 override commit-only 宿主保留 U+3000
 carrier，并在候选窗 preedit 行显示同一当前符号。选择变化会同步更新预览，首尾
 边界未移动时不会重复改写 mark。已打开的符号 session 在偏好刷新后仍沿用创建时

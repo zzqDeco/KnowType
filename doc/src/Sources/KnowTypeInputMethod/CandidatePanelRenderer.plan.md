@@ -21,8 +21,10 @@ is disabled and privacy-safe; commit-only preedit carries the raw/preedit
 display text from the coordinator. Neither fixed row has a selection identity or
 shortcut.
 Row ordering, enabled state, and selection identity come from
-`CandidatePanelRowBuilder`; the renderer owns shortcut label strings and
-render-row accessibility projection.
+`CandidatePanelRowBuilder`; `render(state:rowList:)` reuses a prebuilt
+`CandidatePanelRowList` (such as `state.cachedRowList`) when supplied so a
+panel update does not rebuild candidate rows twice, while the renderer owns
+shortcut label strings and render-row accessibility projection.
 
 Candidate rows are paged through `CandidatePanelPagingState`, with a default adaptive page size of 6 rows so short candidates can remain in a compact horizontal macOS-style panel. Fixed preedit rows do not consume candidate page slots. Vertical-list mode may use up to 9 rows. `CandidatePanelState` owns the active page and moves PageDown/PageUp to the same visible row offset on the target page, clamping on short final pages; arrow navigation advances by one visible row and crosses page boundaries only when the selection moves past a page edge.
 

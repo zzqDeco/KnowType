@@ -123,9 +123,15 @@ public struct CandidatePanelPagingState: Sendable, Equatable {
 
 public struct CandidatePanelState: Sendable, Equatable {
     public private(set) var windowState: CandidatePanelWindowState
+    private(set) var cachedRowList: CandidatePanelRowList?
 
     public init(windowState: CandidatePanelWindowState = CandidatePanelWindowState()) {
         self.windowState = windowState
+        self.cachedRowList = nil
+    }
+
+    public static func == (lhs: CandidatePanelState, rhs: CandidatePanelState) -> Bool {
+        lhs.windowState == rhs.windowState
     }
 
     public mutating func update(
@@ -157,28 +163,35 @@ public struct CandidatePanelState: Sendable, Equatable {
             aiRecommendation: aiRecommendation,
             symbolCandidates: symbolCandidates
         )
-        let hasRows = !CandidatePanelRowBuilder().buildRows(in: viewModel).isEmpty
-        let isVisible = isDisplayable && hasRows
+        let rowBuilder = CandidatePanelRowBuilder()
+        let rowList = rowBuilder.buildRows(in: viewModel)
+        let isVisible = isDisplayable && !rowList.isEmpty
         let selection = isVisible ? selectionAfterUpdate(
             rawInput: rawInput,
             viewModel: viewModel,
+            pageableRows: rowList.pageableRows,
+            rowBuilder: rowBuilder,
             preferredSelection: preferredSelection
         ) : nil
-        let paging = pagingState(for: selection, in: viewModel, pageSize: pageSize)
+        let paging = isVisible
+            ? pagingState(for: selection, in: rowList.pageableRows, pageSize: pageSize)
+            : CandidatePanelPagingState(pageSize: pageSize)
         windowState = CandidatePanelWindowState(
             isVisible: isVisible,
             anchorRect: anchorRect,
             anchorSource: anchorSource,
             viewModel: viewModel,
             selection: selection,
-            paging: isVisible ? paging : CandidatePanelPagingState(pageSize: pageSize),
+            paging: paging,
             layoutMode: layoutMode,
             placementPreference: placementPreference
         )
+        cachedRowList = rowList
     }
 
     public mutating func hide() {
         windowState = CandidatePanelWindowState()
+        cachedRowList = nil
     }
 
     @discardableResult
@@ -187,7 +200,9 @@ public struct CandidatePanelState: Sendable, Equatable {
             return false
         }
         windowState.viewModel.modeStatusText = nil
-        if CandidatePanelRowBuilder().buildRows(in: windowState.viewModel).isEmpty {
+        let rowList = CandidatePanelRowBuilder().buildRows(in: windowState.viewModel)
+        cachedRowList = rowList
+        if rowList.isEmpty {
             windowState.isVisible = false
             windowState.selection = nil
             windowState.paging = CandidatePanelPagingState(pageSize: windowState.paging.pageSize)
@@ -293,8 +308,14 @@ public struct CandidatePanelState: Sendable, Equatable {
               number > 0 else {
             return nil
         }
-        let visibleRows = visibleSelectableRows()
-            .filter { hasVisibleNumberShortcut($0, in: windowState.viewModel) }
+        let rows = pageableRows()
+        let range = windowState.paging.visibleRange(in: rows)
+        let visibleRows = rows[range].compactMap { row -> CandidatePanelSelection? in
+            guard row.isEnabled, row.isNumberShortcutEligible else {
+                return nil
+            }
+            return row.selection
+        }
         let shortcutIndex = number - 1
         guard visibleRows.indices.contains(shortcutIndex) else {
             return nil
@@ -326,25 +347,28 @@ public struct CandidatePanelState: Sendable, Equatable {
     private func selectionAfterUpdate(
         rawInput: String,
         viewModel: CandidatePanelViewModel,
+        pageableRows: [CandidatePanelRowItem],
+        rowBuilder: CandidatePanelRowBuilder,
         preferredSelection: CandidatePanelSelection?
     ) -> CandidatePanelSelection? {
         if let preferredSelection,
-           isValidSelection(preferredSelection, in: viewModel) {
+           isValidSelection(preferredSelection, in: viewModel, pageableRows: pageableRows) {
             return preferredSelection
         }
         if windowState.viewModel.rawInput == rawInput,
            let selection = windowState.selection,
-           canPreserveSelection(selection, in: viewModel) {
+           canPreserveSelection(selection, in: viewModel, pageableRows: pageableRows) {
             return selection
         }
-        return CandidatePanelRowBuilder().defaultSelection(in: viewModel)
+        return rowBuilder.defaultSelection(in: pageableRows)
     }
 
     private func isValidSelection(
         _ selection: CandidatePanelSelection,
-        in viewModel: CandidatePanelViewModel
+        in viewModel: CandidatePanelViewModel,
+        pageableRows: [CandidatePanelRowItem]
     ) -> Bool {
-        guard pageableRows(in: viewModel).contains(where: { $0.isEnabled && $0.selection == selection }) else {
+        guard pageableRows.contains(where: { $0.isEnabled && $0.selection == selection }) else {
             return false
         }
 
@@ -364,9 +388,10 @@ public struct CandidatePanelState: Sendable, Equatable {
 
     private func canPreserveSelection(
         _ selection: CandidatePanelSelection,
-        in viewModel: CandidatePanelViewModel
+        in viewModel: CandidatePanelViewModel,
+        pageableRows: [CandidatePanelRowItem]
     ) -> Bool {
-        guard isValidSelection(selection, in: viewModel) else {
+        guard isValidSelection(selection, in: viewModel, pageableRows: pageableRows) else {
             return false
         }
 
@@ -398,17 +423,11 @@ public struct CandidatePanelState: Sendable, Equatable {
     }
 
     private func pageableRows() -> [CandidatePanelRowItem] {
-        pageableRows(in: windowState.viewModel)
+        cachedRowList?.pageableRows ?? pageableRows(in: windowState.viewModel)
     }
 
     private func selectableRows(in rows: [CandidatePanelRowItem]) -> [CandidatePanelSelection] {
         rows.compactMap { $0.isEnabled ? $0.selection : nil }
-    }
-
-    private func visibleSelectableRows() -> [CandidatePanelSelection] {
-        let rows = pageableRows()
-        let range = windowState.paging.visibleRange(in: rows)
-        return rows[range].compactMap { $0.isEnabled ? $0.selection : nil }
     }
 
     private func pageableRows(in viewModel: CandidatePanelViewModel) -> [CandidatePanelRowItem] {
@@ -490,10 +509,9 @@ public struct CandidatePanelState: Sendable, Equatable {
 
     private func pagingState(
         for selection: CandidatePanelSelection?,
-        in viewModel: CandidatePanelViewModel,
+        in rows: [CandidatePanelRowItem],
         pageSize: Int
     ) -> CandidatePanelPagingState {
-        let rows = pageableRows(in: viewModel)
         guard let selection,
               let rowIndex = rows.firstIndex(where: { $0.isEnabled && $0.selection == selection }) else {
             return CandidatePanelPagingState(pageSize: pageSize)
@@ -513,12 +531,5 @@ public struct CandidatePanelState: Sendable, Equatable {
             currentPage: currentPage,
             pageSize: normalizedPageSize
         )
-    }
-
-    private func hasVisibleNumberShortcut(
-        _ selection: CandidatePanelSelection,
-        in viewModel: CandidatePanelViewModel
-    ) -> Bool {
-        CandidatePanelRowBuilder().hasVisibleNumberShortcut(selection, in: viewModel)
     }
 }

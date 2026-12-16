@@ -13,15 +13,32 @@ final class CandidateAnchorResolverTests: XCTestCase {
         )
     }
 
-    func testValidationRejectsZeroHeightAndOffscreenRects() {
+    func testValidationAcceptsOnScreenZeroHeightAndRejectsZeroSentinelAndOffscreenRects() {
         let screens = screenProvider()
 
         XCTAssertEqual(
             CandidateAnchorValidation.rejectionReason(
-                for: CGRect(x: 40, y: 40, width: 0, height: 0),
+                for: .zero,
                 screenProvider: screens
             ),
             .zeroHeight
+        )
+        XCTAssertNil(
+            CandidateAnchorValidation.rejectionReason(
+                for: CGRect(x: 40, y: 40, width: 0, height: 0),
+                screenProvider: screens
+            )
+        )
+        XCTAssertEqual(
+            CandidateAnchorValidation.normalized(CGRect(x: 40, y: 40, width: 0, height: 0)),
+            CGRect(x: 40, y: 40, width: 0, height: CandidateAnchorValidation.fallbackCaretHeight)
+        )
+        XCTAssertEqual(
+            CandidateAnchorValidation.rejectionReason(
+                for: CGRect(x: 2_000, y: 2_000, width: 0, height: 0),
+                screenProvider: screens
+            ),
+            .offscreen
         )
         XCTAssertEqual(
             CandidateAnchorValidation.rejectionReason(
@@ -221,43 +238,58 @@ final class CandidateAnchorResolverTests: XCTestCase {
         XCTAssertEqual(accessibility.callCount, 0)
     }
 
-    func testMultiScreenCacheDoesNotSuppressLineHeightAnchorOnCurrentDisplay() {
+    func testMultiScreenScopedCachePrioritizesSameCompositionAndProbesNewCompositionOnSecondDisplay() {
         let screens = multiScreenProvider()
         let accessibility = FakeAccessibilityAnchorProvider(rect: nil)
         let resolver = CandidateAnchorResolver(
             screenProvider: screens,
             accessibilityProvider: accessibility
         )
+        let cachedAnchor = CGRect(x: 60, y: 60, width: 0, height: 18)
         _ = resolver.resolve(
             client: FakeInputClientGeometry(
                 selectedRange: NSRange(location: 0, length: 0),
                 markedRange: nil,
                 firstRects: [
-                    NSRange(location: 0, length: 0): CGRect(x: 60, y: 60, width: 0, height: 18)
+                    NSRange(location: 0, length: 0): cachedAnchor
                 ]
             ),
-            context: context(now: 1_000)
+            context: context(compositionID: 1, now: 1_000)
         )
         let currentAnchor = CGRect(x: 900, y: 80, width: 0, height: 18)
-        let movedClient = FakeInputClientGeometry(
+        let sameCompositionClient = FakeInputClientGeometry(
             selectedRange: NSRange(location: 0, length: 0),
             markedRange: nil,
             firstRects: [NSRange(location: 0, length: 0): .zero],
             lineRects: [0: currentAnchor]
         )
 
-        let result = resolver.resolve(
-            client: movedClient,
-            context: context(now: 1_000.05)
+        let sameCompositionResult = resolver.resolve(
+            client: sameCompositionClient,
+            context: context(compositionID: 1, now: 1_000.05)
         )
+        XCTAssertEqual(sameCompositionResult.source, .lastUsableScoped)
+        XCTAssertEqual(sameCompositionResult.rect, cachedAnchor)
+        XCTAssertEqual(sameCompositionClient.requestedLineRects, [])
+        XCTAssertEqual(accessibility.callCount, 0)
 
-        XCTAssertEqual(result.source, .lineHeightRect)
-        XCTAssertEqual(result.rect, currentAnchor)
+        let movedClient = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 0, length: 0),
+            markedRange: nil,
+            firstRects: [NSRange(location: 0, length: 0): .zero],
+            lineRects: [0: currentAnchor]
+        )
+        let newCompositionResult = resolver.resolve(
+            client: movedClient,
+            context: context(compositionID: 2, now: 1_000.10)
+        )
+        XCTAssertEqual(newCompositionResult.source, .lineHeightRect)
+        XCTAssertEqual(newCompositionResult.rect, currentAnchor)
         XCTAssertEqual(movedClient.requestedLineRects, [0])
         XCTAssertEqual(accessibility.callCount, 0)
     }
 
-    func testMultiScreenCacheDoesNotSuppressAccessibilityAnchorOnCurrentDisplay() {
+    func testMultiScreenScopedCachePrioritizesSameCompositionAndAllowsAccessibilityOnNewComposition() {
         let screens = multiScreenProvider()
         let currentAnchor = CGRect(x: 940, y: 100, width: 0, height: 20)
         let accessibility = FakeAccessibilityAnchorProvider(rect: currentAnchor)
@@ -265,29 +297,42 @@ final class CandidateAnchorResolverTests: XCTestCase {
             screenProvider: screens,
             accessibilityProvider: accessibility
         )
+        let cachedAnchor = CGRect(x: 60, y: 60, width: 0, height: 18)
         _ = resolver.resolve(
             client: FakeInputClientGeometry(
                 selectedRange: NSRange(location: 0, length: 0),
                 markedRange: nil,
                 firstRects: [
-                    NSRange(location: 0, length: 0): CGRect(x: 60, y: 60, width: 0, height: 18)
+                    NSRange(location: 0, length: 0): cachedAnchor
                 ]
             ),
-            context: context(now: 1_000)
+            context: context(compositionID: 1, now: 1_000)
         )
 
-        let result = resolver.resolve(
+        let sameCompositionResult = resolver.resolve(
             client: FakeInputClientGeometry(
                 selectedRange: NSRange(location: 0, length: 0),
                 markedRange: nil,
                 firstRects: [NSRange(location: 0, length: 0): .zero],
                 lineRects: [0: .zero]
             ),
-            context: context(now: 1_000.05)
+            context: context(compositionID: 1, now: 1_000.05)
         )
+        XCTAssertEqual(sameCompositionResult.source, .lastUsableScoped)
+        XCTAssertEqual(sameCompositionResult.rect, cachedAnchor)
+        XCTAssertEqual(accessibility.callCount, 0)
 
-        XCTAssertEqual(result.source, .accessibilityFocusedRange)
-        XCTAssertEqual(result.rect, currentAnchor)
+        let newCompositionResult = resolver.resolve(
+            client: FakeInputClientGeometry(
+                selectedRange: NSRange(location: 0, length: 0),
+                markedRange: nil,
+                firstRects: [NSRange(location: 0, length: 0): .zero],
+                lineRects: [0: .zero]
+            ),
+            context: context(compositionID: 2, now: 1_000.10)
+        )
+        XCTAssertEqual(newCompositionResult.source, .accessibilityFocusedRange)
+        XCTAssertEqual(newCompositionResult.rect, currentAnchor)
         XCTAssertEqual(accessibility.callCount, 1)
     }
 
@@ -620,6 +665,71 @@ final class CandidateAnchorResolverTests: XCTestCase {
         )
     }
 
+    func testResolverAcceptsValidOnScreenZeroHeightCaretWithFallbackHeight() {
+        let client = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 5, length: 0),
+            markedRange: nil,
+            firstRects: [
+                NSRange(location: 5, length: 0): CGRect(x: 320, y: 410, width: 0, height: 0)
+            ]
+        )
+        let resolver = CandidateAnchorResolver(screenProvider: screenProvider())
+
+        let result = resolver.resolve(client: client, context: context())
+
+        XCTAssertEqual(result.source, .firstRectSelectedEnd)
+        XCTAssertEqual(
+            result.rect,
+            CGRect(x: 320, y: 410, width: 0, height: CandidateAnchorValidation.fallbackCaretHeight)
+        )
+        XCTAssertTrue(result.isFresh)
+    }
+
+    func testResolverForwardsClientPIDAndBundleIDToAccessibilityProvider() {
+        let accessibility = RecordingPIDAccessibilityAnchorProvider(
+            rect: CGRect(x: 120, y: 240, width: 0, height: 18)
+        )
+        let client = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 0, length: 0),
+            markedRange: nil,
+            processIdentifier: 4321,
+            firstRects: [NSRange(location: 0, length: 0): .zero],
+            lineRects: [0: .zero]
+        )
+        let resolver = CandidateAnchorResolver(
+            screenProvider: screenProvider(),
+            accessibilityProvider: accessibility
+        )
+
+        let result = resolver.resolve(
+            client: client,
+            context: context(appBundleID: "com.apple.Spotlight")
+        )
+
+        XCTAssertEqual(result.source, .accessibilityFocusedRange)
+        XCTAssertEqual(accessibility.recordedPreferredPIDs, [4321])
+        XCTAssertEqual(accessibility.recordedPreferredBundleIDs, ["com.apple.Spotlight"])
+
+        #if canImport(AppKit) && canImport(ApplicationServices)
+        XCTAssertEqual(
+            SystemAccessibilityAnchorProvider.candidatePIDs(
+                preferredPID: 4321,
+                bundlePIDs: [4321, 5555, 0, -1],
+                frontmostPID: 9999
+            ),
+            [4321, 5555, 9999]
+        )
+        XCTAssertEqual(
+            SystemAccessibilityAnchorProvider.candidatePIDs(
+                preferredPID: nil,
+                bundlePIDs: [5555],
+                frontmostPID: 9999
+            ),
+            [5555, 9999]
+        )
+        #endif
+    }
+
     private func context(
         compositionID: Int = 1,
         appBundleID: String? = "com.example.app",
@@ -670,6 +780,30 @@ private final class FakeScreenGeometryProvider: ScreenGeometryProviding {
     }
 }
 
+private final class RecordingPIDAccessibilityAnchorProvider: AccessibilityAnchorProviding {
+    var rect: CGRect?
+    private(set) var recordedPreferredPIDs: [pid_t?] = []
+    private(set) var recordedPreferredBundleIDs: [String?] = []
+
+    init(rect: CGRect?) {
+        self.rect = rect
+    }
+
+    func focusedCaretRect(screenProvider _: ScreenGeometryProviding) -> CGRect? {
+        rect
+    }
+
+    func focusedCaretRect(
+        screenProvider _: ScreenGeometryProviding,
+        preferredPID: pid_t?,
+        preferredBundleID: String?
+    ) -> CGRect? {
+        recordedPreferredPIDs.append(preferredPID)
+        recordedPreferredBundleIDs.append(preferredBundleID)
+        return rect
+    }
+}
+
 private final class FakeAccessibilityAnchorProvider: AccessibilityAnchorProviding {
     var rect: CGRect?
     private(set) var callCount = 0
@@ -687,6 +821,7 @@ private final class FakeAccessibilityAnchorProvider: AccessibilityAnchorProvidin
 private final class FakeInputClientGeometry: InputClientGeometryProviding {
     var selectedRange: NSRange
     var markedRange: NSRange?
+    var processIdentifier: pid_t?
     var firstRects: [NSRange: CGRect]
     var lineRects: [Int: CGRect]
     var defaultFirstRect: CGRect
@@ -698,6 +833,7 @@ private final class FakeInputClientGeometry: InputClientGeometryProviding {
     init(
         selectedRange: NSRange,
         markedRange: NSRange?,
+        processIdentifier: pid_t? = nil,
         firstRects: [NSRange: CGRect] = [:],
         lineRects: [Int: CGRect] = [:],
         defaultFirstRect: CGRect = .zero,
@@ -706,6 +842,7 @@ private final class FakeInputClientGeometry: InputClientGeometryProviding {
     ) {
         self.selectedRange = selectedRange
         self.markedRange = markedRange
+        self.processIdentifier = processIdentifier
         self.firstRects = firstRects
         self.lineRects = lineRects
         self.defaultFirstRect = defaultFirstRect
