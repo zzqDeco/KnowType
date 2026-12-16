@@ -200,6 +200,12 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
                   bundleVersion != stateVersion {
             warnings.append("install_state_version_mismatch")
         }
+        if acceptedLearning.history.readError != nil {
+            warnings.append("accepted_learning_history_unreadable")
+        }
+        if acceptedLearning.feedback.history.readError != nil {
+            warnings.append("accepted_feedback_history_unreadable")
+        }
 
         let userData = UserDataSection(
             appSupport: supportURL.path,
@@ -253,6 +259,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             "backups.latestVersion=\(backups.latest?.version ?? "")",
             "backups.latestBuild=\(backups.latest?.build ?? "")",
             "acceptedLearning.records=\(learning.history.recordCount)",
+            "acceptedLearning.historyReadable=\(learning.history.readError == nil ? "yes" : "no")",
+            "acceptedLearning.historyReadError=\(learning.history.readError ?? "")",
             "acceptedLearning.historyHash=\(learningHistoryHash)",
             "acceptedLearning.summaryExists=\(learning.summary.exists ? "yes" : "no")",
             "acceptedLearning.summaryCurrent=\(learning.summary.isCurrentWithHistory ? "yes" : "no")",
@@ -262,6 +270,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             "acceptedLearning.mirrorExists=\(learning.mirror.exists ? "yes" : "no")",
             "acceptedLearning.invalidLines=\(invalidLearningLines)",
             "acceptedFeedback.records=\(feedback.history.recordCount)",
+            "acceptedFeedback.historyReadable=\(feedback.history.readError == nil ? "yes" : "no")",
+            "acceptedFeedback.historyReadError=\(feedback.history.readError ?? "")",
             "acceptedFeedback.historyHash=\(feedbackHistoryHash)",
             "acceptedFeedback.summaryExists=\(feedback.summary.exists ? "yes" : "no")",
             "acceptedFeedback.summaryCurrent=\(feedback.summary.isCurrentWithHistory ? "yes" : "no")",

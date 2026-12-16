@@ -698,6 +698,8 @@ provider_exists="no"
 default_provider_summary=""
 rime_user_data_exists="no"
 accepted_records="0"
+accepted_history_readable="yes"
+accepted_history_read_error=""
 accepted_history_hash="none"
 accepted_summary_exists="no"
 accepted_summary_current="yes"
@@ -707,6 +709,8 @@ accepted_lexical_injected="no"
 accepted_mirror_exists="no"
 accepted_invalid_lines="0"
 accepted_feedback_records="0"
+accepted_feedback_history_readable="yes"
+accepted_feedback_history_read_error=""
 accepted_feedback_hash="none"
 accepted_feedback_summary_exists="no"
 accepted_feedback_summary_current="yes"
@@ -726,6 +730,8 @@ if DIAG_SUMMARY="$(run_diagnostics_tool "--shell-summary")"; then
       provider.defaultSummary) default_provider_summary="$value" ;;
       rime.userDataExists) rime_user_data_exists="$value" ;;
       acceptedLearning.records) accepted_records="$value" ;;
+      acceptedLearning.historyReadable) accepted_history_readable="$value" ;;
+      acceptedLearning.historyReadError) accepted_history_read_error="$value" ;;
       acceptedLearning.historyHash) accepted_history_hash="$value" ;;
       acceptedLearning.summaryExists) accepted_summary_exists="$value" ;;
       acceptedLearning.summaryCurrent) accepted_summary_current="$value" ;;
@@ -735,6 +741,8 @@ if DIAG_SUMMARY="$(run_diagnostics_tool "--shell-summary")"; then
       acceptedLearning.mirrorExists) accepted_mirror_exists="$value" ;;
       acceptedLearning.invalidLines) accepted_invalid_lines="$value" ;;
       acceptedFeedback.records) accepted_feedback_records="$value" ;;
+      acceptedFeedback.historyReadable) accepted_feedback_history_readable="$value" ;;
+      acceptedFeedback.historyReadError) accepted_feedback_history_read_error="$value" ;;
       acceptedFeedback.historyHash) accepted_feedback_hash="$value" ;;
       acceptedFeedback.summaryExists) accepted_feedback_summary_exists="$value" ;;
       acceptedFeedback.summaryCurrent) accepted_feedback_summary_current="$value" ;;
@@ -785,12 +793,25 @@ for profile_path in "$AI_PROFILE_JSON" "$ENV_MD" "$CORRECTION_MD" "$LEXICAL_PROF
   fi
 done
 
-info "accepted AI learning: records=$accepted_records hash=$accepted_history_hash summary=$accepted_summary_exists terms=$accepted_terms commits=$accepted_commits lexicalInjected=$accepted_lexical_injected mirror=$accepted_mirror_exists"
-info "accepted AI feedback: records=$accepted_feedback_records hash=$accepted_feedback_hash summary=$accepted_feedback_summary_exists strong=$accepted_feedback_strong_count avoidTerms=$accepted_feedback_avoid_terms mirror=$accepted_feedback_mirror_exists"
-if [[ "$accepted_summary_current" != "yes" ]]; then
+accepted_records_display="$accepted_records"
+if [[ "$accepted_history_readable" != "yes" ]]; then
+  accepted_records_display="unreadable"
+fi
+accepted_feedback_records_display="$accepted_feedback_records"
+if [[ "$accepted_feedback_history_readable" != "yes" ]]; then
+  accepted_feedback_records_display="unreadable"
+fi
+
+info "accepted AI learning: records=$accepted_records_display hash=$accepted_history_hash summary=$accepted_summary_exists terms=$accepted_terms commits=$accepted_commits lexicalInjected=$accepted_lexical_injected mirror=$accepted_mirror_exists"
+info "accepted AI feedback: records=$accepted_feedback_records_display hash=$accepted_feedback_hash summary=$accepted_feedback_summary_exists strong=$accepted_feedback_strong_count avoidTerms=$accepted_feedback_avoid_terms mirror=$accepted_feedback_mirror_exists"
+if [[ "$accepted_history_readable" != "yes" ]]; then
+  warn "could not read accepted AI learning history (${accepted_history_read_error:-unreadable})"
+elif [[ "$accepted_summary_current" != "yes" ]]; then
   warn "accepted AI learning summary is stale or missing; run ./scripts/accepted-learning.sh rebuild"
 fi
-if [[ "$accepted_feedback_summary_current" != "yes" ]]; then
+if [[ "$accepted_feedback_history_readable" != "yes" ]]; then
+  warn "could not read accepted AI feedback history (${accepted_feedback_history_read_error:-unreadable})"
+elif [[ "$accepted_feedback_summary_current" != "yes" ]]; then
   warn "accepted AI feedback summary is stale or missing; run ./scripts/accepted-learning.sh rebuild"
 fi
 if [[ "${accepted_invalid_lines:-0}" != "0" ]]; then

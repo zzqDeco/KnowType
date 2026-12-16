@@ -130,6 +130,60 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         XCTAssertTrue(shellLines.contains("acceptedLearning.invalidLines=2"))
         XCTAssertTrue(shellLines.contains("acceptedFeedback.summaryCurrent=yes"))
         XCTAssertTrue(shellLines.contains("acceptedFeedback.invalidLines=2"))
+        XCTAssertTrue(shellLines.contains("acceptedLearning.historyReadable=yes"))
+        XCTAssertTrue(shellLines.contains("acceptedFeedback.historyReadable=yes"))
+    }
+
+    func testCollectFlagsUnreadableAcceptedLearningAndFeedbackHistoriesInsteadOfTreatingAsEmpty() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnostics-unreadable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
+        let aiDir = support.appendingPathComponent("AI", isDirectory: true)
+        let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: aiDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try makeBundle(at: bundle, version: "0.3.0", build: "42")
+
+        // Create directories at the JSONL history paths so Data(contentsOf:) reliably fails with EISDIR even under root/CI.
+        try FileManager.default.createDirectory(
+            at: aiDir.appendingPathComponent("accepted-ai-learning.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: aiDir.appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let snapshot = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            inputMethodBundleURL: bundle
+        )
+
+        let learning = snapshot.userData.acceptedLearning
+        XCTAssertNotNil(learning.history.readError)
+        XCTAssertFalse(learning.summary.isCurrentWithHistory, "Unreadable history must never report missing summary as current")
+        XCTAssertTrue(learning.warnings.contains("history_unreadable"))
+        XCTAssertFalse(learning.warnings.contains("summary_stale"))
+
+        XCTAssertNotNil(learning.feedback.history.readError)
+        XCTAssertFalse(learning.feedback.summary.isCurrentWithHistory, "Unreadable feedback history must never report missing summary as current")
+        XCTAssertTrue(learning.warnings.contains("feedback_history_unreadable"))
+        XCTAssertFalse(learning.warnings.contains("feedback_summary_stale"))
+
+        XCTAssertTrue(snapshot.warnings.contains("accepted_learning_history_unreadable"))
+        XCTAssertTrue(snapshot.warnings.contains("accepted_feedback_history_unreadable"))
+
+        let shellLines = snapshot.shellSummaryLines()
+        XCTAssertTrue(shellLines.contains("acceptedLearning.historyReadable=no"))
+        XCTAssertTrue(shellLines.contains("acceptedLearning.summaryCurrent=no"))
+        XCTAssertTrue(shellLines.contains { $0.hasPrefix("acceptedLearning.historyReadError=") && $0 != "acceptedLearning.historyReadError=" })
+        XCTAssertTrue(shellLines.contains("acceptedFeedback.historyReadable=no"))
+        XCTAssertTrue(shellLines.contains("acceptedFeedback.summaryCurrent=no"))
+        XCTAssertTrue(shellLines.contains { $0.hasPrefix("acceptedFeedback.historyReadError=") && $0 != "acceptedFeedback.historyReadError=" })
     }
 
     private func makeBundle(at url: URL, version: String, build: String) throws {

@@ -22,6 +22,7 @@ struct KnowTypeDemo {
             let isLevelZeroProtected = TextProtection.requiresNoCorrection(options.rawInput)
             let (prefixCandidates, conversionMode) = buildPrefixCandidates(
                 rawInput: options.rawInput,
+                locale: options.locale,
                 isLevelZeroProtected: isLevelZeroProtected
             )
 
@@ -82,6 +83,7 @@ struct KnowTypeDemo {
 
     private static func buildPrefixCandidates(
         rawInput: String,
+        locale: KnowTypeLocale,
         isLevelZeroProtected: Bool
     ) -> ([CorrectionCandidate], String) {
         if isLevelZeroProtected {
@@ -101,14 +103,52 @@ struct KnowTypeDemo {
             )
         }
 
+        if locale == .enUS {
+            return (
+                [
+                    CorrectionCandidate(
+                        text: rawInput,
+                        source: "local-passthrough",
+                        confidence: 1.0,
+                        correctionLevel: .none,
+                        rawRange: TextRange(start: 0, length: rawInput.count)
+                    )
+                ],
+                "local-passthrough"
+            )
+        }
+
         var rime = RimeConversionEngine()
+        var committedPrefix = ""
         for character in rawInput {
-            _ = rime.process(.text(String(character)))
+            let text = String(character)
+            let key: ConversionEngineKey = (character == " " && rime.snapshot.hasComposition)
+                ? .space
+                : .text(text)
+            let result = rime.process(key)
+            if let commitText = result.commitText, !commitText.isEmpty {
+                committedPrefix += commitText
+            }
+            if rime.isNativeActive, !result.handled {
+                if rime.snapshot.hasComposition {
+                    let flushed = rime.process(.commitComposition)
+                    if let flushedCommit = flushed.commitText, !flushedCommit.isEmpty {
+                        committedPrefix += flushedCommit
+                    } else {
+                        let remainder = !rime.snapshot.preedit.isEmpty
+                            ? rime.snapshot.preedit
+                            : rime.snapshot.rawInput
+                        committedPrefix += remainder
+                        rime.reset()
+                    }
+                }
+                committedPrefix += text
+            }
         }
         if rime.isNativeActive {
             let candidates = rime.snapshot.candidates.map { candidate in
                 CorrectionCandidate(
-                    text: candidate.text,
+                    text: committedPrefix + candidate.text,
                     source: candidate.source,
                     confidence: candidate.confidence,
                     correctionLevel: .contextual,
@@ -117,6 +157,24 @@ struct KnowTypeDemo {
             }
             if !candidates.isEmpty {
                 return (candidates, "rime")
+            }
+            let trailingComposition = !rime.snapshot.preedit.isEmpty
+                ? rime.snapshot.preedit
+                : rime.snapshot.rawInput
+            let combined = committedPrefix + trailingComposition
+            if !combined.isEmpty {
+                return (
+                    [
+                        CorrectionCandidate(
+                            text: combined,
+                            source: rime.snapshot.engineName,
+                            confidence: 1.0,
+                            correctionLevel: .contextual,
+                            rawRange: TextRange(start: 0, length: rawInput.count)
+                        )
+                    ],
+                    "rime"
+                )
             }
         }
 

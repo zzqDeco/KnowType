@@ -149,11 +149,15 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         let learning = snapshot.userData.acceptedLearning
         let learningSummaryState = Self.summaryStateDisplay(
             recordCount: learning.history.recordCount,
+            historyReadError: learning.history.readError,
             summaryExists: learning.summary.exists,
             isCurrent: learning.summary.isCurrentWithHistory
         )
         acceptedLearningRows = [
-            Self.row("settings.diagnostics.acceptedLearning.records", "\(learning.history.recordCount)"),
+            Self.row(
+                "settings.diagnostics.acceptedLearning.records",
+                learning.history.readError == nil ? "\(learning.history.recordCount)" : Self.unreadable()
+            ),
             Self.row("settings.diagnostics.acceptedLearning.summary", learningSummaryState),
             Self.row("settings.diagnostics.acceptedLearning.generatedAt", learning.summary.generatedAt ?? Self.missing()),
             Self.row("settings.diagnostics.acceptedLearning.terms", "\(learning.summary.termCount)"),
@@ -167,11 +171,15 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         let feedback = learning.feedback
         let feedbackSummaryState = Self.summaryStateDisplay(
             recordCount: feedback.history.recordCount,
+            historyReadError: feedback.history.readError,
             summaryExists: feedback.summary.exists,
             isCurrent: feedback.summary.isCurrentWithHistory
         )
         acceptedFeedbackRows = [
-            Self.row("settings.diagnostics.acceptedFeedback.records", "\(feedback.history.recordCount)"),
+            Self.row(
+                "settings.diagnostics.acceptedFeedback.records",
+                feedback.history.readError == nil ? "\(feedback.history.recordCount)" : Self.unreadable()
+            ),
             Self.row("settings.diagnostics.acceptedFeedback.summary", feedbackSummaryState),
             Self.row("settings.diagnostics.acceptedFeedback.generatedAt", feedback.summary.generatedAt ?? Self.missing()),
             Self.row("settings.diagnostics.acceptedFeedback.strong", "\(feedback.summary.strongCount)"),
@@ -207,9 +215,13 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
     private static func summaryStateDisplay(
         recordCount: Int,
+        historyReadError: String?,
         summaryExists: Bool,
         isCurrent: Bool
     ) -> String {
+        if historyReadError != nil {
+            return Self.unreadable()
+        }
         if isCurrent {
             return SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.current")
         }
@@ -250,6 +262,10 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
     private static func missing() -> String {
         SettingsLocalization.string("settings.diagnostics.status.missing")
+    }
+
+    private static func unreadable() -> String {
+        SettingsLocalization.string("settings.diagnostics.status.unreadable")
     }
 
     private static func installSourceDisplay(_ source: String?) -> String {

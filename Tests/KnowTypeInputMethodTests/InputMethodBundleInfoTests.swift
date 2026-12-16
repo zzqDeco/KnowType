@@ -4,6 +4,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import KnowTypeAI
+import KnowTypeInputMethod
 import KnowTypeInputSourceSupport
 import XCTest
 
@@ -195,6 +196,56 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertEqual(literalResult.exitCode, 0, literalResult.stderr)
         XCTAssertTrue(literalResult.stdout.contains("Protection: Level 0"), literalResult.stdout)
         XCTAssertTrue(literalResult.stdout.contains(#"Result: commit "/Users/zq/project/KnowType""#), literalResult.stdout)
+    }
+
+    func testKnowTypeDemoPreservesIntermediateCommittedTextForSpacedInput() throws {
+        let demoTool = try builtExecutableURL(named: "knowtype-demo")
+        guard let configuration = NativeRimeConfiguration.defaultConfiguration(
+            environment: ["KNOWTYPE_RIME_ENABLED": "1"]
+        ) else {
+            throw XCTSkip("Vendor/Rime artifacts are required to verify native Rime demo replay")
+        }
+
+        let rimeSandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-demo-rime-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: rimeSandbox) }
+        try FileManager.default.createDirectory(at: rimeSandbox, withIntermediateDirectories: true)
+
+        var rimeEnv = ProcessInfo.processInfo.environment
+        rimeEnv["KNOWTYPE_RIME_ENABLED"] = "1"
+        rimeEnv["KNOWTYPE_RIME_LIBRARY_PATH"] = configuration.libraryURL.path
+        rimeEnv["KNOWTYPE_RIME_SHARED_DATA_DIR"] = configuration.sharedDataURL.path
+        rimeEnv["KNOWTYPE_RIME_USER_DATA_DIR"] = rimeSandbox.appendingPathComponent("user", isDirectory: true).path
+        rimeEnv["KNOWTYPE_RIME_LOG_DIR"] = rimeSandbox.appendingPathComponent("log", isDirectory: true).path
+
+        let spacedResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "zh-CN", "--action", "space", "nihao shijie"],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(spacedResult.exitCode, 0, spacedResult.stderr)
+        XCTAssertTrue(spacedResult.stdout.contains("Engine: rime"), spacedResult.stdout)
+        XCTAssertTrue(spacedResult.stdout.contains("你好世界"), spacedResult.stdout)
+        XCTAssertTrue(spacedResult.stdout.contains(#"Result: commit "你好世界""#), spacedResult.stdout)
+
+        let trailingSpaceResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "zh-CN", "--action", "tab", "nihao "],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(trailingSpaceResult.exitCode, 0, trailingSpaceResult.stderr)
+        XCTAssertTrue(trailingSpaceResult.stdout.contains("Engine: rime"), trailingSpaceResult.stdout)
+        XCTAssertTrue(trailingSpaceResult.stdout.contains("  1 你好"), trailingSpaceResult.stdout)
+        XCTAssertTrue(trailingSpaceResult.stdout.contains(#"Result: commit "你好"#), trailingSpaceResult.stdout)
+
+        let englishResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "en-US", "--action", "tab", "I think this approach"],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(englishResult.exitCode, 0, englishResult.stderr)
+        XCTAssertTrue(englishResult.stdout.contains("Engine: local-passthrough"), englishResult.stdout)
+        XCTAssertTrue(englishResult.stdout.contains(#"Result: commit "I think this approach "#), englishResult.stdout)
     }
 
     func testDiagnoseJsonSkipsMalformedAcceptedFeedbackRows() throws {
@@ -421,6 +472,57 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(textOutput.contains("accepted AI feedback history has 4 invalid line(s)"))
         XCTAssertFalse(textOutput.contains("accepted AI feedback summary is stale or missing"))
         XCTAssertFalse(textOutput.contains("Traceback"))
+    }
+
+    func testDiagnoseWarnsWhenAcceptedLearningOrFeedbackHistoryIsUnreadable() throws {
+        let testRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnose-unreadable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: testRoot) }
+
+        let home = testRoot.appendingPathComponent("Home", isDirectory: true)
+        let bundle = testRoot.appendingPathComponent("KnowType.app", isDirectory: true)
+        let aiDirectory = home.appendingPathComponent("Library/Application Support/KnowType/AI", isDirectory: true)
+        try FileManager.default.createDirectory(at: aiDirectory, withIntermediateDirectories: true)
+        try makeMinimalBundle(at: bundle)
+
+        // Place directories at the JSONL history paths to trigger deterministic read failures across environments.
+        try FileManager.default.createDirectory(
+            at: aiDirectory.appendingPathComponent("accepted-ai-learning.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let jsonOutput = try runDiagnoseJSON(homeURL: home, bundleURL: bundle)
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonOutput) as? [String: Any])
+        let topWarnings = try XCTUnwrap(snapshot["warnings"] as? [String])
+        XCTAssertTrue(topWarnings.contains("accepted_learning_history_unreadable"))
+        XCTAssertTrue(topWarnings.contains("accepted_feedback_history_unreadable"))
+
+        let userData = try XCTUnwrap(snapshot["userData"] as? [String: Any])
+        let acceptedLearning = try XCTUnwrap(userData["acceptedLearning"] as? [String: Any])
+        let learningHistory = try XCTUnwrap(acceptedLearning["history"] as? [String: Any])
+        let learningSummary = try XCTUnwrap(acceptedLearning["summary"] as? [String: Any])
+        let feedback = try XCTUnwrap(acceptedLearning["feedback"] as? [String: Any])
+        let feedbackHistory = try XCTUnwrap(feedback["history"] as? [String: Any])
+        let feedbackSummary = try XCTUnwrap(feedback["summary"] as? [String: Any])
+        let learningWarnings = try XCTUnwrap(acceptedLearning["warnings"] as? [String])
+
+        XCTAssertNotNil(learningHistory["readError"] as? String)
+        XCTAssertEqual(learningSummary["isCurrentWithHistory"] as? Bool, false)
+        XCTAssertTrue(learningWarnings.contains("history_unreadable"))
+
+        XCTAssertNotNil(feedbackHistory["readError"] as? String)
+        XCTAssertEqual(feedbackSummary["isCurrentWithHistory"] as? Bool, false)
+        XCTAssertTrue(learningWarnings.contains("feedback_history_unreadable"))
+
+        let textOutput = try runDiagnoseText(homeURL: home, bundleURL: bundle)
+        XCTAssertTrue(textOutput.contains("accepted AI learning: records=unreadable"), textOutput)
+        XCTAssertTrue(textOutput.contains("accepted AI feedback: records=unreadable"), textOutput)
+        XCTAssertTrue(textOutput.contains("[warn] could not read accepted AI learning history"), textOutput)
+        XCTAssertTrue(textOutput.contains("[warn] could not read accepted AI feedback history"), textOutput)
     }
 
     // MARK: - Helpers
