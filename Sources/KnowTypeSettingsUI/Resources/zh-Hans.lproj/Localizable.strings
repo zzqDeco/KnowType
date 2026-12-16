@@ -227,7 +227,6 @@
 "settings.diagnostics.install.source.localBuild" = "本地构建";
 "settings.diagnostics.install.source.releaseZip" = "Release Zip";
 "settings.diagnostics.runtime.bundle" = "KnowType.app";
-"settings.diagnostics.runtime.prefpane" = "Compatibility prefPane";
 "settings.diagnostics.runtime.rimeDylib" = "Rime dylib";
 "settings.diagnostics.runtime.rimeData" = "Rime data";
 "settings.diagnostics.runtime.rimeUserData" = "Rime 用户目录";

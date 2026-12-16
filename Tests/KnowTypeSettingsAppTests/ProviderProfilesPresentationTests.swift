@@ -160,7 +160,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: bundle,
-            preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
             runtimePreferences: .standard
         )
         XCTAssertEqual(diagnostics.bundleStatus, .installed(version: "0.3.0 (42)"))
@@ -190,7 +189,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true),
-            preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
             runtimePreferences: .standard
         )
         let profile = ProviderProfile(
@@ -241,7 +239,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true),
-            preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
             runtimePreferences: .standard
         )
         let defaultProfile = ProviderProfile(
@@ -286,7 +283,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: temporaryDirectory.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true),
-            preferencePaneURL: temporaryDirectory.appendingPathComponent("PreferencePanes/KnowType.prefPane", isDirectory: true),
             runtimePreferences: .standard
         )
         let profile = ProviderProfile(

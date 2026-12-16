@@ -7,7 +7,7 @@ KnowType is split into focused package layers:
 - `KnowTypeAI`: non-blocking AI recommendation, context-memory, correction-instruction, and provider-health runtimes.
 - `KnowTypeInputMethod`: macOS input-method integration, marked text, key behavior, candidate state, and candidate-window presentation.
 - `KnowTypeSettingsUI`: reusable SwiftUI settings for provider profiles, runtime preferences, privacy, local install guidance, and local lexicon status.
-- `KnowTypeSettingsApp` / `KnowTypePreferencePane`: hosts for the shared settings UI.
+- `KnowTypeSettingsApp`: developer preview host for the shared settings UI.
 
 The product boundary is strict: correction may refine the prefix, but continuation may only append text after the locked prefix. The input method does not expose a locked-prefix rewrite path.
 
@@ -265,7 +265,7 @@ local-candidate path.
 
 ## Settings Layer
 
-`KnowTypeSettingsUI` owns reusable user-facing configuration and status surfaces. `KnowTypeSettingsApp`, `KnowType.prefPane`, and the InputMethodKit preferences window host the same SwiftUI root view (`KnowTypeSettingsRootView`). The primary UI is a macOS settings surface with a sidebar, search, and grouped-form detail pages for input, candidates, Rime/user data, AI continuation, privacy, and diagnostics. Localized settings strings default to Simplified Chinese; English resources remain available for explicit English locale queries and missing-key fallback.
+`KnowTypeSettingsUI` owns reusable user-facing configuration and status surfaces. `KnowTypeSettingsApp` and the InputMethodKit preferences window host the same SwiftUI root view (`KnowTypeSettingsRootView`). The primary UI is a macOS settings surface with a sidebar, search, and grouped-form detail pages for input, candidates, Rime/user data, AI continuation, privacy, and diagnostics. Localized settings strings default to Simplified Chinese.
 
 - `KnowTypeSettingsRootView` owns `ProviderProfilesViewModel` and `RuntimePreferencesViewModel` lazily through `@StateObject(wrappedValue:)` autoclosures (`= nil` default parameters) and passes them to `ProviderProfilesView` as `@ObservedObject`. View-local models (`LexiconSettingsViewModel`, `InputModePreferencesViewModel`, and the shared `InstallationDiagnosticsViewModel`) are likewise lazily initialized inside `@StateObject(wrappedValue:)` so SwiftUI body re-evaluations never trigger eager ViewModel construction.
 - `ProviderProfilesViewModel` edits provider profile metadata, rejects stale
@@ -285,7 +285,7 @@ local-candidate path.
 - Lexicon settings can create missing directories, create a non-overwriting sample TSV file, install the recommended managed lexicon pack, and display installed pack metadata.
 - `InstallationDiagnosticsViewModel` (shared across Overview and Advanced Diagnostics via `ProviderProfilesView`) loads `InstallationDiagnosticsStatus` asynchronously off the main thread (`Task.detached` with a generation guard that drops stale results), avoiding synchronous filesystem and SHA-256 I/O during view rendering. Diagnostics read install-state, bundle metadata, Rime runtime presence, AI provider summary and storage-generation state, user-data file timestamps, and backup availability. They display rollback commands but do not execute rollback from inside the running input-method/settings process.
 
-Settings status does not import the IMK frontend and does not own dictionary licensing. The macOS Keyboard/Input Sources page still only enables/selects the input method; KnowType-specific controls live in the IMK preferences window, with the prefPane retained only as an optional compatibility host.
+Settings status does not import the IMK frontend and does not own dictionary licensing. The macOS Keyboard/Input Sources page still only enables/selects the input method; KnowType-specific controls live in the IMK preferences window (`KnowTypePreferencePane` is retired).
 
 ## CLI And Local Tooling
 
@@ -315,20 +315,19 @@ development, diagnostics, and lexicon management:
 Tooling is intentionally separate from product behavior. Scripts may prepare,
 diagnose, or repair a local development installation, but manual acceptance in
 real host apps remains the evidence for IMK behavior.
-Install and rollback scripts swap only app/prefPane artifacts and preserve user
+Install and rollback scripts swap only `KnowType.app` artifacts atomically and preserve user
 data in place. They use `knowtype-inputsource-tool` for registration and scoped
 legacy cleanup without launching the input-method host, selecting KnowType, or
-initializing Rime user data during installation. `install-state.json` and backup
-manifests provide traceability for local upgrade testing without becoming
-product runtime dependencies.
-Backup manifest schema `2` binds each included artifact to its checksum,
-bundle/version/build metadata, and code-signing requirement/identity. Rollback
-validates the backup and staged copy before replacement. Shared canonical-path
-and bundle-ID guards prevent any destructive installer path from treating a
-same-name foreign PreferencePane as KnowType.
-If the previous input-method host is still running, install/rollback stop before
-replacement instead of killing the process, because shutdown can flush live Rime
-LevelDB state.
+initializing Rime user data during installation. `install-state.json` and compact
+backup manifests (`KnowType.app.zip` + `manifest.json`) provide traceability for
+local upgrade testing without becoming product runtime dependencies.
+Install builds and validates the incoming bundle before quiescing the running
+IME, creates best-effort backups so broken existing installs never block
+recovery, and safely removes any leftover retired non-symlink
+`com.knowtype.preferencepane` bundle. Rollback sends graceful `SIGTERM` with a
+short wait to `KnowTypeInputMethodApp`, validates `codesign --verify --deep --strict`
+plus manifest metadata before replacement, and never sends `KILL` unless
+`--force-stop-host` is explicitly requested.
 
 ## Input Method Layer
 

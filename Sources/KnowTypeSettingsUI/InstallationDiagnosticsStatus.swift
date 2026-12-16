@@ -93,7 +93,6 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         applicationSupportURL: URL? = nil,
         homeDirectoryURL: URL? = nil,
         inputMethodBundleURL: URL? = nil,
-        preferencePaneURL: URL? = nil,
         runtimePreferences: InputMethodRuntimePreferences = UserDefaultsInputMethodRuntimePreferenceStore.defaultStore().loadPreferences()
     ) {
         let homeURL = homeDirectoryURL ?? fileManager.homeDirectoryForCurrentUser
@@ -101,8 +100,6 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
             .appendingPathComponent("Library/Application Support/KnowType", isDirectory: true)
         let bundleURL = inputMethodBundleURL ?? homeURL
             .appendingPathComponent("Library/Input Methods/KnowType.app", isDirectory: true)
-        let prefPaneURL = preferencePaneURL ?? homeURL
-            .appendingPathComponent("Library/PreferencePanes/KnowType.prefPane", isDirectory: true)
         let installState = Self.loadInstallState(from: supportURL.appendingPathComponent("install-state.json"))
         let bundleInfo = Self.bundleInfo(at: bundleURL)
         let providerStorage = Self.providerStorageSummary(
@@ -132,7 +129,6 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
         runtimeRows = [
             Self.row("settings.diagnostics.runtime.bundle", Self.exists(fileManager.fileExists(atPath: bundleURL.path))),
-            Self.row("settings.diagnostics.runtime.prefpane", Self.exists(fileManager.fileExists(atPath: prefPaneURL.path))),
             Self.row("settings.diagnostics.runtime.rimeDylib", Self.exists(fileManager.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Frameworks/librime.1.dylib").path))),
             Self.row("settings.diagnostics.runtime.rimeData", Self.exists(fileManager.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Resources/rime-data").path))),
             Self.row("settings.diagnostics.runtime.rimeUserData", supportURL.appendingPathComponent("Rime", isDirectory: true).path)
@@ -481,7 +477,7 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         let manifestURL = latest.appendingPathComponent("manifest.json")
         let manifest = (try? Data(contentsOf: manifestURL))
             .flatMap { try? JSONDecoder().decode(BackupManifest.self, from: $0) }
-        let versionBuild = manifest.map { "\($0.sourceVersion) (\($0.sourceBuild))" }
+        let versionBuild = manifest.flatMap(\.versionBuild)
         return BackupSummary(
             count: backupDirectories.count,
             latestID: latest.lastPathComponent,
@@ -560,21 +556,30 @@ private struct InstallState: Decodable, Equatable, Sendable {
     var gitCommit: String?
     var gitTag: String?
     var bundlePath: String
-    var prefPanePath: String?
     var previousBackupID: String?
     var releaseManifestDigest: String?
 }
 
 private struct BackupManifest: Decodable, Equatable, Sendable {
-    var schemaVersion: Int
     var backupID: String
-    var createdAt: String
-    var sourceVersion: String
-    var sourceBuild: String
-    var bundleIdentifier: String
-    var appChecksum: String
-    var includedPrefPane: Bool
-    var restoreCommand: String?
+    var version: String?
+    var build: String?
+    var timestamp: String?
+    var source: String?
+    var bundleIdentifier: String?
+    var appArchive: String?
+    var sourceVersion: String?
+    var sourceBuild: String?
+    var createdAt: String?
+
+    var versionBuild: String? {
+        let resolvedVersion = version ?? sourceVersion
+        let resolvedBuild = build ?? sourceBuild
+        guard let resolvedVersion, let resolvedBuild else {
+            return resolvedVersion ?? resolvedBuild
+        }
+        return "\(resolvedVersion) (\(resolvedBuild))"
+    }
 }
 
 private struct BundleInfo: Equatable, Sendable {

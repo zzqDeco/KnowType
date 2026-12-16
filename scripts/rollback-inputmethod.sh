@@ -10,27 +10,25 @@ DRY_RUN=0
 LIST_BACKUPS=0
 TARGET_BACKUP_ID=""
 USE_LATEST=0
-ALLOW_UNVERIFIED_BACKUP=0
+FORCE_STOP_HOST=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/rollback-inputmethod.sh [--list] [--latest | --to BACKUP_ID] [--dry-run] [--allow-unverified-backup]
+Usage: scripts/rollback-inputmethod.sh [--list] [--latest | --to BACKUP_ID] [--dry-run] [--force-stop-host]
 
-Restores a previously backed up KnowType.app and optional KnowType.prefPane.
+Restores a previously backed up KnowType.app.
 Rollback preserves user data. Before publishing a pre-v2 app, it converts the
 current provider profile metadata to the legacy numeric schema without changing
 profiles or Keychain secrets. It does not modify Rime userdb, ENV.md,
 CORRECTION.md, LEXICAL_PROFILE.md, or lexicons.
 
 Options:
-  --list          List available backups.
-  --latest        Restore the newest backup.
-  --to BACKUP_ID  Restore a specific backup ID.
-  --dry-run       Print actions without changing files or preferences.
-  --allow-unverified-backup
-                  DANGEROUS: allow schema-v1 legacy backups that lack complete
-                  checksum/version/signing metadata. Schema-v2 failures remain fatal.
-  -h, --help      Show this help.
+  --list             List available backups.
+  --latest           Restore the newest backup.
+  --to BACKUP_ID     Restore a specific backup ID.
+  --force-stop-host  After switch-away/disable, send KILL if KnowTypeInputMethodApp ignores TERM.
+  --dry-run          Print actions without changing files or preferences.
+  -h, --help         Show this help.
 EOF
 }
 
@@ -52,12 +50,12 @@ while (($# > 0)); do
       TARGET_BACKUP_ID="$2"
       shift 2
       ;;
-    --dry-run)
-      DRY_RUN=1
+    --force-stop-host)
+      FORCE_STOP_HOST=1
       shift
       ;;
-    --allow-unverified-backup)
-      ALLOW_UNVERIFIED_BACKUP=1
+    --dry-run)
+      DRY_RUN=1
       shift
       ;;
     -h|--help)
@@ -74,12 +72,9 @@ done
 
 backup_root="$(knowtype_backup_root_dir)"
 target_path="$(knowtype_inputmethod_target_path)"
-prefpane_path="$(knowtype_preferencepane_target_path)"
 target_dir="$(knowtype_inputmethod_target_dir)"
-prefpane_dir="$(knowtype_preferencepane_target_dir)"
 restore_app_staging_dir=""
 current_app_staging_dir=""
-restore_prefpane_staging_dir=""
 backup_materialized_dir=""
 provider_storage_downgraded=0
 inputsource_tool=""
@@ -98,7 +93,6 @@ ensure_provider_profile_tool() {
 cleanup_restore_staging() {
   [[ -n "$restore_app_staging_dir" && -d "$restore_app_staging_dir" ]] && rm -rf "$restore_app_staging_dir"
   [[ -n "$current_app_staging_dir" && -d "$current_app_staging_dir" ]] && rm -rf "$current_app_staging_dir"
-  [[ -n "$restore_prefpane_staging_dir" && -d "$restore_prefpane_staging_dir" ]] && rm -rf "$restore_prefpane_staging_dir"
   [[ -n "$backup_materialized_dir" && -d "$backup_materialized_dir" ]] && rm -rf "$backup_materialized_dir"
   return 0
 }
@@ -107,23 +101,11 @@ trap cleanup_restore_staging EXIT
 
 require_input_method_host_stopped() {
   if knowtype_input_method_host_is_running; then
-    echo "error: KnowTypeInputMethodApp is running." >&2
-    echo "Switch to another input source and quit the running KnowType host, then rerun rollback." >&2
-    echo "Rollback will not kill the host because process shutdown can flush Rime user data." >&2
+    echo "error: KnowTypeInputMethodApp is still running after SIGTERM." >&2
+    echo "Quit the remaining host process or rerun rollback with --force-stop-host." >&2
+    echo "Default rollback does not KILL the host because process shutdown can flush Rime user data." >&2
     exit 1
   fi
-}
-
-knowtype_input_method_host_is_running() {
-  local command
-  while IFS= read -r command; do
-    case "$command" in
-      KnowTypeInputMethodApp|KnowTypeInputMethodApp\ *|*/KnowTypeInputMethodApp|*/KnowTypeInputMethodApp\ *)
-        return 0
-        ;;
-    esac
-  done < <(ps -axo command= 2>/dev/null)
-  return 1
 }
 
 provider_storage_generation_for_bundle() {
@@ -131,18 +113,6 @@ provider_storage_generation_for_bundle() {
   knowtype_plist_value \
     "KnowTypeProviderProfileStorageGeneration" \
     "$bundle_path/Contents/Info.plist"
-}
-
-knowtype_settings_host_pids() {
-  local pid command
-  while read -r pid command; do
-    [[ -n "${pid:-}" && -n "${command:-}" ]] || continue
-    case "$command" in
-      KnowTypeSettingsApp|KnowTypeSettingsApp\ *|*/KnowTypeSettingsApp|*/KnowTypeSettingsApp\ *|KnowTypeSettings|KnowTypeSettings\ *|*/KnowTypeSettings|*/KnowTypeSettings\ *)
-        printf '%s\n' "$pid"
-        ;;
-    esac
-  done < <(ps -axo pid=,command= 2>/dev/null)
 }
 
 stop_provider_profile_writer_hosts() {
@@ -153,16 +123,15 @@ stop_provider_profile_writer_hosts() {
     # shellcheck disable=SC2086
     kill -TERM $pids 2>/dev/null || true
   fi
-  knowtype_quit_system_settings_if_running 0
 
   local attempt
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if [[ -z "$(knowtype_settings_host_pids)" ]] && ! knowtype_system_settings_is_running; then
+    if ! knowtype_settings_host_is_running; then
       return 0
     fi
     sleep 0.2
   done
-  echo "error: close KnowType Settings and System Settings before restoring an older input method" >&2
+  echo "error: close KnowType Settings before restoring an older input method" >&2
   return 1
 }
 
@@ -293,9 +262,9 @@ list_backups() {
     local manifest="$backup_dir/manifest.json"
     local backup_id version build created
     backup_id="$(basename "$backup_dir")"
-    version="$(knowtype_backup_manifest_field "$manifest" "sourceVersion")"
-    build="$(knowtype_backup_manifest_field "$manifest" "sourceBuild")"
-    created="$(knowtype_backup_manifest_field "$manifest" "createdAt")"
+    version="$(knowtype_backup_manifest_field "$manifest" "version")"
+    build="$(knowtype_backup_manifest_field "$manifest" "build")"
+    created="$(knowtype_backup_manifest_field "$manifest" "timestamp")"
     printf '%s\tversion=%s\tbuild=%s\tcreated=%s\n' "$backup_id" "${version:-<unknown>}" "${build:-<unknown>}" "${created:-<unknown>}"
   done < <(knowtype_list_managed_backup_dirs)
 
@@ -337,7 +306,7 @@ if ! knowtype_backup_has_app_artifact "$backup_dir"; then
   exit 1
 fi
 backup_materialized_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-rollback-inspect.XXXXXX")"
-if ! knowtype_validate_install_backup_for_restore "$backup_dir" "$ALLOW_UNVERIFIED_BACKUP" "$backup_materialized_dir"; then
+if ! knowtype_validate_install_backup_for_restore "$backup_dir" "$backup_materialized_dir"; then
   exit 1
 fi
 backup_validation_status="$KNOWTYPE_BACKUP_VALIDATION_STATUS"
@@ -372,36 +341,23 @@ if ((${#restored_legacy_mode_ids[@]} > 0)); then
 fi
 
 backup_id="$(basename "$backup_dir")"
-knowtype_require_safe_local_preferencepane_if_present "$prefpane_path"
 
 if (( DRY_RUN == 1 )); then
   echo "KnowType rollback dry run"
   echo "Backup: $backup_id"
   echo "Backup path: $backup_dir"
   echo "Backup integrity: $backup_validation_status"
-  if [[ "$backup_validation_status" == "legacy-unverified-override" ]]; then
-    echo "UNVERIFIED LEGACY OVERRIDE: ENABLED"
-  elif (( ALLOW_UNVERIFIED_BACKUP == 1 )); then
-    echo "Legacy override: not applicable; schema-v2 integrity validation remained strict"
-  fi
   echo "Restored active input mode: $restored_active_mode_id"
   echo "Target app: $target_path"
   restored_provider_generation="$(provider_storage_generation_for_bundle "$backup_materialized_dir/KnowType.app" || true)"
   if [[ ! "$restored_provider_generation" =~ ^[0-9]+$ ]] || (( restored_provider_generation < 2 )); then
-    echo "[dry-run] Would quiesce Settings writers and convert current provider metadata to the legacy numeric schema before publishing this pre-v2 app."
+    echo "[dry-run] Would quiesce KnowType Settings and convert current provider metadata to the legacy numeric schema before publishing this pre-v2 app."
   else
     echo "[dry-run] Restored app supports provider storage generation $restored_provider_generation; after publishing it, rollback would migrate any legacy metadata before registration."
   fi
-  if [[ -d "$backup_materialized_dir/KnowType.prefPane" ]]; then
-    echo "Target PreferencePane: $prefpane_path"
-  else
-    echo "Target PreferencePane: <remove if installed>"
-  fi
-  echo "[dry-run] Would require KnowTypeInputMethodApp to be stopped, switch away from KnowType, restore app, refresh LaunchServices through helpers, repair preferences, and write install-state.json."
+  echo "[dry-run] Would switch away from KnowType, disable active rows, send SIGTERM to KnowTypeInputMethodApp and wait briefly, restore app atomically, refresh LaunchServices through helpers, repair preferences, and write install-state.json."
   exit 0
 fi
-
-require_input_method_host_stopped
 
 inputsource_tool=""
 if inputsource_tool="$(knowtype_inputsource_tool "$ROOT_DIR" 2>/dev/null)"; then
@@ -419,52 +375,36 @@ if inputsource_tool="$(knowtype_inputsource_tool "$ROOT_DIR" 2>/dev/null)"; then
     done
   fi
   "$inputsource_tool" "${switch_args[@]}" >/dev/null 2>&1 || true
+  "$inputsource_tool" disable --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
+  killall cfprefsd 2>/dev/null || true
+  killall TextInputMenuAgent 2>/dev/null || true
+  killall TextInputSwitcher 2>/dev/null || true
+  sleep 0.5
 else
-  echo "warning: input-source helper is unavailable; rollback will restore bundles and skip preference repair" >&2
+  echo "warning: input-source helper is unavailable; rollback will restore bundle and skip preference repair" >&2
   inputsource_tool=""
 fi
+
+knowtype_stop_input_method_host "$FORCE_STOP_HOST"
 require_input_method_host_stopped
 
 mkdir -p "$target_dir"
 restore_app_staging_dir="$(mktemp -d "$target_dir/.KnowType.rollback.app.XXXXXX")"
 cp -R "$backup_materialized_dir/KnowType.app" "$restore_app_staging_dir/KnowType.app"
 
-if [[ -d "$backup_materialized_dir/KnowType.prefPane" ]]; then
-  mkdir -p "$prefpane_dir"
-  restore_prefpane_staging_dir="$(mktemp -d "$prefpane_dir/.KnowType.rollback.prefpane.XXXXXX")"
-  cp -R "$backup_materialized_dir/KnowType.prefPane" "$restore_prefpane_staging_dir/KnowType.prefPane"
-fi
-
 knowtype_validate_inputmethod_bundle_for_install "$restore_app_staging_dir/KnowType.app" 1
-if [[ "$backup_validation_status" == verified-schema-* ]]; then
-  knowtype_require_backup_metadata_match \
-    "staged app checksum" \
-    "$(knowtype_backup_manifest_field "$backup_dir/manifest.json" "appChecksum")" \
-    "$(knowtype_path_checksum "$restore_app_staging_dir/KnowType.app" || true)"
-fi
-if [[ -n "$restore_prefpane_staging_dir" ]]; then
-  knowtype_validate_preferencepane_bundle_for_install "$restore_prefpane_staging_dir/KnowType.prefPane" 1
-  if [[ "$backup_validation_status" == verified-schema-* ]]; then
-    knowtype_require_backup_metadata_match \
-      "staged PreferencePane checksum" \
-      "$(knowtype_backup_manifest_field "$backup_dir/manifest.json" "prefPaneChecksum")" \
-      "$(knowtype_path_checksum "$restore_prefpane_staging_dir/KnowType.prefPane" || true)"
-  fi
-fi
 
 prepare_provider_storage_for_restored_app
 
 if [[ -e "$target_path" || -L "$target_path" ]]; then
   if ! knowtype_is_safe_local_inputmethod_bundle_path "$target_path"; then
-    reapply_provider_migration_after_abandoned_rollback \
-      "$target_path/Contents/MacOS/KnowTypeInputMethodApp" || true
+    reapply_provider_migration_after_abandoned_rollback || true
     echo "error: refusing to replace a foreign or unsafe current input-method bundle" >&2
     exit 1
   fi
   current_app_staging_dir="$(mktemp -d "$target_dir/.KnowType.rollback.current.XXXXXX")"
   if ! mv "$target_path" "$current_app_staging_dir/KnowType.app"; then
-    reapply_provider_migration_after_abandoned_rollback \
-      "$target_path/Contents/MacOS/KnowTypeInputMethodApp" || true
+    reapply_provider_migration_after_abandoned_rollback || true
     echo "error: could not stage the current KnowType app for rollback" >&2
     exit 1
   fi
@@ -473,8 +413,7 @@ if ! mv "$restore_app_staging_dir/KnowType.app" "$target_path"; then
   if [[ -d "$current_app_staging_dir/KnowType.app" && ! -e "$target_path" ]]; then
     mv "$current_app_staging_dir/KnowType.app" "$target_path" 2>/dev/null || true
   fi
-  reapply_provider_migration_after_abandoned_rollback \
-    "$target_path/Contents/MacOS/KnowTypeInputMethodApp" || true
+  reapply_provider_migration_after_abandoned_rollback || true
   echo "error: could not publish the staged KnowType backup" >&2
   exit 1
 fi
@@ -491,24 +430,8 @@ fi
 rm -rf "$current_app_staging_dir"
 current_app_staging_dir=""
 
-if [[ -d "$backup_materialized_dir/KnowType.prefPane" ]]; then
-  knowtype_remove_local_preferencepane_bundle_if_safe "$prefpane_path" 0
-  mv "$restore_prefpane_staging_dir/KnowType.prefPane" "$prefpane_path"
-  rm -rf "$restore_prefpane_staging_dir"
-  restore_prefpane_staging_dir=""
-else
-  knowtype_remove_local_preferencepane_bundle_if_safe "$prefpane_path" 0
-fi
-
-knowtype_clean_preferencepane_caches 0
-knowtype_quit_system_settings_if_running 0
-
 if command -v xattr >/dev/null 2>&1; then
-  if [[ -d "$prefpane_path" ]]; then
-    xattr -dr com.apple.quarantine "$target_path" "$prefpane_path" 2>/dev/null || true
-  else
-    xattr -dr com.apple.quarantine "$target_path" 2>/dev/null || true
-  fi
+  xattr -dr com.apple.quarantine "$target_path" 2>/dev/null || true
 fi
 
 knowtype_unregister_launchservices_records_except "$target_path" 0
@@ -553,7 +476,6 @@ killall TextInputSwitcher 2>/dev/null || true
 knowtype_write_install_state \
   "bundle" \
   "$target_path" \
-  "$([[ -d "$prefpane_path" ]] && printf '%s' "$prefpane_path" || true)" \
   "$backup_id" \
   "" \
   "" \

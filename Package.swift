@@ -15,7 +15,6 @@ let package = Package(
         .library(name: "KnowTypeSettingsUI", targets: ["KnowTypeSettingsUI"]),
         .library(name: "KnowTypeInputMethod", targets: ["KnowTypeInputMethod"]),
         .library(name: "KnowTypeInputSourceSupport", targets: ["KnowTypeInputSourceSupport"]),
-        .library(name: "KnowTypePreferencePane", type: .dynamic, targets: ["KnowTypePreferencePane"]),
         .executable(name: "KnowTypeSettingsApp", targets: ["KnowTypeSettingsApp"]),
         .executable(name: "KnowTypeInputMethodApp", targets: ["KnowTypeInputMethodApp"]),
         .executable(name: "knowtype-inputsource-tool", targets: ["KnowTypeInputSourceTool"]),
@@ -79,16 +78,6 @@ let package = Package(
             ]
         ),
         .target(
-            name: "KnowTypePreferencePane",
-            dependencies: ["KnowTypeSettingsUI"],
-            path: "Sources/KnowTypePreferencePane",
-            linkerSettings: [
-                .linkedFramework("AppKit", .when(platforms: [.macOS])),
-                .linkedFramework("PreferencePanes", .when(platforms: [.macOS])),
-                .linkedFramework("SwiftUI", .when(platforms: [.macOS]))
-            ]
-        ),
-        .target(
             name: "KnowTypeInputSourceSupport",
             path: "Sources/KnowTypeInputSourceSupport",
             linkerSettings: [
@@ -97,11 +86,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "KnowTypeInputMethodApp",
-            dependencies: ["KnowTypeCore", "KnowTypeInputMethod", "KnowTypeInputSourceSupport", "KnowTypeProviders"],
+            dependencies: ["KnowTypeCore", "KnowTypeInputMethod", "KnowTypeInputSourceSupport"],
             path: "Sources/KnowTypeInputMethodApp",
             linkerSettings: [
                 .linkedFramework("AppKit", .when(platforms: [.macOS])),
-                .linkedFramework("Carbon", .when(platforms: [.macOS])),
                 .linkedFramework("InputMethodKit", .when(platforms: [.macOS])),
                 .unsafeFlags(
                     ["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../Frameworks"],

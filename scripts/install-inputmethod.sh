@@ -10,7 +10,6 @@ source "$SCRIPTS_DIR/lib/inputmethod-installation.sh"
 
 DRY_RUN=0
 CONFIGURATION="${CONFIGURATION:-release}"
-WITH_PREFPANE="${KNOWTYPE_INSTALL_PREFPANE:-0}"
 SOURCE_MODE="build"
 FROM_BUNDLE=""
 FROM_RELEASE_ZIP=""
@@ -39,19 +38,18 @@ Usage: scripts/install-inputmethod.sh [options]
 Builds and installs KnowType.app into ~/Library/Input Methods, then uses the
 dedicated input-source helper to register and enable the input source without
 launching the input method host. KnowType-specific settings are opened from the
-input-method menu's KnowType 设置 item (KnowType Settings in explicit English UI).
+input-method menu's KnowType 设置 item.
 
 Options:
   --configuration debug|release  SwiftPM build configuration. Defaults to CONFIGURATION or release.
-  --with-prefpane                Also build/install the compatibility KnowType.prefPane.
   --from-bundle PATH             Install an existing KnowType.app instead of building from source.
   --from-release-zip PATH        Install KnowType.app from a release zip and validate release metadata when present.
   --from-dmg-payload PATH        Install from a mounted Developer Preview DMG payload root.
-  --no-backup                    Replace without creating an app/prefPane backup.
+  --no-backup                    Replace without creating an app backup.
   --keep-backups N               Keep the newest N app backups. Defaults to 3.
-  --no-verify                    Skip codesign verification during preflight.
+  --no-verify                    Skip codesign verification on the incoming bundle during preflight.
   --force-stop-host              After switch-away/disable, send KILL if the input-method host ignores TERM.
-  --dry-run                      Print install, backup, and cache actions without changing files.
+  --dry-run                      Print install and backup actions without changing files.
   -h, --help                     Show this help.
 EOF
 }
@@ -68,10 +66,6 @@ while (($# > 0)); do
       ;;
     --dry-run)
       DRY_RUN=1
-      shift
-      ;;
-    --with-prefpane)
-      WITH_PREFPANE=1
       shift
       ;;
     --from-bundle)
@@ -141,15 +135,6 @@ case "$CONFIGURATION" in
     ;;
 esac
 
-case "$WITH_PREFPANE" in
-  1|true|TRUE|yes|YES) WITH_PREFPANE=1 ;;
-  0|false|FALSE|no|NO) WITH_PREFPANE=0 ;;
-  *)
-    echo "error: KNOWTYPE_INSTALL_PREFPANE must be 0/1, true/false, or yes/no" >&2
-    exit 2
-    ;;
-esac
-
 source_path_count=0
 [[ -n "$FROM_BUNDLE" ]] && source_path_count=$((source_path_count + 1))
 [[ -n "$FROM_RELEASE_ZIP" ]] && source_path_count=$((source_path_count + 1))
@@ -175,11 +160,8 @@ if [[ "$SOURCE_MODE" == "build" ]]; then
 fi
 TARGET_DIR="$(knowtype_inputmethod_target_dir)"
 TARGET_PATH="$(knowtype_inputmethod_target_path)"
-PREFPANE_TARGET_DIR="$(knowtype_preferencepane_target_dir)"
 PREFPANE_TARGET_PATH="$(knowtype_preferencepane_target_path)"
-REMOVED_STALE_PREFPANE=0
 SOURCE_BUNDLE_PATH=""
-SOURCE_PREFPANE_PATH=""
 SOURCE_GIT_COMMIT=""
 SOURCE_GIT_TAG=""
 SOURCE_RELEASE_MANIFEST=""
@@ -369,19 +351,13 @@ rollback_failed_install() {
   if (( INSTALL_SUCCEEDED == 1 || DRY_RUN == 1 )); then
     return 0
   fi
-  if [[ -n "$BACKUP_DIR" ]] &&
-     ( knowtype_backup_has_app_artifact "$BACKUP_DIR" || knowtype_backup_has_prefpane_artifact "$BACKUP_DIR" ); then
+  if [[ -n "$BACKUP_DIR" ]] && knowtype_backup_has_app_artifact "$BACKUP_DIR"; then
     echo "Install failed; restoring previous KnowType backup: $BACKUP_ID" >&2
     local backup_materialized_dir=""
     backup_materialized_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-failed-install.backup.XXXXXX")" || return 0
-    if ! knowtype_validate_install_backup_for_restore "$BACKUP_DIR" 0 "$backup_materialized_dir"; then
+    if ! knowtype_validate_install_backup_for_restore "$BACKUP_DIR" "$backup_materialized_dir"; then
       rm -rf "$backup_materialized_dir"
       echo "error: failed-install rollback refused an invalid backup; current artifacts were left in place" >&2
-      return 0
-    fi
-    if ! knowtype_require_safe_local_preferencepane_if_present "$PREFPANE_TARGET_PATH"; then
-      rm -rf "$backup_materialized_dir"
-      echo "error: failed-install rollback left current artifacts in place to protect the foreign PreferencePane" >&2
       return 0
     fi
     local app_stage=""
@@ -432,22 +408,6 @@ rollback_failed_install() {
         reapply_provider_migration_best_effort "$TARGET_PATH"
       fi
     fi
-    if [[ -d "$backup_materialized_dir/KnowType.prefPane" ]]; then
-      mkdir -p "$PREFPANE_TARGET_DIR"
-      if ! knowtype_replace_local_preferencepane_bundle_atomically \
-        "$backup_materialized_dir/KnowType.prefPane" \
-        "$PREFPANE_TARGET_PATH" \
-        1; then
-        rm -rf "$backup_materialized_dir"
-        echo "error: failed-install rollback could not restore the validated PreferencePane backup" >&2
-        return 0
-      fi
-    else
-      if ! knowtype_remove_local_preferencepane_bundle_if_safe "$PREFPANE_TARGET_PATH" 0; then
-        rm -rf "$backup_materialized_dir"
-        return 0
-      fi
-    fi
     rm -rf "$backup_materialized_dir"
     if (( restored_app == 1 )); then
       TARGET_REPLACED=0
@@ -485,46 +445,6 @@ require_input_method_host_stopped() {
   fi
 }
 
-knowtype_input_method_host_pids() {
-  local pid command
-  while read -r pid command; do
-    [[ -n "${pid:-}" && -n "${command:-}" ]] || continue
-    case "$command" in
-      KnowTypeInputMethodApp|KnowTypeInputMethodApp\ *|*/KnowTypeInputMethodApp|*/KnowTypeInputMethodApp\ *)
-        printf '%s\n' "$pid"
-        ;;
-    esac
-  done < <(ps -axo pid=,command= 2>/dev/null)
-}
-
-knowtype_input_method_host_is_running() {
-  local command
-  while IFS= read -r command; do
-    case "$command" in
-      KnowTypeInputMethodApp|KnowTypeInputMethodApp\ *|*/KnowTypeInputMethodApp|*/KnowTypeInputMethodApp\ *)
-        return 0
-        ;;
-    esac
-  done < <(ps -axo command= 2>/dev/null)
-  return 1
-}
-
-knowtype_settings_host_pids() {
-  local pid command
-  while read -r pid command; do
-    [[ -n "${pid:-}" && -n "${command:-}" ]] || continue
-    case "$command" in
-      KnowTypeSettingsApp|KnowTypeSettingsApp\ *|*/KnowTypeSettingsApp|*/KnowTypeSettingsApp\ *|KnowTypeSettings|KnowTypeSettings\ *|*/KnowTypeSettings|*/KnowTypeSettings\ *)
-        printf '%s\n' "$pid"
-        ;;
-    esac
-  done < <(ps -axo pid=,command= 2>/dev/null)
-}
-
-knowtype_settings_host_is_running() {
-  [[ -n "$(knowtype_settings_host_pids)" ]]
-}
-
 stop_provider_profile_writer_hosts() {
   local pids=""
   pids="$(knowtype_settings_host_pids | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
@@ -533,11 +453,10 @@ stop_provider_profile_writer_hosts() {
     # shellcheck disable=SC2086
     kill -TERM $pids 2>/dev/null || true
   fi
-  knowtype_quit_system_settings_if_running 0
 
   local attempt
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if ! knowtype_settings_host_is_running && ! knowtype_system_settings_is_running; then
+    if ! knowtype_settings_host_is_running; then
       if [[ -n "$pids" ]]; then
         QUIESCE_PROVIDER_WRITER_STATUS="stopped"
       elif [[ "$QUIESCE_PROVIDER_WRITER_STATUS" == "not-run" ]]; then
@@ -549,7 +468,7 @@ stop_provider_profile_writer_hosts() {
   done
 
   QUIESCE_PROVIDER_WRITER_STATUS="still-running"
-  echo "error: close KnowType Settings and System Settings before installing so provider profiles can migrate safely" >&2
+  echo "error: close KnowType Settings before installing so provider profiles can migrate safely" >&2
   return 1
 }
 
@@ -600,50 +519,9 @@ restart_text_input_agents_for_quiesce() {
 }
 
 stop_input_method_host_after_quiesce() {
-  if ! knowtype_input_method_host_is_running; then
-    if [[ "$QUIESCE_HOST_STOP_STATUS" == "not-run" ]]; then
-      QUIESCE_HOST_STOP_STATUS="not-running"
-    fi
-    return 0
-  fi
-
-  local pids=""
-  pids="$(knowtype_input_method_host_pids | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-  if [[ -z "$pids" ]]; then
-    QUIESCE_HOST_STOP_STATUS="unknown-running"
-    return 0
-  fi
-
-  echo "Requesting KnowTypeInputMethodApp shutdown after switch-away/disable: $pids"
-  # shellcheck disable=SC2086
-  kill -TERM $pids 2>/dev/null || true
-  QUIESCE_HOST_STOP_STATUS="term-sent"
-
-  local attempt
-  for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 0.2
-    if ! knowtype_input_method_host_is_running; then
-      QUIESCE_HOST_STOP_STATUS="stopped"
-      return 0
-    fi
-  done
-
-  if (( FORCE_STOP_HOST == 1 )); then
-    pids="$(knowtype_input_method_host_pids | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-    if [[ -n "$pids" ]]; then
-      echo "Force-stopping KnowTypeInputMethodApp after TERM did not exit: $pids"
-      # shellcheck disable=SC2086
-      kill -KILL $pids 2>/dev/null || true
-    fi
-    QUIESCE_HOST_STOP_STATUS="kill-sent"
-    for attempt in 1 2 3 4 5; do
-      sleep 0.2
-      if ! knowtype_input_method_host_is_running; then
-        QUIESCE_HOST_STOP_STATUS="force-stopped"
-        return 0
-      fi
-    done
-  fi
+  KNOWTYPE_HOST_STOP_STATUS="$QUIESCE_HOST_STOP_STATUS"
+  knowtype_stop_input_method_host "$FORCE_STOP_HOST"
+  QUIESCE_HOST_STOP_STATUS="$KNOWTYPE_HOST_STOP_STATUS"
 }
 
 quiesce_before_replace() {
@@ -804,18 +682,10 @@ require_release_manifest_match() {
 validate_release_manifest_metadata() {
   local manifest_path="$1"
   local bundle_path="$2"
-  local prefpane_path="$3"
   local app_bundle_id app_version app_build
   app_bundle_id="$(knowtype_bundle_identifier "$bundle_path")"
   app_version="$(knowtype_bundle_short_version "$bundle_path")"
   app_build="$(knowtype_bundle_build_version "$bundle_path")"
-
-  local prefpane_bundle_id="" prefpane_version="" prefpane_build=""
-  if [[ -n "$prefpane_path" && -d "$prefpane_path" ]]; then
-    prefpane_bundle_id="$(knowtype_bundle_identifier "$prefpane_path")"
-    prefpane_version="$(knowtype_bundle_short_version "$prefpane_path")"
-    prefpane_build="$(knowtype_bundle_build_version "$prefpane_path")"
-  fi
 
   local bundle_count
   bundle_count="$(release_manifest_bundle_count "$manifest_path")"
@@ -832,17 +702,6 @@ validate_release_manifest_metadata() {
   require_release_manifest_match "$manifest_path" "$app_index" "bundleIdentifier" "$app_bundle_id" "bundleIdentifier"
   require_release_manifest_match "$manifest_path" "$app_index" "shortVersion" "$app_version" "shortVersion"
   require_release_manifest_match "$manifest_path" "$app_index" "buildVersion" "$app_build" "buildVersion"
-
-  if [[ -n "$prefpane_path" && -d "$prefpane_path" ]]; then
-    local prefpane_index
-    if ! prefpane_index="$(release_manifest_bundle_index_for_path "$manifest_path" "KnowType.prefPane")"; then
-      echo "error: release-manifest.json validation failed: expected exactly one KnowType.prefPane metadata entry, found $prefpane_index" >&2
-      exit 1
-    fi
-    require_release_manifest_match "$manifest_path" "$prefpane_index" "bundleIdentifier" "$prefpane_bundle_id" "prefPane bundleIdentifier"
-    require_release_manifest_match "$manifest_path" "$prefpane_index" "shortVersion" "$prefpane_version" "prefPane shortVersion"
-    require_release_manifest_match "$manifest_path" "$prefpane_index" "buildVersion" "$prefpane_build" "prefPane buildVersion"
-  fi
 }
 
 validate_release_zip_checksum_if_available() {
@@ -870,9 +729,6 @@ prepare_source_artifacts() {
       SOURCE_GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || true)"
       SOURCE_GIT_TAG="$(git -C "$ROOT_DIR" describe --tags --exact-match HEAD 2>/dev/null || true)"
       SOURCE_BUNDLE_PATH="$("$SCRIPTS_DIR/build-inputmethod-bundle.sh" --configuration "$CONFIGURATION" --version "$LOCAL_SHORT_VERSION" --build "$LOCAL_BUILD_VERSION" | tail -n 1)"
-      if (( WITH_PREFPANE == 1 )); then
-        SOURCE_PREFPANE_PATH="$("$SCRIPTS_DIR/build-preference-pane.sh" --configuration "$CONFIGURATION" --version "$LOCAL_SHORT_VERSION" --build "$LOCAL_BUILD_VERSION" | tail -n 1)"
-      fi
       ;;
     bundle)
       local resolved_source_bundle
@@ -908,22 +764,10 @@ prepare_source_artifacts() {
         echo "error: release zip must contain exactly one KnowType.app bundle; found $source_bundle_count" >&2
         exit 1
       fi
-      local source_prefpane_count=0
-      while IFS= read -r candidate; do
-        [[ -n "$candidate" ]] || continue
-        source_prefpane_count=$((source_prefpane_count + 1))
-        if [[ -z "$SOURCE_PREFPANE_PATH" ]]; then
-          SOURCE_PREFPANE_PATH="$candidate"
-        fi
-      done < <(find "$SOURCE_TEMP_DIR" -maxdepth 4 -type d -name 'KnowType.prefPane' -print 2>/dev/null)
-      if (( source_prefpane_count > 1 )); then
-        echo "error: release zip must contain at most one KnowType.prefPane bundle; found $source_prefpane_count" >&2
-        exit 1
-      fi
       SOURCE_RELEASE_MANIFEST="$(discover_release_manifest "$FROM_RELEASE_ZIP" "$SOURCE_TEMP_DIR")"
       if [[ -n "$SOURCE_RELEASE_MANIFEST" ]]; then
         SOURCE_RELEASE_MANIFEST_DIGEST="$(shasum -a 256 "$SOURCE_RELEASE_MANIFEST" | awk '{print $1}')"
-        validate_release_manifest_metadata "$SOURCE_RELEASE_MANIFEST" "$SOURCE_BUNDLE_PATH" "$SOURCE_PREFPANE_PATH"
+        validate_release_manifest_metadata "$SOURCE_RELEASE_MANIFEST" "$SOURCE_BUNDLE_PATH"
         validate_release_zip_checksum_if_available "$SOURCE_RELEASE_MANIFEST" "$FROM_RELEASE_ZIP"
         SOURCE_GIT_COMMIT="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "releaseCommit")"
         SOURCE_GIT_TAG="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "tag")"
@@ -935,16 +779,13 @@ prepare_source_artifacts() {
       local payload_root
       payload_root="$(knowtype_canonical_bundle_path "$FROM_DMG_PAYLOAD")"
       SOURCE_BUNDLE_PATH="$payload_root/Payload/KnowType.app"
-      if [[ -d "$payload_root/Payload/KnowType.prefPane" ]]; then
-        SOURCE_PREFPANE_PATH="$payload_root/Payload/KnowType.prefPane"
-      fi
       SOURCE_RELEASE_MANIFEST="$payload_root/Resources/release-manifest.json"
       if [[ ! -f "$SOURCE_RELEASE_MANIFEST" ]]; then
         echo "error: Developer Preview DMG payload is missing Resources/release-manifest.json: $payload_root" >&2
         exit 1
       fi
       SOURCE_RELEASE_MANIFEST_DIGEST="$(shasum -a 256 "$SOURCE_RELEASE_MANIFEST" | awk '{print $1}')"
-      validate_release_manifest_metadata "$SOURCE_RELEASE_MANIFEST" "$SOURCE_BUNDLE_PATH" "$SOURCE_PREFPANE_PATH"
+      validate_release_manifest_metadata "$SOURCE_RELEASE_MANIFEST" "$SOURCE_BUNDLE_PATH"
       SOURCE_GIT_COMMIT="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "releaseCommit")"
       SOURCE_GIT_TAG="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "tag")"
       ;;
@@ -956,21 +797,12 @@ prepare_source_artifacts() {
   }
   knowtype_validate_inputmethod_bundle_for_install "$SOURCE_BUNDLE_PATH" "$VERIFY_ENABLED"
   SOURCE_PROVIDER_STORAGE_GENERATION="$(provider_storage_generation_for_bundle "$SOURCE_BUNDLE_PATH" || true)"
-
-  if (( WITH_PREFPANE == 1 )) && [[ -z "$SOURCE_PREFPANE_PATH" ]]; then
-    echo "error: --with-prefpane requested but source KnowType.prefPane was not found" >&2
-    exit 1
-  fi
-  if (( WITH_PREFPANE == 1 )); then
-    knowtype_validate_preferencepane_bundle_for_install "$SOURCE_PREFPANE_PATH" "$VERIFY_ENABLED"
-    knowtype_validate_app_preferencepane_version_consistency "$SOURCE_BUNDLE_PATH" "$SOURCE_PREFPANE_PATH"
-  fi
 }
 
-knowtype_require_safe_local_preferencepane_if_present "$PREFPANE_TARGET_PATH"
-
 if (( DRY_RUN == 1 )); then
-  if [[ "$SOURCE_MODE" != "build" ]]; then
+  if [[ "$SOURCE_MODE" == "build" ]]; then
+    SOURCE_PROVIDER_STORAGE_GENERATION="$(knowtype_plist_value "KnowTypeProviderProfileStorageGeneration" "$ROOT_DIR/Resources/InputMethod/Info.plist")"
+  else
     prepare_source_artifacts
   fi
   echo "KnowType input-method install dry run"
@@ -983,7 +815,7 @@ if (( DRY_RUN == 1 )); then
   [[ -n "$SOURCE_GIT_TAG" ]] && echo "Release tag: $SOURCE_GIT_TAG"
   [[ -n "$SOURCE_GIT_COMMIT" ]] && echo "Release commit: $SOURCE_GIT_COMMIT"
   echo "Target bundle: $TARGET_PATH"
-  echo "Quiesce plan: switch away from KnowType, disable old KnowType input-source rows, restart text-input agents, TERM the host, and close Settings writers."
+  echo "Quiesce plan: build/validate incoming bundle first, then switch away from KnowType, disable old KnowType input-source rows, restart text-input agents, TERM the host, and close KnowType Settings if open."
   if (( FORCE_STOP_HOST == 1 )); then
     echo "Quiesce plan: --force-stop-host would KILL the host only after TERM fails."
   fi
@@ -991,14 +823,11 @@ if (( DRY_RUN == 1 )); then
   echo "Backup root: $(knowtype_backup_root_dir)"
   knowtype_archive_legacy_unpacked_backups 1
   if (( BACKUP_ENABLED == 1 )); then
-    knowtype_create_install_backup "$TARGET_PATH" "$PREFPANE_TARGET_PATH" 1 "$KEEP_BACKUPS"
+    knowtype_create_install_backup "$TARGET_PATH" 1 "$KEEP_BACKUPS"
     knowtype_prune_install_backups "$KEEP_BACKUPS" 1
   fi
-  if (( WITH_PREFPANE == 1 )); then
-    echo "Target compatibility PreferencePane: $PREFPANE_TARGET_PATH"
-  fi
   echo
-  echo "Local KnowType bundles that would be removed before install:"
+  echo "Local KnowType bundles that would be replaced or removed:"
   local_bundle_count=0
   while IFS= read -r bundle_path; do
     [[ -n "$bundle_path" ]] || continue
@@ -1025,29 +854,7 @@ if (( DRY_RUN == 1 )); then
   if (( ls_count == 0 )); then
     echo "  <none>"
   fi
-  if [[ -d "$PREFPANE_TARGET_PATH" ]]; then
-    echo
-    if (( WITH_PREFPANE == 1 )); then
-      echo "Compatibility PreferencePane that would be replaced:"
-    else
-      echo "Stale compatibility PreferencePane that would be removed:"
-    fi
-    echo "  $PREFPANE_TARGET_PATH"
-  fi
-  echo
-  echo "System Settings PreferencePane caches that would be refreshed:"
-  cache_count=0
-  while IFS= read -r cache_path; do
-    [[ -n "$cache_path" ]] || continue
-    cache_count=$((cache_count + 1))
-    echo "  $cache_path"
-  done < <(knowtype_preferencepane_cache_identity_paths)
-  if (( cache_count == 0 )); then
-    echo "  <none with KnowType metadata>"
-  else
-    knowtype_clean_preferencepane_caches 1
-  fi
-  knowtype_quit_system_settings_if_running 1
+  knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" 1
   echo
   echo "Text Input Source preference rows would be repaired and menu agents would be restarted."
   echo "Only the canonical installed app would be registered with LaunchServices: $TARGET_PATH"
@@ -1061,61 +868,34 @@ if (( DRY_RUN == 1 )); then
   exit 0
 fi
 
-if (( DRY_RUN == 0 )); then
-  quiesce_before_replace
-fi
-
+# Build and validate the incoming bundle BEFORE quiescing so compile or validation
+# failures never tear down the user's running input method.
 prepare_source_artifacts
 
-mkdir -p "$TARGET_DIR"
-if (( WITH_PREFPANE == 1 )); then
-  mkdir -p "$PREFPANE_TARGET_DIR"
-fi
+quiesce_before_replace
 
-stop_input_method_host_after_quiesce
-require_input_method_host_stopped
+mkdir -p "$TARGET_DIR"
 
 knowtype_archive_legacy_unpacked_backups 0
 if (( BACKUP_ENABLED == 1 )); then
-  knowtype_create_install_backup "$TARGET_PATH" "$PREFPANE_TARGET_PATH" 0 "$KEEP_BACKUPS"
+  knowtype_create_install_backup "$TARGET_PATH" 0 "$KEEP_BACKUPS"
   BACKUP_ID="$KNOWTYPE_CREATED_BACKUP_ID"
   BACKUP_DIR="$KNOWTYPE_CREATED_BACKUP_DIR"
 fi
 
 prepare_provider_storage_for_source_bundle
 
+knowtype_replace_local_inputmethod_bundle_atomically "$SOURCE_BUNDLE_PATH" "$TARGET_PATH" "$VERIFY_ENABLED"
 TARGET_REPLACED=1
-if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]]; then
-  knowtype_remove_local_inputmethod_bundle_if_safe "$TARGET_PATH" 0
-fi
-knowtype_cleanup_local_duplicate_bundles_except "" 0
-cp -R "$SOURCE_BUNDLE_PATH" "$TARGET_PATH"
+knowtype_cleanup_local_duplicate_bundles_except "$TARGET_PATH" 0
 if [[ "$SOURCE_MODE" == "build" ]]; then
   rm -rf "$SOURCE_BUNDLE_PATH"
 fi
 
-if (( WITH_PREFPANE == 1 )); then
-  knowtype_replace_local_preferencepane_bundle_atomically \
-    "$SOURCE_PREFPANE_PATH" \
-    "$PREFPANE_TARGET_PATH" \
-    "$VERIFY_ENABLED"
-  if [[ "$SOURCE_MODE" == "build" ]]; then
-    rm -rf "$SOURCE_PREFPANE_PATH"
-  fi
-elif [[ -e "$PREFPANE_TARGET_PATH" || -L "$PREFPANE_TARGET_PATH" ]]; then
-  knowtype_remove_local_preferencepane_bundle_if_safe "$PREFPANE_TARGET_PATH" 0
-  REMOVED_STALE_PREFPANE=1
-fi
-
-knowtype_clean_preferencepane_caches 0
-knowtype_quit_system_settings_if_running 0
+knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" 0
 
 if command -v xattr >/dev/null 2>&1; then
-  if (( WITH_PREFPANE == 1 )); then
-    xattr -dr com.apple.quarantine "$TARGET_PATH" "$PREFPANE_TARGET_PATH" 2>/dev/null || true
-  else
-    xattr -dr com.apple.quarantine "$TARGET_PATH" 2>/dev/null || true
-  fi
+  xattr -dr com.apple.quarantine "$TARGET_PATH" 2>/dev/null || true
 fi
 
 migrate_provider_profiles
@@ -1145,7 +925,6 @@ sleep 0.5
 knowtype_write_install_state \
   "$(install_state_source)" \
   "$TARGET_PATH" \
-  "$([[ "$WITH_PREFPANE" == "1" ]] && printf '%s' "$PREFPANE_TARGET_PATH" || true)" \
   "$([[ "$KEEP_BACKUPS" != "0" ]] && printf '%s' "$BACKUP_ID" || true)" \
   "$SOURCE_GIT_COMMIT" \
   "$SOURCE_GIT_TAG" \
@@ -1195,15 +974,9 @@ printf '  %-18s writerStop=%s migration=%s\n' \
   "Provider profiles:" "$QUIESCE_PROVIDER_WRITER_STATUS" "$PROVIDER_MIGRATION_STATUS"
 printf '  %-18s %s\n' "Stale LS cleanup:" "$STALE_LAUNCHSERVICES_CLEANUP_COUNT"
 
-if (( WITH_PREFPANE == 1 )); then
-  echo "Installed KnowType compatibility PreferencePane to: $PREFPANE_TARGET_PATH"
-  echo "System Settings may show the compatibility KnowType pane after reopening."
-else
-  echo "KnowType settings are available from the input-method menu: KnowType 设置... (KnowType Settings... in explicit English UI)"
-  echo "Default install keeps System Settings free of stale KnowType PreferencePane entries."
-  if (( REMOVED_STALE_PREFPANE == 1 )); then
-    echo "Removed stale KnowType compatibility PreferencePane from: $PREFPANE_TARGET_PATH"
-  fi
+echo "KnowType settings are available from the input-method menu: KnowType 设置..."
+if (( KNOWTYPE_REMOVED_STALE_PREFPANE == 1 )); then
+  echo "Removed stale retired KnowType.prefPane from: $PREFPANE_TARGET_PATH"
 fi
 
 echo "Registered and enabled input source via standalone helper: $KNOWTYPE_ACTIVE_INPUT_MODE_ID"

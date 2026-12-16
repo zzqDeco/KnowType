@@ -16,11 +16,11 @@ usage() {
 Usage: scripts/uninstall-inputmethod.sh [--dry-run] [--no-backup] [--purge-backups]
 
 Removes all local KnowType input method bundles from ~/Library/Input Methods
-and removes the optional compatibility KnowType PreferencePane when installed.
+and safely cleans up any leftover retired KnowType.prefPane if present.
 
 Options:
   --dry-run        Print removal actions without changing files or preferences.
-  --no-backup      Remove install artifacts without creating an app/prefPane backup.
+  --no-backup      Remove install artifacts without creating an app backup.
   --purge-backups  Delete existing KnowType install backups. User data is still preserved.
   -h, --help       Show this help.
 EOF
@@ -57,10 +57,8 @@ TARGET_PATH="$(knowtype_inputmethod_target_path)"
 BACKUP_ROOT="$(knowtype_backup_root_dir)"
 INSTALL_STATE_PATH="$(knowtype_install_state_path)"
 
-knowtype_require_safe_local_preferencepane_if_present "$PREFPANE_TARGET_PATH"
-
 if (( BACKUP_ENABLED == 1 && PURGE_BACKUPS == 0 )); then
-  knowtype_create_install_backup "$TARGET_PATH" "$PREFPANE_TARGET_PATH" "$DRY_RUN" "$KNOWTYPE_DEFAULT_BACKUP_RETENTION"
+  knowtype_create_install_backup "$TARGET_PATH" "$DRY_RUN" "$KNOWTYPE_DEFAULT_BACKUP_RETENTION"
 fi
 
 if (( DRY_RUN == 0 )); then
@@ -70,7 +68,7 @@ if (( DRY_RUN == 0 )); then
     --fallback-id "$KNOWTYPE_FALLBACK_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
   "$INPUTSOURCE_TOOL" disable \
     --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
-  killall KnowTypeInputMethodApp 2>/dev/null || true
+  knowtype_stop_input_method_host 1
 fi
 
 bundle_count=0
@@ -83,12 +81,7 @@ done < <(knowtype_find_local_inputmethod_bundle_paths)
 
 knowtype_unregister_launchservices_records_except "" "$DRY_RUN"
 
-if [[ -e "$PREFPANE_TARGET_PATH" || -L "$PREFPANE_TARGET_PATH" ]]; then
-  knowtype_remove_local_preferencepane_bundle_if_safe "$PREFPANE_TARGET_PATH" "$DRY_RUN"
-fi
-
-knowtype_clean_preferencepane_caches "$DRY_RUN"
-knowtype_quit_system_settings_if_running "$DRY_RUN"
+knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" "$DRY_RUN"
 
 if [[ -f "$INSTALL_STATE_PATH" ]]; then
   if (( DRY_RUN == 1 )); then

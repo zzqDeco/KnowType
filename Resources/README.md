@@ -12,8 +12,6 @@ macOS development artifacts.
 - `InputMethod/en.lproj/InfoPlist.strings` and
   `InputMethod/zh-Hans.lproj/InfoPlist.strings`: localized input-source display
   metadata.
-- `PreferencePane/Info.plist`: metadata for the user-installed
-  `KnowType.prefPane` host.
 
 The bundled clean-room seed lexicon is a SwiftPM target resource under
 `Sources/KnowTypeCore/Resources/TraditionalLexicon/seed.tsv`, not this top-level

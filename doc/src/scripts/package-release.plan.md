@@ -3,7 +3,7 @@
 ## Responsibility
 
 Builds the local MVP GitHub Release artifact set: a zip containing
-`KnowType.app` and the compatibility `KnowType.prefPane`, a SHA256 file, and
+`KnowType.app` (`KnowTypePreferencePane` is retired), a SHA256 file, and
 `release-manifest.json`. The user-facing GitHub Release download is the
 Developer Preview DMG from `scripts/package-dmg.sh`; this zip remains a
 developer/debug asset.
@@ -20,8 +20,9 @@ developer/debug asset.
 ## Behavior Notes
 
 - The script injects `CFBundleShortVersionString` and `CFBundleVersion` through
-  the existing bundle builders, then verifies both packaged bundles with
-  `codesign --verify --deep --strict`.
+  `scripts/build-inputmethod-bundle.sh`, verifies the packaged bundle with
+  `codesign --verify --deep --strict`, and serializes `release-manifest.json`
+  with `python3` (`json.dump`).
 - The zip is named `KnowType-vX.Y.Z-macos-local-mvp.zip`.
 - The manifest records tag (preferring `KNOWTYPE_RELEASE_TAG`, normalizing
   `release/vX.Y.Z` branch refs to `vX.Y.Z`), commit, Swift version, artifact

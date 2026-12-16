@@ -7,9 +7,9 @@ download while Developer ID notarization is unavailable.
 
 ## Behavior Notes
 
-- The script builds `KnowType.app`, `KnowType.prefPane`, and the
-  `knowtype-inputsource-tool` helper, then stages them under a self-contained
-  DMG root.
+- The script builds `KnowType.app` and the `knowtype-inputsource-tool` helper
+  (`KnowTypePreferencePane` is retired), serializes `release-manifest.json` with
+  `python3` (`json.dump`), and stages them under a self-contained DMG root.
 - The DMG contains `Install KnowType.command`, `Uninstall KnowType.command`,
   `Payload/`, `Resources/release-manifest.json`, `Scripts/`, and
   `README_FIRST.txt`.

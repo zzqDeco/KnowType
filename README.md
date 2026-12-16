@@ -142,23 +142,16 @@ tests exercise the optimized hot path. Rime runtime files are packaged inside
 usable and reports degraded conversion state instead of falling back to the
 retired clean-room converter.
 
-Overwrite installs create an app-level rollback backup under
-`~/Library/Application Support/KnowType/Backups/` and record the active install
-in `~/Library/Application Support/KnowType/install-state.json`. The backup
-contains install artifacts only: `KnowType.app` and optional `KnowType.prefPane`.
-It does not copy, restore, or mutate Rime userdb, provider profiles, Keychain
-secrets, AI context documents, `~/.knowtype`, or local lexicons. First real
-typing after manually selecting KnowType may initialize Rime as normal product
-use; that is intentionally outside the install step.
-
-New rollback manifests record checksums, bundle IDs, versions/builds, and code
-signing requirements/identities for both artifacts. Rollback verifies all
-metadata plus `codesign --verify --deep --strict` before replacement. Legacy
-schema-v1 backups are rejected unless the explicitly dangerous
-`--allow-unverified-backup` flag is supplied; that flag never bypasses a current
-manifest failure. Installer paths also refuse to remove or replace a same-name
-PreferencePane unless it is the canonical non-symlink
-`com.knowtype.preferencepane` bundle.
+Overwrite installs create a best-effort app-level rollback backup under
+`~/Library/Application Support/KnowType/Backups/` (`KnowType.app.zip` plus a
+compact `manifest.json`) and record the active install in
+`~/Library/Application Support/KnowType/install-state.json`. The backup
+contains `KnowType.app` only; it does not copy, restore, or mutate Rime userdb,
+provider profiles, Keychain secrets, AI context documents, `~/.knowtype`, or
+local lexicons. If an existing installed `KnowType.app` has a broken signature,
+backup is skipped with a warning so reinstall or uninstall can always recover.
+Rollback verifies the backup bundle with `codesign --verify --deep --strict`
+and checks manifest version/build metadata before atomic replacement.
 
 KnowType-specific settings follow the native IMK input-method pattern used by
 McBopomofo and OpenVanilla: choose KnowType from the macOS input menu and select
@@ -173,14 +166,10 @@ and local diagnostics live on the Advanced troubleshooting page.
 In the Input Experience page, **Restore Defaults** resets only punctuation and
 character-width preferences without changing AI continuation or candidate
 settings.
-The local install does not
-install a standalone settings app. The default install removes any stale local compatibility
-`KnowType.prefPane` so it cannot drift out of sync. A matching compatibility pane
-is only built and installed when `./scripts/install-inputmethod.sh --with-prefpane`
-is used. If System Settings still shows a `KnowType` sidebar entry after a
-default install, it is stale macOS PreferencePane cache state; run the install
-script again or `./scripts/uninstall-inputmethod.sh` to refresh the cache, then
-reopen System Settings.
+The local install does not install a standalone settings app or System Settings
+PreferencePane (`KnowTypePreferencePane` is retired; `install-inputmethod.sh`
+and `uninstall-inputmethod.sh` safely clean up any leftover non-symlink
+`com.knowtype.preferencepane` bundle in `~/Library/PreferencePanes`).
 
 After the first install or a mode-id migration, macOS may still require the
 System Settings input-source approval path. Open System Settings > Keyboard >
@@ -219,13 +208,6 @@ predates provider storage generation 2, the current app converts the latest
 profile metadata to the compatible numeric schema before the old app is
 published; an unsafe conversion fails closed.
 
-For a trusted legacy backup only, inspect it first and make the override
-explicit:
-
-```bash
-./scripts/rollback-inputmethod.sh --to BACKUP_ID --dry-run --allow-unverified-backup
-```
-
 Local IME behavior must still be verified by typing in real host apps. See
 [Local Input Method Testing](doc/local-inputmethod-testing.plan.md) and
 [MVP Acceptance](doc/mvp-acceptance.plan.md) for the macOS policy, selection,
@@ -243,9 +225,7 @@ Open the DMG and run `Install KnowType.command`. If macOS blocks it, use
 Control-click > Open, or open System Settings > Privacy & Security and choose
 Open Anyway. The command records `source=dmg-dev-preview`, release commit/tag,
 and manifest digest in diagnostics, but it does not launch the input method host
-or perform a typing probe. Pass `--with-prefpane` only when the optional
-compatibility System Settings pane is needed. Do not use a stale System Settings
-sidebar entry unless the matching pane is installed.
+or perform a typing probe.
 
 The older local MVP zip can still be installed for developer debugging:
 
@@ -607,7 +587,6 @@ Sources/KnowTypeInputMethod/    IMK controller, session actions, candidate panel
 Sources/KnowTypeInputMethodApp/ Local macOS input-method app entry point
 Sources/KnowTypeSettingsUI/     Shared SwiftUI settings UI
 Sources/KnowTypeSettingsApp/    Developer preview settings app host
-Sources/KnowTypePreferencePane/ Compatibility PreferencePane host
 Tests/                          Unit tests
 doc/                            Current engineering documentation
 plan/                           Active and recently delivered implementation plans

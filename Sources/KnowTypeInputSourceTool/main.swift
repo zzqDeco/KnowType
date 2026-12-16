@@ -24,8 +24,7 @@ private func usage() -> Never {
           knowtype-inputsource-tool dump [--bundle-id ID]
           knowtype-inputsource-tool disable [--bundle-id ID]
           knowtype-inputsource-tool inspect-preferences [--bundle-id ID] [--mode-id ID] [--legacy-mode-id ID]
-          knowtype-inputsource-tool dedupe-preferences [--bundle-id ID] [--mode-id ID] [--legacy-mode-id ID]
-          knowtype-inputsource-tool repair-preferences [--bundle-id ID] [--mode-id ID] [--legacy-mode-id ID] [--include-history] [--include-selected] [--add-active] [--remove-parent-anchor] [--legacy-parent-anchor]
+          knowtype-inputsource-tool repair-preferences [--bundle-id ID] [--mode-id ID] [--legacy-mode-id ID] [--include-history] [--include-selected] [--add-active] [--remove-parent-anchor]
           knowtype-inputsource-tool switch-away [--prefix ID_PREFIX] [--fallback-id ID] [--parent-id ID] [--mode-id ID] [--legacy-mode-id ID]
           knowtype-inputsource-tool register --path PATH [--parent-id ID] [--mode-id ID] [--select]
           knowtype-inputsource-tool bootstrap --path PATH [--parent-id ID] [--mode-id ID] [--legacy-mode-id ID] [--select] [--require-selected]
@@ -46,7 +45,6 @@ private func usage() -> Never {
         for explicit verified selection. .Mode is treated as legacy cleanup.
         --remove-parent-anchor is an explicit uninstall cleanup mode for removing
         enabled KnowType rows after the bundle is gone.
-        --legacy-parent-anchor is accepted as a deprecated compatibility no-op.
 
         """,
         stderr
@@ -105,13 +103,33 @@ private func legacyModeIDs(from arguments: inout Arguments) -> [String] {
     return explicit.isEmpty ? defaultLegacyModeIDs : explicit
 }
 
-private func preferenceArray(_ key: String, domain: String) -> [[String: Any]] {
-    if domain == "com.apple.inputsources",
-       let direct = directUserPreferenceArray(key: key, domain: domain) {
-        return direct
+private struct InputSourcePreferenceSnapshot {
+    let hitoolboxSelected: [[String: Any]]
+    let hitoolboxEnabled: [[String: Any]]
+    let hitoolboxHistory: [[String: Any]]
+    let thirdPartyEnabled: [[String: Any]]
+
+    static func load() -> InputSourcePreferenceSnapshot {
+        CFPreferencesAppSynchronize("com.apple.HIToolbox" as CFString)
+        let selected = CFPreferencesCopyAppValue("AppleSelectedInputSources" as CFString, "com.apple.HIToolbox" as CFString) as? [[String: Any]] ?? []
+        let enabled = CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, "com.apple.HIToolbox" as CFString) as? [[String: Any]] ?? []
+        let history = CFPreferencesCopyAppValue("AppleInputSourceHistory" as CFString, "com.apple.HIToolbox" as CFString) as? [[String: Any]] ?? []
+
+        let thirdParty: [[String: Any]]
+        if let direct = directUserPreferenceArray(key: "AppleEnabledThirdPartyInputSources", domain: "com.apple.inputsources") {
+            thirdParty = direct
+        } else {
+            CFPreferencesAppSynchronize("com.apple.inputsources" as CFString)
+            thirdParty = CFPreferencesCopyAppValue("AppleEnabledThirdPartyInputSources" as CFString, "com.apple.inputsources" as CFString) as? [[String: Any]] ?? []
+        }
+
+        return InputSourcePreferenceSnapshot(
+            hitoolboxSelected: selected,
+            hitoolboxEnabled: enabled,
+            hitoolboxHistory: history,
+            thirdPartyEnabled: thirdParty
+        )
     }
-    CFPreferencesAppSynchronize(domain as CFString)
-    return CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? [[String: Any]] ?? []
 }
 
 private func userPreferencePlistURL(domain: String) -> URL {
@@ -274,21 +292,8 @@ private func inputModePreferenceCount(
     }.count
 }
 
-private func preferencesContainInputMode(bundleID: String, modeID: String, domain: String, key: String) -> Bool {
-    preferencesContainEntry(
-        preferenceArray(key, domain: domain),
-        target: activePreferenceEntry(bundleID: bundleID, modeID: modeID)
-    )
-}
-
-private func preferencesContainAnyInputMode(bundleID: String, modeIDs: [String], domain: String, key: String) -> Bool {
-    modeIDs.contains { modeID in
-        preferencesContainInputMode(bundleID: bundleID, modeID: modeID, domain: domain, key: key)
-    }
-}
-
-private func hitoolboxSelectedModeID() -> String? {
-    for entry in preferenceArray("AppleSelectedInputSources", domain: "com.apple.HIToolbox") {
+private func hitoolboxSelectedModeID(from entries: [[String: Any]]) -> String? {
+    for entry in entries {
         if entry["InputSourceKind"] as? String == "Input Mode",
            let mode = entry["Input Mode"] as? String {
             return mode
@@ -318,6 +323,9 @@ private func disableInputSources(bundleID: String) {
     let sources = TISSupport.inputSources(bundleID: bundleID)
     var disabledCount = 0
     for source in sources.sorted(by: TISSupport.disableModesBeforeParent) {
+        guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled) else {
+            continue
+        }
         let id = TISSupport.stringProperty(source, kTISPropertyInputSourceID) ?? "<unknown>"
         let status = TISDisableInputSource(source)
         if status == noErr {
@@ -334,16 +342,16 @@ private func disableInputSources(bundleID: String) {
 }
 
 private func inspectPreferences(bundleID: String, modeIDs: Set<String>) {
-    let targets = [
-        ("com.apple.HIToolbox", "AppleEnabledInputSources"),
-        ("com.apple.HIToolbox", "AppleSelectedInputSources"),
-        ("com.apple.HIToolbox", "AppleInputSourceHistory"),
-        ("com.apple.inputsources", "AppleEnabledThirdPartyInputSources")
+    let snapshot = InputSourcePreferenceSnapshot.load()
+    let targets: [(String, String, [[String: Any]])] = [
+        ("com.apple.HIToolbox", "AppleEnabledInputSources", snapshot.hitoolboxEnabled),
+        ("com.apple.HIToolbox", "AppleSelectedInputSources", snapshot.hitoolboxSelected),
+        ("com.apple.HIToolbox", "AppleInputSourceHistory", snapshot.hitoolboxHistory),
+        ("com.apple.inputsources", "AppleEnabledThirdPartyInputSources", snapshot.thirdPartyEnabled)
     ]
 
     var totalDuplicates = 0
-    for (domain, key) in targets {
-        let current = preferenceArray(key, domain: domain)
+    for (domain, key, current) in targets {
         let duplicateCount = preferenceDuplicateCount(current, bundleID: bundleID, modeIDs: modeIDs)
         let modeCount = inputModePreferenceCount(current, bundleID: bundleID, modeIDs: modeIDs)
         totalDuplicates += duplicateCount
@@ -550,8 +558,7 @@ private func repairPreferences(
     includeHistory: Bool,
     includeSelected: Bool,
     addActive: Bool,
-    removeParentAnchor: Bool,
-    addLegacyParentAnchor: Bool
+    removeParentAnchor: Bool
 ) {
     let addParentAnchor = addActive && modeID != bundleID
     let removeEnabledParentAnchor = removeParentAnchor && !addActive
@@ -623,8 +630,6 @@ private func repairPreferences(
     print("preference.repair.add.active=\(addActive)")
     print("preference.repair.add.parent.anchor=\(addParentAnchor)")
     print("preference.repair.remove.parent.anchor=\(removeEnabledParentAnchor)")
-    print("preference.repair.add.legacy.parent.anchor=false")
-    print("preference.repair.legacy.parent.anchor.option=\(addLegacyParentAnchor)")
     TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
     if includeSelected {
         TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
@@ -681,20 +686,23 @@ private func printStatus(parentID: String, modeID: String, legacyModeIDs: [Strin
         print("legacy.mode.\(index).id=\(legacy.0)")
         print("legacy.mode.\(index).count=\(legacy.1)")
     }
-    print("preference.selected.mode=\(hitoolboxSelectedModeID() ?? "")")
-    print("preference.selected.knowtype=\(preferencesContainInputMode(bundleID: parentID, modeID: modeID, domain: "com.apple.HIToolbox", key: "AppleSelectedInputSources"))")
-    print("preference.selected.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferenceArray("AppleSelectedInputSources", domain: "com.apple.HIToolbox"), target: parentPreferenceEntry(bundleID: parentID)))")
-    print("preference.enabled.knowtype=\(preferencesContainInputMode(bundleID: parentID, modeID: modeID, domain: "com.apple.HIToolbox", key: "AppleEnabledInputSources"))")
-    print("preference.enabled.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferenceArray("AppleEnabledInputSources", domain: "com.apple.HIToolbox"), target: parentPreferenceEntry(bundleID: parentID)))")
-    print("preference.enabled.legacy.knowtype=\(preferencesContainAnyInputMode(bundleID: parentID, modeIDs: legacyModeIDs, domain: "com.apple.HIToolbox", key: "AppleEnabledInputSources"))")
-    print("preference.thirdparty.enabled.knowtype=\(preferencesContainInputMode(bundleID: parentID, modeID: modeID, domain: "com.apple.inputsources", key: "AppleEnabledThirdPartyInputSources"))")
-    print("preference.thirdparty.enabled.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferenceArray("AppleEnabledThirdPartyInputSources", domain: "com.apple.inputsources"), target: parentPreferenceEntry(bundleID: parentID)))")
-    print("preference.thirdparty.enabled.legacy.knowtype=\(preferencesContainAnyInputMode(bundleID: parentID, modeIDs: legacyModeIDs, domain: "com.apple.inputsources", key: "AppleEnabledThirdPartyInputSources"))")
-    print("preference.history.knowtype=\(preferencesContainInputMode(bundleID: parentID, modeID: modeID, domain: "com.apple.HIToolbox", key: "AppleInputSourceHistory"))")
-    print("preference.history.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferenceArray("AppleInputSourceHistory", domain: "com.apple.HIToolbox"), target: parentPreferenceEntry(bundleID: parentID)))")
-    let historyEntries = preferenceArray("AppleInputSourceHistory", domain: "com.apple.HIToolbox")
+    let preferences = InputSourcePreferenceSnapshot.load()
     let activeEntry = activePreferenceEntry(bundleID: parentID, modeID: modeID)
-    let historyIndex = historyEntries.firstIndex { preferenceEntryMatches($0, target: activeEntry) }
+    let parentEntry = parentPreferenceEntry(bundleID: parentID)
+    let legacyEntries = legacyModeIDs.map { activePreferenceEntry(bundleID: parentID, modeID: $0) }
+    let historyIndex = preferences.hitoolboxHistory.firstIndex { preferenceEntryMatches($0, target: activeEntry) }
+
+    print("preference.selected.mode=\(hitoolboxSelectedModeID(from: preferences.hitoolboxSelected) ?? "")")
+    print("preference.selected.knowtype=\(preferencesContainEntry(preferences.hitoolboxSelected, target: activeEntry))")
+    print("preference.selected.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferences.hitoolboxSelected, target: parentEntry))")
+    print("preference.enabled.knowtype=\(preferencesContainEntry(preferences.hitoolboxEnabled, target: activeEntry))")
+    print("preference.enabled.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferences.hitoolboxEnabled, target: parentEntry))")
+    print("preference.enabled.legacy.knowtype=\(legacyEntries.contains { preferencesContainEntry(preferences.hitoolboxEnabled, target: $0) })")
+    print("preference.thirdparty.enabled.knowtype=\(preferencesContainEntry(preferences.thirdPartyEnabled, target: activeEntry))")
+    print("preference.thirdparty.enabled.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferences.thirdPartyEnabled, target: parentEntry))")
+    print("preference.thirdparty.enabled.legacy.knowtype=\(legacyEntries.contains { preferencesContainEntry(preferences.thirdPartyEnabled, target: $0) })")
+    print("preference.history.knowtype=\(preferencesContainEntry(preferences.hitoolboxHistory, target: activeEntry))")
+    print("preference.history.parent.knowtype=\(modeID != parentID && preferencesContainEntry(preferences.hitoolboxHistory, target: parentEntry))")
     print("preference.history.index.knowtype=\(historyIndex.map(String.init) ?? "-1")")
 }
 
@@ -871,6 +879,8 @@ private func bootstrap(
 
     let parentEnabled = enableInputSource(parent, label: "parent")
     let modeEnabled = enableInputSource(mode, label: "mode")
+    let filteredLegacyModeIDs = legacyModeIDs.filter { $0 != parentID && $0 != modeID }
+    let legacyDisabled = disableLegacyModes(filteredLegacyModeIDs)
 
     TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
 
@@ -890,6 +900,7 @@ private func bootstrap(
     print("bootstrap.singleSource=\(modeID == parentID)")
     print("bootstrap.parent.enabled=\(parentEnabled)")
     print("bootstrap.mode.enabled=\(modeEnabled)")
+    print("bootstrap.legacy.disabled=\(legacyDisabled)")
     print("bootstrap.selected=\(select)")
     if !parentEnabled || !modeEnabled {
         exit(ExitCode.failure.rawValue)
@@ -1021,7 +1032,7 @@ case "disable":
     let bundleID = arguments.option("--bundle-id", default: defaultParentID) ?? defaultParentID
     arguments.ensureConsumed()
     disableInputSources(bundleID: bundleID)
-case "inspect-preferences", "dedupe-preferences":
+case "inspect-preferences":
     let bundleID = arguments.option("--bundle-id", default: defaultParentID) ?? defaultParentID
     let modeID = arguments.option("--mode-id", default: defaultModeID) ?? defaultModeID
     let legacyModeIDs = legacyModeIDs(from: &arguments)
@@ -1035,7 +1046,6 @@ case "repair-preferences":
     let includeSelected = arguments.flag("--include-selected")
     let addActive = arguments.flag("--add-active")
     let removeParentAnchor = arguments.flag("--remove-parent-anchor")
-    let addLegacyParentAnchor = arguments.flag("--legacy-parent-anchor")
     arguments.ensureConsumed()
     repairPreferences(
         bundleID: bundleID,
@@ -1044,8 +1054,7 @@ case "repair-preferences":
         includeHistory: includeHistory,
         includeSelected: includeSelected,
         addActive: addActive,
-        removeParentAnchor: removeParentAnchor,
-        addLegacyParentAnchor: addLegacyParentAnchor
+        removeParentAnchor: removeParentAnchor
     )
 case "switch-away":
     let prefix = arguments.option("--prefix", default: defaultParentID) ?? defaultParentID

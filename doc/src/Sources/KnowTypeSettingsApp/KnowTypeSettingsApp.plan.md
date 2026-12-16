@@ -9,7 +9,7 @@ settings UI.
 
 - Reusable settings views and ViewModels stay in `KnowTypeSettingsUI`.
 - Primary user hosting belongs to `KnowTypeInputMethod` through the input-method
-  menu. Compatibility System Settings hosting belongs to `KnowTypePreferencePane`.
+  menu (`KnowTypePreferencePane` is retired).
 
 ## Behavior Notes
 

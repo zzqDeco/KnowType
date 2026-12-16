@@ -35,7 +35,6 @@ git diff --check
 - `Sources/KnowTypeInputMethodApp/`: local input method app entry point.
 - `Sources/KnowTypeSettingsUI/`: shared SwiftUI settings and provider profile editing.
 - `Sources/KnowTypeSettingsApp/`: standalone settings app host.
-- `Sources/KnowTypePreferencePane/`: System Settings preference pane host.
 - `Tests/`: unit tests for product behavior, providers, and input-method logic.
 - `doc/`: current architecture, interface, source notes, and acceptance docs.
 - `plan/`: active or recently delivered implementation plans.
@@ -58,7 +57,7 @@ Continuation prompts must ask for continuation text only. The client must still 
   - `refactor/<desc>`
   - `test/<desc>`
   - `chore/<desc>`
-- `release/vX.Y.Z` branches are permanent, immutable release archives cut directly from `main` after bumping `CFBundleShortVersionString` in `Resources/InputMethod/Info.plist` and `Resources/PreferencePane/Info.plist` via a PR to `main`. Pushing a new `release/vX.Y.Z` branch triggers `.github/workflows/release.yml`, which validates exact `main` and plist parity, builds/tests/packages, creates the permanent annotated `vX.Y.Z` tag, and publishes the GitHub Release. Never delete or rewrite a published release branch or tag; fixes require a new version.
+- `release/vX.Y.Z` branches are permanent, immutable release archives cut directly from `main` after bumping `CFBundleShortVersionString` in `Resources/InputMethod/Info.plist` via a PR to `main`. Pushing a new `release/vX.Y.Z` branch triggers `.github/workflows/release.yml`, which validates exact `main` and plist parity, builds/tests/packages, creates the permanent annotated `vX.Y.Z` tag, and publishes the GitHub Release. Never delete or rewrite a published release branch or tag; fixes require a new version.
 
 ## Commits
 

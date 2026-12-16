@@ -7,9 +7,8 @@ Installs the locally built KnowType input method bundle into
 
 ## Boundaries
 
-- The script copies and prepares the local development bundle.
-- The compatibility PreferencePane is optional and installed only with
-  `--with-prefpane` or `KNOWTYPE_INSTALL_PREFPANE=1`.
+- The script copies and prepares the local development bundle (`KnowType.app`
+  only; `KnowTypePreferencePane` is retired).
 - It does not prove target-app typing behavior; manual acceptance still must
   type in real host apps.
 
@@ -26,30 +25,39 @@ Installs the locally built KnowType input method bundle into
 - Release archive provenance is accepted only when the extracted archive has a
   single unambiguous `release-manifest.json`; older archives may still use one
   sibling manifest beside the zip.
+- Source artifacts are built and validated (`prepare_source_artifacts`) **before**
+  quiescing (`quiesce_before_replace`) so compile or incoming-bundle validation
+  failures never tear down the running input method.
+- In `--dry-run` build mode, the script reads
+  `KnowTypeProviderProfileStorageGeneration` directly from
+  `Resources/InputMethod/Info.plist` instead of reporting current v2 builds as
+  pre-v2.
 - Before replacing an existing app, it archives any legacy unpacked managed
-  backups in place and creates an install-artifact backup under
+  backups in place and creates a best-effort install-artifact backup under
   `~/Library/Application Support/KnowType/Backups/` unless `--no-backup` is
-  passed. New backups store `KnowType.app.zip`, optional `KnowType.prefPane.zip`,
-  and a manifest so LaunchServices never re-indexes unpacked backup `.app`
-  bundles; they do not contain user data.
-- New backups use manifest schema `2` and record complete app and optional pane
-  checksum, bundle identity, short version/build, and signing
-  requirement/identity metadata. Backup creation fails rather than writing an
-  unverifiable rollback point.
+  passed. New backups store a single `KnowType.app.zip` archive and a compact
+  `manifest.json` (`backupID`, `version`, `build`, `timestamp`, `source`,
+  `bundleIdentifier`, `appArchive`) so LaunchServices never re-indexes unpacked
+  backup `.app` bundles; they do not contain user data. If the existing
+  installed `KnowType.app` fails `codesign --verify`, backup is skipped with a
+  warning so recovery installs are never blocked.
 - Successful installs write
   `~/Library/Application Support/KnowType/install-state.json` with source,
-  version/build, commit/tag when known, installed paths, and previous backup id.
+  version/build, commit/tag when known, installed bundle path, and previous
+  backup id.
 - If replacement fails after a backup is created, the script validates that
-  schema `2` backup before attempting recovery. Failed-install recovery also
-  refuses to remove or replace a foreign same-name PreferencePane. App and pane
-  recovery copies are staged and validated before the canonical targets change.
+  backup before attempting recovery. App recovery copies are staged before the
+  canonical target changes.
 - The script keeps the newest three backups by default. Use `--keep-backups N`
   to adjust retention.
-- The script switches away from any current KnowType source, disables existing
-  KnowType TIS rows, restarts text-input menu agents, asks a remaining
-  `KnowTypeInputMethodApp` to exit with `TERM`, closes standalone Settings and
-  System Settings so no legacy provider writer remains active, replaces
-  `~/Library/Input Methods/KnowType.app`, clears quarantine, and refreshes the
+- After building and validating the incoming bundle, the script switches away
+  from any current KnowType source, disables existing KnowType TIS rows,
+  restarts text-input menu agents, asks a remaining `KnowTypeInputMethodApp` to
+  exit with `TERM`, closes standalone KnowType Settings if open (never quitting
+  or aborting over macOS System Settings), replaces
+  `~/Library/Input Methods/KnowType.app` atomically via sibling temp staging and
+  swap, safely removes any leftover retired non-symlink
+  `com.knowtype.preferencepane` bundle, clears quarantine, and refreshes the
   installed path with `lsregister -f`.
 - Before LaunchServices or TIS registration, the standalone
   `knowtype-inputsource-tool` runs the explicit `migrate-provider-profiles`
@@ -111,9 +119,7 @@ Installs the locally built KnowType input method bundle into
   shell so `knowtype-inputsource-tool` is resolved at most once per install.
 - Local installs inject a timestamp `CFBundleVersion` by default so
   LaunchServices and TIS do not keep reusing stale metadata from a previous
-  development build with the same source-controlled version. The installer
-  resolves one short version and one build version and passes both to the app
-  and optional PreferencePane builders.
+  development build with the same source-controlled version.
 - It uses `knowtype-inputsource-tool repair-preferences --add-active` around the
   installed app registration to keep local development caches aligned with the
   current parent-plus-mode model: enabled preferences contain the parent anchor
@@ -137,24 +143,11 @@ Installs the locally built KnowType input method bundle into
   explicit maintenance action.
 - The primary settings entry is the input-method menu's localized settings item,
   defaulting to `KnowType 设置...`; the script does not install a standalone
-  settings app.
-- Default installs remove any previously installed compatibility
-  `KnowType.prefPane` so an old pane cannot drift out of version sync with the
-  newly installed input-method app. Use `--with-prefpane` to install a matching
-  compatibility pane.
-- Any installed `KnowType.prefPane` must be the canonical non-symlink path and
-  declare `CFBundleIdentifier=com.knowtype.preferencepane`. A same-name foreign
-  bundle blocks install before quiescing or replacement. A new pane is copied
-  and validated in a sibling staging directory before the existing pane is
-  moved aside and the staged bundle is atomically published.
-- The script removes stale System Settings PreferencePane cache files only when
-  they contain stable pane identifiers (`com.knowtype.preferencepane` or
-  `KnowType.prefPane`) using fixed-string matching, and asks System Settings to
-  quit if it is running so the sidebar is rebuilt on next launch. Plain
-  unrelated `KnowType` text and regex-like lookalikes such as
-  `comXknowtypeXpreferencepane` are not treated as stale pane metadata. This
-  prevents a default install from leaving an unloadable `KnowType` sidebar item
-  after the optional pane has been removed.
+  settings app or System Settings PreferencePane.
+- If a leftover `~/Library/PreferencePanes/KnowType.prefPane` exists, the
+  installer removes it only when it is a non-symlink directory under a
+  non-symlink parent declaring `CFBundleIdentifier=com.knowtype.preferencepane`.
+  Foreign or symlinked entries trigger a warning and are left untouched.
 - TIS registration and enablement are performed by the dedicated SwiftPM helper;
   explicit selection belongs to `scripts/select-inputmethod.sh` or
   `scripts/repair-inputmethod-selection.sh`, not the default installer.

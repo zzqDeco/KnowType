@@ -144,8 +144,6 @@ without exposing provider-specific state to the input method.
 - [KnowTypePreferencePlistSupport](Sources/KnowTypeInputSourceSupport/KnowTypePreferencePlistSupport.plan.md)
 - [KnowTypeInputSourceTool](Sources/KnowTypeInputSourceTool/README.plan.md)
 - [KnowTypeLexiconTool](Sources/KnowTypeLexiconTool/README.plan.md)
-- [KnowTypePreferencePane](Sources/KnowTypePreferencePane/README.plan.md)
-- [KnowTypePreferencePane Entry](Sources/KnowTypePreferencePane/KnowTypePreferencePane.plan.md)
 - [KnowTypeSettingsApp](Sources/KnowTypeSettingsApp/KnowTypeSettingsApp.plan.md)
 
 ## Sources/KnowTypeSettingsUI
@@ -168,7 +166,6 @@ without exposing provider-specific state to the input method.
 
 - [Acceptance Harness](scripts/accept-inputmethod-local.plan.md)
 - [Input Method Bundle Builder](scripts/build-inputmethod-bundle.plan.md)
-- [PreferencePane Builder](scripts/build-preference-pane.plan.md)
 - [Local System Policy Profile Generator](scripts/create-local-system-policy-profile.plan.md)
 - [Input Method Diagnostic Scripts](scripts/inputmethod-diagnostics.plan.md)
 - [Input Method Installer](scripts/install-inputmethod.plan.md)
