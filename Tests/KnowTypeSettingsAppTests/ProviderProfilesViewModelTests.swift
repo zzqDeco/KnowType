@@ -1356,6 +1356,93 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(newSecrets.deleteSecretCalls, ["knowtype.provider.\(newProfileID).apiKey"])
     }
 
+    func testStaleSaveDoesNotOverwriteKeychainUnderFileStoreLock() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-stale-keychain-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let secretName = "knowtype.provider.work.apiKey"
+        let existing = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [existing]
+            return updated
+        }
+
+        let secrets = RecordingSecretStore(values: [secretName: "sk-initial"])
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: secrets)
+        let viewModelB = ProviderProfilesViewModel(profileStore: storeB, secretStore: secrets)
+
+        viewModelA.draft.apiKey = "sk-from-a"
+        XCTAssertTrue(viewModelA.saveDraft())
+        XCTAssertEqual(secrets.setSecretCalls.count, 1)
+
+        viewModelB.draft.apiKey = "sk-from-b"
+        XCTAssertFalse(viewModelB.saveDraft())
+        XCTAssertEqual(
+            viewModelB.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        // Stale revision is rejected under flock(LOCK_EX) before touching Keychain.
+        XCTAssertEqual(secrets.setSecretCalls.count, 1)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-from-a")
+    }
+
+    func testClearAPIKeyAndDeleteProfileDoNotDeleteConcurrentReplacementSecret() throws {
+        let secretName = "knowtype.provider.work.apiKey"
+        let profile = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+
+        // 1. Concurrent replacement key written after clearAPIKey() commits but before cleanup runs.
+        let clearSecrets = RecordingSecretStore(values: [secretName: "sk-old"])
+        let clearStore = ConcurrentReplacementProfileStore(
+            initialFile: ProviderProfilesFile(revision: 1, profiles: [profile]),
+            onAfterCommit: { store in
+                try clearSecrets.setSecret("sk-from-window-b", named: secretName)
+                store.forceFile(ProviderProfilesFile(revision: 3, profiles: [profile]))
+            }
+        )
+        let clearViewModel = ProviderProfilesViewModel(profileStore: clearStore, secretStore: clearSecrets)
+
+        XCTAssertTrue(clearViewModel.clearAPIKey())
+        XCTAssertNil(clearViewModel.lastErrorMessage)
+        XCTAssertEqual(try clearSecrets.secret(named: secretName), "sk-from-window-b")
+        XCTAssertTrue(clearSecrets.deleteSecretCalls.isEmpty)
+
+        // 2. Concurrent replacement profile referencing the same secret saved before deleteProfile() cleanup runs.
+        let deleteSecrets = RecordingSecretStore(values: [secretName: "sk-old"])
+        let deleteStore = ConcurrentReplacementProfileStore(
+            initialFile: ProviderProfilesFile(revision: 1, profiles: [profile]),
+            onAfterCommit: { store in
+                try deleteSecrets.setSecret("sk-recreated-by-window-b", named: secretName)
+                store.forceFile(ProviderProfilesFile(revision: 3, profiles: [profile]))
+            }
+        )
+        let deleteViewModel = ProviderProfilesViewModel(profileStore: deleteStore, secretStore: deleteSecrets)
+
+        XCTAssertTrue(deleteViewModel.deleteProfile(id: "work"))
+        XCTAssertNil(deleteViewModel.lastErrorMessage)
+        XCTAssertEqual(try deleteSecrets.secret(named: secretName), "sk-recreated-by-window-b")
+        XCTAssertTrue(deleteSecrets.deleteSecretCalls.isEmpty)
+    }
+
     func testResetToDefaultProfilesUsesMonotonicRevisionAcrossBaselineAndCorruptFile() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("provider-vm-monotonic-reset-\(UUID().uuidString)", isDirectory: true)
@@ -2557,10 +2644,49 @@ private final class TransactConflictProfileStore: ProviderProfileStore, @uncheck
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
     ) throws -> ProviderProfilesFile {
         lock.lock()
+        let snapshot = currentFile
+        lock.unlock()
+        _ = try mutation(snapshot)
+        lock.lock()
         currentFile = conflictingFile
         let actual = conflictingFile.revision
         lock.unlock()
         throw ProviderProfileStoreError.revisionConflict(expected: expectedRevision, actual: actual)
+    }
+}
+
+private final class ConcurrentReplacementProfileStore: ProviderProfileStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: ProviderProfilesFile
+    private var onAfterCommit: ((ConcurrentReplacementProfileStore) throws -> Void)?
+
+    init(
+        initialFile: ProviderProfilesFile,
+        onAfterCommit: @escaping (ConcurrentReplacementProfileStore) throws -> Void
+    ) {
+        self.file = initialFile
+        self.onAfterCommit = onAfterCommit
+    }
+
+    func forceFile(_ replacement: ProviderProfilesFile) {
+        lock.lock()
+        file = replacement
+        lock.unlock()
+    }
+
+    func loadProfiles() throws -> ProviderProfilesFile {
+        lock.lock()
+        defer { lock.unlock() }
+        return file
+    }
+
+    func saveProfiles(_ profiles: ProviderProfilesFile) throws {
+        lock.lock()
+        file = profiles
+        let hook = onAfterCommit
+        onAfterCommit = nil
+        lock.unlock()
+        try hook?(self)
     }
 }
 

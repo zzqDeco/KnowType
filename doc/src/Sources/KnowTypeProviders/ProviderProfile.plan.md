@@ -26,7 +26,11 @@
   reads never create `.lock` and succeed in `0500` read-only directories.
   Mutations reload under an exclusive `flock`, compare the expected revision,
   write mode-`0600` temp files plus atomic rename (eliminating any `0644`
-  window), and increment the revision exactly once.
+  window), and increment the revision exactly once. `transactProfiles(_:_:onCommitFailure:)`
+  runs its failure rollback callback while still holding `flock(LOCK_EX)`, and
+  `deleteSecretIfUnreferenced(_:from:)` re-checks the latest persisted profiles
+  under the same exclusive lock before deleting a Keychain item so concurrent
+  replacement key writes and cleanups are mutually serialized.
 - `providers.v2.json` is the canonical storage path. Fresh installs and normal
   saves write only `providers.v2.json` and never create a fake legacy
   `providers.json` tombstone.

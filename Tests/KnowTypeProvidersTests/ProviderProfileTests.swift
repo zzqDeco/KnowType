@@ -1100,6 +1100,112 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertEqual(signal.revisions, [timeFloor, timeFloor + 1, highRevision + 1])
     }
 
+    func testDeleteSecretIfUnreferencedSkipsDeletionWhenPersistedStoreReferencesSecret() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-delete-secret-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let secretName = "knowtype.provider.work.apiKey"
+        let secrets = InMemorySecretStore(values: [secretName: "sk-replacement"])
+        let referenced = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+
+        _ = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [referenced]
+            return updated
+        }
+
+        // Still referenced on disk: must NOT delete.
+        try store.deleteSecretIfUnreferenced(secretName, from: secrets)
+        XCTAssertEqual(try secrets.secret(named: secretName), "sk-replacement")
+
+        // Once unreferenced on disk: deletes cleanly under the store lock.
+        _ = try store.transactProfiles(expectedRevision: 1) { current in
+            var updated = current
+            updated.profiles = [
+                ProviderProfile(
+                    id: "work",
+                    displayName: "Work",
+                    kind: .ollamaNative,
+                    baseURL: URL(string: "http://localhost:11434")!,
+                    model: "llama3.2",
+                    secretName: nil,
+                    isDefault: true
+                )
+            ]
+            return updated
+        }
+
+        try store.deleteSecretIfUnreferenced(secretName, from: secrets)
+        XCTAssertNil(try secrets.secret(named: secretName))
+    }
+
+    func testTransactProfilesOnCommitFailureRunsWhenDiskWriteFails() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-commit-failure-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+
+        var failureCallbackCount = 0
+        _ = try store.transactProfiles(
+            expectedRevision: 0,
+            { current in
+                var updated = current
+                updated.profiles = [initial]
+                return updated
+            },
+            onCommitFailure: {
+                failureCallbackCount += 1
+            }
+        )
+        XCTAssertEqual(failureCallbackCount, 0)
+
+        // Lock file exists with 0600, so flock(LOCK_EX) succeeds, while 0500 directory blocks temp file creation.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        XCTAssertThrowsError(
+            try store.transactProfiles(
+                expectedRevision: 1,
+                { current in
+                    var updated = current
+                    updated.profiles[0].displayName = "Should Fail"
+                    return updated
+                },
+                onCommitFailure: {
+                    failureCallbackCount += 1
+                }
+            )
+        )
+        XCTAssertEqual(failureCallbackCount, 1)
+    }
+
     func testInMemorySecretStoreSupportsMutation() throws {
         let store = InMemorySecretStore()
 

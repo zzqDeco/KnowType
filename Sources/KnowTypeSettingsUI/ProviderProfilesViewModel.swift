@@ -190,8 +190,6 @@ public final class ProviderProfilesViewModel: ObservableObject {
         }
 
         let baseline = file
-        var writtenSecretName: String?
-        var previousSecret: String?
         do {
             let plan = try ProviderProfileEditingPolicy.makeSavePlan(
                 draft: draft,
@@ -200,14 +198,35 @@ public final class ProviderProfilesViewModel: ObservableObject {
                 secretResolver: { try secretStore.secret(named: $0) }
             )
 
-            if let newSecret = plan.secretMutation.newSecret {
-                try verifyBaselineBeforeSecretWrite(baseline)
-                previousSecret = try secretStore.secret(named: newSecret.name)
-                try secretStore.setSecret(newSecret.value, named: newSecret.name)
-                writtenSecretName = newSecret.name
-            }
-
-            let committedFile = try commit(plan.updatedFile, against: baseline)
+            var writtenSecretName: String?
+            var previousSecret: String?
+            let committedFile = try profileStore.transactProfiles(
+                expectedRevision: baseline.revision,
+                { current in
+                    guard current == baseline else {
+                        throw ProviderProfileStoreError.revisionConflict(
+                            expected: baseline.revision,
+                            actual: current.revision
+                        )
+                    }
+                    if let newSecret = plan.secretMutation.newSecret {
+                        previousSecret = try secretStore.secret(named: newSecret.name)
+                        try secretStore.setSecret(newSecret.value, named: newSecret.name)
+                        writtenSecretName = newSecret.name
+                    }
+                    return plan.updatedFile
+                },
+                onCommitFailure: {
+                    guard let writtenSecretName else {
+                        return
+                    }
+                    if let previousSecret {
+                        try? secretStore.setSecret(previousSecret, named: writtenSecretName)
+                    } else {
+                        try? secretStore.deleteSecret(named: writtenSecretName)
+                    }
+                }
+            )
             profiles = committedFile.profiles
             file = committedFile
             selectedProfileID = plan.selectedProfileID
@@ -219,13 +238,6 @@ public final class ProviderProfilesViewModel: ObservableObject {
             resetConnectionStatus()
             return true
         } catch {
-            if let writtenSecretName {
-                if let previousSecret {
-                    try? secretStore.setSecret(previousSecret, named: writtenSecretName)
-                } else {
-                    try? secretStore.deleteSecret(named: writtenSecretName)
-                }
-            }
             if isRevisionConflict(error) {
                 refreshAfterRevisionConflict()
             } else {
@@ -637,13 +649,6 @@ public final class ProviderProfilesViewModel: ObservableObject {
         return host == "example.com" || host.hasSuffix(".example.com")
     }
 
-    private func verifyBaselineBeforeSecretWrite(_ baseline: ProviderProfilesFile) throws {
-        let current = try profileStore.loadProfiles()
-        guard current == baseline else {
-            throw ProviderProfilesViewModelError.staleBaseline
-        }
-    }
-
     private func commit(
         _ updatedFile: ProviderProfilesFile,
         against baseline: ProviderProfilesFile
@@ -699,7 +704,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return nil
         }
         do {
-            try secretStore.deleteSecret(named: secretName)
+            try profileStore.deleteSecretIfUnreferenced(secretName, from: secretStore)
             return nil
         } catch {
             return String(

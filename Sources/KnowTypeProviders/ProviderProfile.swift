@@ -105,6 +105,15 @@ public protocol ProviderProfileStore: Sendable {
         expectedRevision: UInt64,
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
     ) throws -> ProviderProfilesFile
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
+        onCommitFailure: () -> Void
+    ) throws -> ProviderProfilesFile
+    func deleteSecretIfUnreferenced(
+        _ secretName: String,
+        from secretStore: any SecretStore
+    ) throws
 }
 
 public extension ProviderProfileStore {
@@ -128,6 +137,30 @@ public extension ProviderProfileStore {
         updated.revision = current.revision + 1
         try saveProfiles(updated)
         return updated
+    }
+
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
+        onCommitFailure: () -> Void
+    ) throws -> ProviderProfilesFile {
+        do {
+            return try transactProfiles(expectedRevision: expectedRevision, mutation)
+        } catch {
+            onCommitFailure()
+            throw error
+        }
+    }
+
+    func deleteSecretIfUnreferenced(
+        _ secretName: String,
+        from secretStore: any SecretStore
+    ) throws {
+        let current = try loadProfiles()
+        guard !current.profiles.contains(where: { $0.secretName == secretName }) else {
+            return
+        }
+        try secretStore.deleteSecret(named: secretName)
     }
 }
 
@@ -638,6 +671,14 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         expectedRevision: UInt64,
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
     ) throws -> ProviderProfilesFile {
+        try transactProfiles(expectedRevision: expectedRevision, mutation, onCommitFailure: {})
+    }
+
+    public func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
+        onCommitFailure: () -> Void
+    ) throws -> ProviderProfilesFile {
         let committed = try withFileLock(operation: LOCK_EX, createDirectory: true) {
             let canonicalExisted = FileManager.default.fileExists(atPath: fileURL.path)
             let legacyState = legacyStorageStateWithoutLock()
@@ -652,26 +693,44 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                 throw ProviderProfileStoreError.revisionOverflow
             }
 
-            var updated = try mutation(current)
-            updated.schemaVersion = ProviderProfilesFile.currentSchemaVersion
-            updated.revision = current.revision + 1
+            do {
+                var updated = try mutation(current)
+                updated.schemaVersion = ProviderProfilesFile.currentSchemaVersion
+                updated.revision = current.revision + 1
 
-            let migratingLegacy = !canonicalExisted && legacyState == .configuration
-            if migratingLegacy,
-               let legacyFileURL,
-               let legacyData = try? Data(contentsOf: legacyFileURL) {
-                try writeLegacySnapshot(legacyData)
+                let migratingLegacy = !canonicalExisted && legacyState == .configuration
+                if migratingLegacy,
+                   let legacyFileURL,
+                   let legacyData = try? Data(contentsOf: legacyFileURL) {
+                    try writeLegacySnapshot(legacyData)
+                }
+
+                try writeProfilesWithoutLock(updated)
+
+                if let legacyFileURL, migratingLegacy || legacyState == .tombstone {
+                    try? FileManager.default.removeItem(at: legacyFileURL)
+                }
+                return updated
+            } catch {
+                onCommitFailure()
+                throw error
             }
-
-            try writeProfilesWithoutLock(updated)
-
-            if let legacyFileURL, migratingLegacy || legacyState == .tombstone {
-                try? FileManager.default.removeItem(at: legacyFileURL)
-            }
-            return updated
         }
         revisionSignal.postProviderProfilesChanged(revision: committed.revision)
         return committed
+    }
+
+    public func deleteSecretIfUnreferenced(
+        _ secretName: String,
+        from secretStore: any SecretStore
+    ) throws {
+        try withFileLock(operation: LOCK_EX, createDirectory: true) {
+            let current = try loadProfilesWithoutLock()
+            guard !current.profiles.contains(where: { $0.secretName == secretName }) else {
+                return
+            }
+            try secretStore.deleteSecret(named: secretName)
+        }
     }
 
     @discardableResult
