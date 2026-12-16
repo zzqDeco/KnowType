@@ -6,7 +6,7 @@ Guidance for coding agents working in KnowType.
 
 KnowType is a macOS Chinese/English input method with AI-assisted continuation.
 
-- Language: Swift 6.2
+- Language: Swift 6 (`swift-tools-version: 6.0` for macOS 15 CI compatibility; local Xcode Swift 6.2 supported)
 - Core package: Swift Package Manager
 - Input method host: AppKit + InputMethodKit
 - Candidate UI: custom AppKit panel
@@ -29,12 +29,16 @@ git diff --check
 
 ## Architecture
 
-- `Sources/KnowTypeCore/`: product models, local correction, text protection, prefix-locked continuation.
-- `Sources/KnowTypeProviders/`: provider configuration, HTTP client abstraction, response normalization, and protocol adapters.
-- `Sources/KnowTypeInputMethod/`: IMK controller, input actions, candidate state, candidate panel, and key behavior.
+- `Sources/KnowTypeCore/`: product models, runtime/mode preferences, text protection, prefix-locked continuation.
+- `Sources/KnowTypeProviders/`: provider configuration, HTTP client abstraction, structured response normalization, and protocol adapters.
+- `Sources/KnowTypeAI/`: real-time AI recommendation runtime, context memory digest, accepted learning/feedback, lexical profiles, and unified read-only installation diagnostics (`InstallationDiagnosticsSnapshot`).
+- `Sources/KnowTypeInputMethod/`: IMK controller, Rime conversion bridge, input actions, candidate state, candidate panel, and key behavior.
 - `Sources/KnowTypeInputMethodApp/`: local input method app entry point.
 - `Sources/KnowTypeSettingsUI/`: shared SwiftUI settings and provider profile editing.
 - `Sources/KnowTypeSettingsApp/`: standalone settings app host.
+- `Sources/KnowTypeDiagnosticsTool/`: read-only CLI wrapper for `InstallationDiagnosticsSnapshot`.
+- `Sources/KnowTypeInputSourceTool/`: TIS registration, preference repair, and provider-storage migration CLI.
+- `Sources/KnowTypeAcceptedLearningTool/`: CLI for accepted-learning status, rebuild, and clear operations.
 - `Tests/`: unit tests for product behavior, providers, and input-method logic.
 - `doc/`: current architecture, interface, source notes, and acceptance docs.
 - `plan/`: active or recently delivered implementation plans.

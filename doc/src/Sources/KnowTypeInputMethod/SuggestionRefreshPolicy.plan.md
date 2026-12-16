@@ -7,9 +7,8 @@ suggestions in response to input, settings, lexicon, or async runtime changes.
 
 ## Boundaries
 
-- It chooses refresh timing; correction and continuation behavior stay in core
-  engines.
-- File-system lexicon loading stays in `InputMethodLexiconRuntime`.
+- It chooses refresh timing; Rime conversion and prefix-locked continuation
+  behavior stay in their dedicated engines.
 
 ## Behavior Notes
 
@@ -22,4 +21,3 @@ suggestions in response to input, settings, lexicon, or async runtime changes.
 
 - `SuggestionRefreshPolicyTests`
 - `InputControllerCoordinatorTests`
-- `InputMethodLexiconRuntimeTests`

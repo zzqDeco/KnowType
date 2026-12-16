@@ -35,7 +35,7 @@ Current behavior:
 - implements delayed host scheduling only for candidate-panel re-anchor and a
   separate next-main-queue scheduling path for post-insert AI feedback caret
   verification
-- starts the coordinator without `InputMethodLexiconRuntime`; production Chinese conversion is Rime-only and must not build `TraditionalInputEngine` during controller startup
+- starts the coordinator directly on the Rime-only conversion path with no legacy local lexicon engine startup
 - schedules a process-wide native Rime session prewarm on a utility task after
   controller initialization; this does not change `RimeConversionEngine`'s
   read-only construction semantics, and a very early first key can still use the

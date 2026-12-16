@@ -12,13 +12,13 @@ The MVP is accepted when these flows pass through package-level tests and then t
   validates exact `main` and plist version parity, builds/tests/packages, then
   creates the permanent annotated `vX.Y.Z` tag and GitHub Release. Published
   release branches and tags are never deleted or rewritten.
-- `swift build` passes on macOS with Swift 6.2.
+- `swift build` passes on macOS with Swift 6 (`swift-tools-version: 6.0`).
 - `swift test` passes before manual acceptance.
 - CI checks local input-method script syntax, read-only help paths, and bundle packaging resources without installing or selecting the input method.
 - `./scripts/build-inputmethod-bundle.sh` creates `dist/KnowType.app`.
 - `./scripts/package-dmg.sh --version X.Y.Z --build N --configuration release` creates the Developer Preview DMG, SHA256 file, and manifest under `dist/release/`.
 - `./scripts/package-release.sh --version X.Y.Z --build N --configuration release` still creates the local MVP zip for developer/debug installs.
-- The built app includes SwiftPM resource bundles such as `KnowType_KnowTypeCore.bundle`, so bundled lexicons load after installation.
+- The built app includes `KnowType_KnowTypeSettingsUI.bundle` plus bundled `librime.1.dylib` and Rime shared data when packaged with Rime artifacts.
 - `./scripts/install-inputmethod.sh` copies the bundle to `~/Library/Input Methods/KnowType.app`.
 - `./scripts/diagnose-inputmethod.sh --strict` passes after install, confirming bundle metadata, signing, Text Input Source registration, and packaged resources.
 - On macOS 15+, if Gatekeeper rejects an Apple Development build, generate and manually install the local SystemPolicyRule profile with `./scripts/create-local-system-policy-profile.sh --open`, then rerun diagnostics before judging selection behavior.
@@ -133,6 +133,6 @@ MVP release notes must not claim:
 
 ## Current Automation
 
-`Tests/KnowTypeInputMethodTests/MVPAcceptanceTests.swift` verifies the product-level flow through `SessionSuggestionPipeline` and `InputCompositionController`.
+`Tests/KnowTypeInputMethodTests/MVPAcceptanceTests.swift` verifies the product-level flow through `PrefixContinuationEngine`, `TextProtection`, and `InputCompositionController`.
 `Tests/KnowTypeInputMethodTests/CandidatePanelRendererTests.swift` verifies candidate window render rows and shortcut labels.
 `Tests/KnowTypeProvidersTests/ProviderProfileTests.swift` verifies profile persistence and secret-store resolution.

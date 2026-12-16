@@ -10,7 +10,7 @@ KnowType 是一款面向 macOS 的中英文输入法，使用 Swift 编写。它
 
 | 项目 | 当前状态 |
 |---|---|
-| 语言 | Swift 6.2 |
+| 语言 | Swift 6（`swift-tools-version: 6.0`） |
 | 平台 | macOS 13+ |
 | 核心包 | Swift Package Manager |
 | 输入法宿主 | AppKit + InputMethodKit |
@@ -75,7 +75,7 @@ macOS 可能要求右键打开，或在“隐私与安全性”里点击“仍�
 要求：
 
 - macOS 13 或更新版本
-- Swift 6.2 工具链
+- Swift 6 工具链（`swift-tools-version: 6.0`，支持 Xcode 16+ / Swift 6.2）
 
 构建和测试：
 
@@ -127,14 +127,14 @@ raw 输入可用并报告 degraded conversion state，而不是回退到已经�
 app 级回滚备份（`KnowType.app.zip` 与精简 `manifest.json`），并把当前安装来源、版本、build、
 commit/tag 和备份 id 写入 `~/Library/Application Support/KnowType/install-state.json`。
 备份仅包含 `KnowType.app`，不会复制、回滚或改写 Rime userdb、provider 配置、Keychain secret、
-AI 上下文文档、`~/.knowtype` 或本地词库。若现有已安装的 `KnowType.app` 签名损坏，备份会打印警告
+AI 上下文文档或 `~/.knowtype`。若现有已安装的 `KnowType.app` 签名损坏，备份会打印警告
 并跳过，不会阻断重装或卸载恢复。回滚会在原子替换前验证 `codesign --verify --deep --strict`
 及 manifest 中的版本/build 元数据。
 
 KnowType 的专属设置入口对齐 McBopomofo、OpenVanilla 这类原生 IMK 输入法：先在
 macOS 输入法菜单中选中 KnowType，然后点击 `KnowType 设置...`。它会打开简体中文的
 macOS 原生 sidebar 和 grouped settings 页面；默认首页是面向普通用户的“概览”，用于
-查看输入法、AI 续写、词库和隐私状态；AI 续写页直接提供核心服务配置（协议、Base URL、
+查看输入法、AI 续写、Rime 用户数据与隐私状态；AI 续写页直接提供核心服务配置（协议、Base URL、
 模型、API Key、删除配置、显式清除 API Key、只读连接测试与配置损坏恢复），超时、
 自定义请求头和 Custom HTTP 模板位于可折叠的“高级参数”中；日志与诊断信息集中在“高级”
 故障排查页。“输入体验”页中的“恢复默认设置”仅重置标点与全半角偏好，不会改动 AI 续写或候选窗设置。
@@ -226,23 +226,11 @@ model 迁移仅在内存中生效，持久迁移留给显式设置保存）。
 ~/Library/Application Support/KnowType/user-selection-history.json
 ```
 
-本地 JSON/TSV 词库目录：
+Rime 用户数据目录（由原生 `librime` 管理；第三方大词库数据不会提交到本仓库）：
 
 ```text
-~/Library/Application Support/KnowType/Lexicons
+~/Library/Application Support/KnowType/Rime
 ```
-
-开发时可以用 `KNOWTYPE_LEXICON_DIR` 和冒号分隔的
-`KNOWTYPE_LEXICON_DIRS` 在默认目录前追加词库目录。
-
-安装推荐托管词库：
-
-```bash
-scripts/install-lexicon-pack.sh rime-pinyin-simp
-```
-
-安装器会下载固定版本的 Apache-2.0 Rime 词库，校验 SHA256，转换成
-KnowType TSV，并在 TSV 旁写入本地 metadata。第三方大词库数据不会提交到本仓库。
 
 当全新安装的 `providers.v2.json` 不存在或为空时，KnowType 会使用本地 OpenAI-compatible
 默认 profile：`http://127.0.0.1:8317/v1`，不内置 API key。远程

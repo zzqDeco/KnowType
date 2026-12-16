@@ -14,10 +14,10 @@ the standalone settings app and IMK preferences window.
 ## Behavior Notes
 
 - `KnowTypeSettingsRootView()` delegates to `OwnedSettingsRootView`, which owns
-  `ProviderProfilesViewModel`, `RuntimePreferencesViewModel`,
-  `LexiconSettingsViewModel`, and `InputModePreferencesViewModel` as plain
-  default-initialized `@StateObject` properties.
-- `KnowTypeSettingsRootView(viewModel:runtimePreferencesViewModel:lexiconViewModel:inputModeViewModel:)`
+  `ProviderProfilesViewModel`, `RuntimePreferencesViewModel`, and
+  `InputModePreferencesViewModel` as plain default-initialized `@StateObject`
+  properties.
+- `KnowTypeSettingsRootView(viewModel:runtimePreferencesViewModel:inputModeViewModel:)`
   passes caller-owned ViewModels directly to `ProviderProfilesView` as
   `@ObservedObject` without wrapping injected instances in `@StateObject`.
 - If default `FileProviderProfileStore` initialization fails, a fallback

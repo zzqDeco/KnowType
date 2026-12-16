@@ -9,7 +9,11 @@ Maintains bounded, fail-open local AI context documents under `~/.knowtype`.
 - `EnvironmentDocumentStore` owns `ENV.md` creation, stat-cached read-only
   snapshot loading, graceful parsing/extraction, generated-section replacement,
   single-write migration backup, and best-effort `ENV.digest-schedule.json`
-  persistence.
+  persistence (storing only `lastDigestAt` and up to 64 finite
+  `successfulDigestTimestamps`, with backwards-compatible decoding for legacy
+  `lastSuccessfulDigestAt`). It does not create 2PC digest-claim or
+  archive-receipt sidecars and does not re-verify existing backups byte-by-byte
+  with SHA-256.
 - Canonical `ENV.md` contains one document title, one managed generated marker
   pair (`<!-- KNOWTYPE:BEGIN GENERATED -->` / `<!-- KNOWTYPE:END GENERATED -->`),
   and one `## User Notes` section. Markerless documents and user-edited layouts

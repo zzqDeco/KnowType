@@ -107,6 +107,5 @@ credential detection for cloud AI hard blocks.
   - Bare `.bar` hosts, URL-range offsets, standalone/prose Level 0 routing,
     local-candidate metadata, explicit URL precedence, and dotted-call
     disambiguation are covered in `KnowTypeCoreTests.swift`.
-- `CorrectionEngineTests`
 - `PrefixContinuationEngineTests`
 - `MVPAcceptanceTests`

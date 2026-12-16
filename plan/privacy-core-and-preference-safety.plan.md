@@ -1,5 +1,7 @@
 # Privacy Guardrails, Core Sanitization, and Preference Plist Safety (Issue #240)
 
+Status: Delivered
+
 Delivered record for Issue #240 (Part of #239) on branch `fix/privacy-core-and-preference-safety`.
 
 ## Delivered Behavior
@@ -30,16 +32,9 @@ Delivered record for Issue #240 (Part of #239) on branch `fix/privacy-core-and-p
 - [doc/debug-diagnostics.plan.md](../doc/debug-diagnostics.plan.md)
 - [doc/src/Sources/KnowTypeCore/TextProtection.plan.md](../doc/src/Sources/KnowTypeCore/TextProtection.plan.md)
 - [doc/src/Sources/KnowTypeCore/PrefixContinuationEngine.plan.md](../doc/src/Sources/KnowTypeCore/PrefixContinuationEngine.plan.md)
-- [doc/src/Sources/KnowTypeCore/CorrectionEngine.plan.md](../doc/src/Sources/KnowTypeCore/CorrectionEngine.plan.md)
-- [doc/src/Sources/KnowTypeCore/TraditionalInputEngine.plan.md](../doc/src/Sources/KnowTypeCore/TraditionalInputEngine.plan.md)
-- [doc/src/Sources/KnowTypeCore/PinyinTables.plan.md](../doc/src/Sources/KnowTypeCore/PinyinTables.plan.md)
-- [doc/src/Sources/KnowTypeCore/ManagedLexiconPack.plan.md](../doc/src/Sources/KnowTypeCore/ManagedLexiconPack.plan.md)
-- [doc/src/Sources/KnowTypeCore/TraditionalInputSeedLexicon.plan.md](../doc/src/Sources/KnowTypeCore/TraditionalInputSeedLexicon.plan.md)
 - [doc/src/Sources/KnowTypeCore/InputMethodRuntimePreferences.plan.md](../doc/src/Sources/KnowTypeCore/InputMethodRuntimePreferences.plan.md)
 - [doc/src/Sources/KnowTypeCore/InputDebugDiagnostics.plan.md](../doc/src/Sources/KnowTypeCore/InputDebugDiagnostics.plan.md)
-- [doc/src/Sources/KnowTypeCore/TraditionalInputLexiconResourceLoader.plan.md](../doc/src/Sources/KnowTypeCore/TraditionalInputLexiconResourceLoader.plan.md)
-- [doc/src/Sources/KnowTypeCore/TraditionalInputLexiconFileSource.plan.md](../doc/src/Sources/KnowTypeCore/TraditionalInputLexiconFileSource.plan.md)
-- [doc/src/Sources/KnowTypeCore/TraditionalInputLexiconDirectoryResolver.plan.md](../doc/src/Sources/KnowTypeCore/TraditionalInputLexiconDirectoryResolver.plan.md)
+- `CorrectionEngine`, `TraditionalInputEngine`, `PinyinTables`, `ManagedLexiconPack`, and `TraditionalInputLexicon*` source notes (retired in #261)
 - [doc/src/Sources/KnowTypeAI/AIContextMemoryRuntime.plan.md](../doc/src/Sources/KnowTypeAI/AIContextMemoryRuntime.plan.md)
 - [doc/src/Sources/KnowTypeInputSourceSupport/README.plan.md](../doc/src/Sources/KnowTypeInputSourceSupport/README.plan.md)
 - [doc/src/Sources/KnowTypeInputSourceSupport/KnowTypePreferencePlistSupport.plan.md](../doc/src/Sources/KnowTypeInputSourceSupport/KnowTypePreferencePlistSupport.plan.md)

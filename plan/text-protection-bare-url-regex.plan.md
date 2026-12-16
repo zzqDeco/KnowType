@@ -1,6 +1,6 @@
 # TextProtection Bare-Domain URL Protection
 
-Status: Active
+Status: Delivered
 
 ## Summary
 

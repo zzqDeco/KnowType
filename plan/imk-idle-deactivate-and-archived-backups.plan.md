@@ -1,5 +1,7 @@
 # IMK Idle Deactivate XPC Avoidance And Archived Install Backups
 
+Status: Delivered
+
 ## Delivered Behavior
 
 - Guarded `InputControllerCoordinator.deactivateServer(client:)`,

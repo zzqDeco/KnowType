@@ -44,10 +44,10 @@ is transformed and inserted by KnowType.
 Level 0 protected input remains a correction/local-protection concept: it avoids
 rewriting URLs, paths, commands, code-like text, and protected app contexts.
 Real-time AI recommendation uses a narrower secret-only hard block, so normal
-technical text can still ask for AI continuation. The production IMK hot path no
-longer uses the clean-room `TraditionalInputEngine` as a Chinese conversion
-fallback; when Rime is unavailable, KnowType keeps raw input usable and reports
-degraded conversion state instead of synthesizing hidden local candidates.
+technical text can still ask for AI continuation. Chinese Pinyin conversion is
+handled exclusively by native Rime (`RimeConversionEngine`); when Rime is
+unavailable, KnowType keeps raw input usable and reports degraded conversion
+state instead of synthesizing local fallback candidates.
 
 ## Core Layer
 
@@ -76,19 +76,9 @@ degraded conversion state instead of synthesizing hidden local candidates.
   bare `.bar` followed by `(` after optional whitespace, remain code-protected.
   This is lexical disambiguation, not DNS or intent validation, and it does not
   change the secret-only cloud AI gate.
-- `TraditionalInputEngine` provides clean-room MVP pinyin decoding with compact segmentation, indexed lexicon lookup, typo normalization, same-pinyin candidates, partial-syllable handling, and initial abbreviations.
-- `TraditionalInputEngine` is retained for core/offline tests, package-level demos, and lexicon tooling, but it is retired from the production IMK key path.
-- `TraditionalInputEngine` raw-range segment metadata is legacy/offline behavior; the production IMK frontend no longer generates or applies those segment candidates.
-- `TraditionalInputSeedLexicon` loads the clean-room seed lexicon from a bundled TSV resource across app, framework, and `KnowType.prefPane` host bundles (checking both `Contents/Resources/seed.tsv` and flat `seed.tsv`) instead of embedding the table in Swift source.
-- `TraditionalInputEngine` can also be initialized with authorized local lexicon entries. Those entries use the same private index as the seed lexicon, so larger dictionaries, future bundled resources, and local user lexicons do not need a separate parser path.
-- `TraditionalInputLexiconResourceLoader` parses audited JSON or TSV lexicon resources into the same entry shape before they enter the engine.
-- `TraditionalInputLexiconCatalogLoader` composes multiple local resources, keeps valid entries when one resource fails, and records per-resource diagnostics for settings or debug UI.
-- `TraditionalInputLexiconFileSource` reads JSON/TSV resources from explicit files or a directory, then hands them to the catalog path.
-- `ManagedLexiconPackInstaller` can install the recommended Rime Pinyin Simplified pack by downloading a pinned Apache-2.0 source, verifying SHA256, converting it to local TSV with finite positive weight filtering, validating single-segment non-symlink target paths, and transactionally publishing the TSV plus metadata with rollback on failure.
-- `CorrectionEngine` can boost generated prefix candidates from local user selection history without adding new dictionary entries or sending selection data to providers.
 - English and mixed-input paths preserve technical tokens such as `API`, `JSON`, `FastAPI`, `iOS`, `macOS`, and `InputMethodKit`.
-- `CorrectionEngine` may ask a configured provider for unknown pinyin-shaped input only in legacy correction/demo paths when `TraditionalInputEngine` reports no local candidate and the input is not protected technical or English text.
 - `PrefixContinuationEngine` sanitizes provider output so continuation candidates do not repeat or rewrite the locked prefix.
+- The earlier clean-room `TraditionalInputEngine` / `CorrectionEngine` / `ManagedLexiconPack` local Pinyin lexicon stack has been retired; native Rime in `KnowTypeInputMethod` owns Chinese conversion.
 
 Current Chinese-input coverage includes examples such as:
 
@@ -265,9 +255,9 @@ local-candidate path.
 
 ## Settings Layer
 
-`KnowTypeSettingsUI` owns reusable user-facing configuration and status surfaces. `KnowTypeSettingsApp` and the InputMethodKit preferences window host the same SwiftUI root view (`KnowTypeSettingsRootView`). The primary UI is a macOS settings surface with a sidebar, search, and grouped-form detail pages for input, candidates, Rime/user data, AI continuation, privacy, and diagnostics. Localized settings strings default to Simplified Chinese.
+`KnowTypeSettingsUI` owns reusable user-facing configuration and status surfaces. `KnowTypeSettingsApp` and the InputMethodKit preferences window host the same SwiftUI root view (`KnowTypeSettingsRootView`). The primary UI is a macOS settings surface with a sidebar, search, and grouped-form detail pages for overview, AI continuation, input experience, candidate panel, privacy, and advanced diagnostics. Localized settings strings are Simplified Chinese (`zh-Hans`).
 
-- `KnowTypeSettingsRootView` owns `ProviderProfilesViewModel` and `RuntimePreferencesViewModel` lazily through `@StateObject(wrappedValue:)` autoclosures (`= nil` default parameters) and passes them to `ProviderProfilesView` as `@ObservedObject`. View-local models (`LexiconSettingsViewModel`, `InputModePreferencesViewModel`, and the shared `InstallationDiagnosticsViewModel`) are likewise lazily initialized inside `@StateObject(wrappedValue:)` so SwiftUI body re-evaluations never trigger eager ViewModel construction.
+- `KnowTypeSettingsRootView` owns default ViewModel instances (`ProviderProfilesViewModel`, `RuntimePreferencesViewModel`, `InputModePreferencesViewModel`) in `OwnedSettingsRootView` via clean `@StateObject` properties and passes them to `ProviderProfilesView` as `@ObservedObject`. `ProviderProfilesView` owns only its view-local `@StateObject private var diagnosticsViewModel = InstallationDiagnosticsViewModel()`.
 - `ProviderProfilesViewModel` edits provider profile metadata, rejects stale
   revision baselines, preserves drafts on conflict, and coordinates secret-first
   immutable API-key updates through `SecretStore`. Changing draft provider kind
@@ -280,27 +270,29 @@ local-candidate path.
   runtime state.
 - Provider profile connection tests are transient and do not save profile metadata or draft API keys.
 - `InputModePreferencesViewModel` edits punctuation language and symbol-width defaults stored in the shared `com.knowtype.preferences` defaults domain. The Input page's Restore Defaults action resets only `InputModePreferencesViewModel` and does not alter `RuntimePreferencesViewModel`.
-- `RuntimePreferencesViewModel` edits candidate paging/layout and AI continuation behavior through the same shared defaults domain. The legacy input-scheme value remains persisted for compatibility but is not exposed in the Rime-only settings UI.
-- `LexiconSettingsViewModel` reports the local JSON/TSV lexicon directory status by reusing `KnowTypeCore` directory resolution and lexicon file loading.
-- Lexicon settings can create missing directories, create a non-overwriting sample TSV file, install the recommended managed lexicon pack, and display installed pack metadata.
-- `InstallationDiagnosticsViewModel` (shared across Overview and Advanced Diagnostics via `ProviderProfilesView`) loads `InstallationDiagnosticsStatus` asynchronously off the main thread (`Task.detached` with a generation guard that drops stale results), avoiding synchronous filesystem and SHA-256 I/O during view rendering. Diagnostics read install-state, bundle metadata, Rime runtime presence, AI provider summary and storage-generation state, user-data file timestamps, and backup availability. They display rollback commands but do not execute rollback from inside the running input-method/settings process.
+- `RuntimePreferencesViewModel` edits candidate paging/layout and AI continuation behavior through the same shared defaults domain. Legacy `"inputScheme"` / `runtime.input.scheme` values are ignored on load.
+- `InstallationDiagnosticsViewModel` (shared across Overview and Advanced Diagnostics via `ProviderProfilesView`) loads `InstallationDiagnosticsStatus` asynchronously off the main thread (`Task.detached` with a generation guard that drops stale results), delegating directly to `InstallationDiagnosticsSnapshot` in `KnowTypeAI` (the same single source of truth used by `knowtype-diagnostics-tool` and `scripts/diagnose-inputmethod.sh`). Diagnostics read install-state, bundle metadata, Rime runtime presence, AI provider summary and storage-generation state, user-data file timestamps, and backup availability without executing mutating actions.
 
 Settings status does not import the IMK frontend and does not own dictionary licensing. The macOS Keyboard/Input Sources page still only enables/selects the input method; KnowType-specific controls live in the IMK preferences window (`KnowTypePreferencePane` is retired).
 
 ## CLI And Local Tooling
 
 KnowType includes small executable and shell-tooling targets for local
-development, diagnostics, and lexicon management:
+development, diagnostics, and maintenance:
 
-- `knowtype-demo` exercises the package-level correction, continuation, and
-  commit flow without installing the input method.
+- `knowtype-demo` exercises `RimeConversionEngine`, `TextProtection`,
+  `PrefixContinuationEngine`, and `CandidatePanelRenderer` without installing
+  the input method.
+- `knowtype-diagnostics-tool` wraps `InstallationDiagnosticsSnapshot` so
+  `scripts/diagnose-inputmethod.sh` and Settings UI share a single Swift
+  read-only diagnostics source of truth.
 - `knowtype-inputsource-tool` owns macOS Text Input Source status,
   TIS registration, legacy-mode disablement, selection calls, and explicit
   provider-storage migration commands used by local scripts. Provider metadata
   commands delegate to `KnowTypeProviders`; keeping them in the standalone
   helper avoids launching the installed IMK host during install or rollback.
-- `knowtype-lexicon-tool` installs managed local lexicon packs through
-  `ManagedLexiconPackInstaller`.
+- `knowtype-accepted-learning-tool` exposes read-only status, rebuild, and clear
+  commands for accepted AI learning data.
 - `scripts/build-inputmethod-bundle.sh` packages the local InputMethodKit app
   bundle into `dist/KnowType.app`.
 - `scripts/install-inputmethod.sh`, `scripts/diagnose-inputmethod.sh`,
@@ -345,9 +337,7 @@ plus manifest metadata before replacement, and never sends `KILL` unless
 - Command/Control key-down maps to a host-shortcut intent. An active symbol
   session is cancelled before the event returns to the host, while key-up and
   flags-changed remain outside the production event registration.
-- `InputSessionController` remains available for core suggestion and commit policy, but the active IMK path uses Rime prefix snapshots for keydown responsiveness and delegates AI recommendation to `KnowTypeAI`.
-- `CompositionBuffer` remains available for legacy/session tests, but native Rime preedit is the production marked-text source during active Chinese composition.
-- `InputMethodLexiconRuntime` remains available for legacy demos/tests and settings visibility, but local lexicon rebuilds are not part of the IMK key path.
+- Native Rime preedit (`RimeConversionEngine`) is the sole marked-text and candidate conversion source during active Chinese composition; AI recommendations are orchestrated asynchronously via `KnowTypeAI`.
 - Runtime preferences are loaded at controller startup and new composition boundaries; active marked text is not rewritten when settings change.
 - External runtime-preference refreshes reproject an active symbol session
   instead of publishing a normal suggestion frame over its candidate overlay;
@@ -391,10 +381,10 @@ plus manifest metadata before replacement, and never sends `KILL` unless
   even when its clamped selection cannot move. The same trigger advances
   selection; printable fallthrough commits the current symbol and replays the
   original intent once. Ending the session restores ordinary host navigation.
-- `InputCompositionStateRuntime` stores the text-session raw input,
-  `CompositionBuffer`, revision, and delete-count state behind
-  `InputActiveSessionRuntime`. The coordinator still owns Rime calls, host
-  insertion, marked text, panel publication, AI cancellation, and lifecycle
+- `InputCompositionStateRuntime` stores the text-session raw input, composition
+  id, revision, and delete-count state behind `InputActiveSessionRuntime`. The
+  coordinator still owns Rime calls, host insertion, marked text, panel
+  publication, AI cancellation, and lifecycle.
   side effects.
 - Symbol sessions expose the selected candidate through `composedString()` and
   an empty `originalString()`. Inline hosts receive the selected symbol as

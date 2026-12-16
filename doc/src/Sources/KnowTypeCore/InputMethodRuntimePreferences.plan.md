@@ -2,7 +2,7 @@
 
 `InputMethodRuntimePreferences` is the shared preference model for runtime behavior that must be visible in settings and consumed by the input method.
 
-It persists through the same `com.knowtype.preferences` defaults domain as punctuation preferences. The stored values cover a legacy input-scheme value, candidate page size, candidate layout mode, cloud continuation enablement, local fallback continuation enablement, continuation length, and maximum continuation candidates. The production Rime-only settings UI no longer exposes the legacy input-scheme picker.
+It persists through the same `com.knowtype.preferences` defaults domain as punctuation preferences. The stored values cover candidate page size, candidate layout mode, cloud continuation enablement, local fallback continuation enablement, continuation length, and maximum continuation candidates. Legacy persisted `"inputScheme"` JSON keys and `runtime.input.scheme` defaults keys are ignored on load.
 
 Adaptive candidate layout defaults to six visible rows and caps the effective page size at six even if an older stored preference says nine. Vertical-list mode uses the stored page size, up to the global maximum of nine. Both `candidatePageSize` (`1...9`) and `maxContinuationCandidates` (`1...6`) clamp in `init`, `didSet`, and custom `Codable` `init(from:)`. `UserDefaultsInputMethodRuntimePreferenceStore` validates stored types strictly via `CFBooleanGetTypeID()` and integer-only `CFNumber` checks (`!CFNumberIsFloatType`), falling back to `.standard` instead of coercing corrupt values to `0`/`false`.
 

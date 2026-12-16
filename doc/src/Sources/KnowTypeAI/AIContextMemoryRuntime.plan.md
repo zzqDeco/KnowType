@@ -32,6 +32,9 @@
 - `TypingEventStore` keeps the JSONL persistence and exact-prefix archive
   boundary. Its process-local inventory is shared by normalized path and is
   rebuilt only when `FileStatStamp` metadata changes.
+- Does not maintain 2PC claim/receipt sidecars (`ENV.digest-claim.json`,
+  `ENV.digest-archive-receipt.json`), claim-recovery loops, or 24-hour
+  schedule-blackout latches.
 
 ## Behavior Notes
 
@@ -46,7 +49,9 @@
 - One actor-owned deadline task (tracked via monotonic `deadlineToken` so firing
   tasks clear their handle without cancelling themselves) wakes batch-age,
   interval, local-failure-cooldown, coalesced-rerun, and shared-gate
-  availability events.
+  availability events. Calls arriving while `digestInFlight` is true coalesce
+  via `digestRerunRequested` into a single post-completion rerun unless a
+  gate-availability waiter is already active.
 - Eligibility requires `>= 50` pending events or `>= 24h` oldest event age, at
   least 6 hours since the last successful digest, and fewer than 4 successful
   digests in the preceding rolling 24 hours.

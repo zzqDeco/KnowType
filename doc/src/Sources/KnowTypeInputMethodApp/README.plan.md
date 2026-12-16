@@ -9,7 +9,7 @@ The only explicit command-line flag supported before `IMKServer` startup is `--k
 Local bundle assembly is intentionally script-based for v1:
 
 - `scripts/build-inputmethod-bundle.sh` builds the executable and writes `dist/KnowType.app`.
-- SwiftPM resource bundles such as `KnowType_KnowTypeCore.bundle` are copied into `Contents/Resources`, where the signed app bundle can contain them.
+- `KnowType_KnowTypeSettingsUI.bundle` and bundled Rime frameworks/data are copied into the signed app bundle.
 - `scripts/install-inputmethod.sh` copies the bundle into `~/Library/Input Methods`, then uses `knowtype-inputsource-tool` to register and enable the parent anchor plus visible `.Hans` mode and repair scoped preferences.
 - `scripts/repair-inputmethod-selection.sh` cleans stale local LaunchServices records, stale `.Mode` preference rows, parent-only selected/history rows, and stale legacy TIS modes when repeated development installs make the input menu show duplicates or bounce back to another source. It uses helper bootstrap and selection to restore and verify `.Hans`, and rewrites HIToolbox selected preferences only after helper-local selection is verified.
 - `scripts/uninstall-inputmethod.sh` removes that local bundle and uses scoped preference cleanup to clear enabled KnowType rows that would otherwise point at the removed bundle.

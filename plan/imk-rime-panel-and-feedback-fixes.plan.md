@@ -1,6 +1,6 @@
 # IMK Marked-Range Offsets, Rime Session Safety, and Candidate Panel Paging Fixes (#242)
 
-Status: Delivered (Part of #239)
+Status: Delivered
 
 ## Delivered Behavior
 
@@ -47,7 +47,7 @@ Status: Delivered (Part of #239)
 - [`doc/src/Sources/KnowTypeInputMethod/KnowTypePreferencesWindowController.plan.md`](../doc/src/Sources/KnowTypeInputMethod/KnowTypePreferencesWindowController.plan.md)
 - [`doc/src/Sources/KnowTypeInputMethod/LexicalProfileRuntime.plan.md`](../doc/src/Sources/KnowTypeInputMethod/LexicalProfileRuntime.plan.md)
 - [`doc/src/Sources/KnowTypeInputMethod/UserSelectionHistoryStore.plan.md`](../doc/src/Sources/KnowTypeInputMethod/UserSelectionHistoryStore.plan.md)
-- [`doc/src/Sources/KnowTypeInputMethod/CompositionBuffer.plan.md`](../doc/src/Sources/KnowTypeInputMethod/CompositionBuffer.plan.md)
+- `CompositionBuffer.plan.md` (retired)
 - [`doc/src/Sources/KnowTypeInputMethod/RimeConversionEngine.plan.md`](../doc/src/Sources/KnowTypeInputMethod/RimeConversionEngine.plan.md)
 - [`doc/src/Sources/KnowTypeInputMethod/RimeMaintenanceService.plan.md`](../doc/src/Sources/KnowTypeInputMethod/RimeMaintenanceService.plan.md)
 

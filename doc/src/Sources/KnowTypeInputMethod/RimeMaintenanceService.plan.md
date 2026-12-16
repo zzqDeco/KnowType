@@ -8,15 +8,10 @@ Owns Rime userdb maintenance outside the active input session.
 
 - `RimeUserDBTextSnapshotProvider.userDBTextSnapshot` reads an existing
   exported `*.userdb.txt` snapshot only.
-- `syncedUserDBTextSnapshot` is the explicit path that may call
-  `sync_user_data`.
-- `RimeMaintenanceService.syncUserDataIfIdle` coalesces concurrent same-schema
-  idle sync calls behind a single-flight in-flight task (returning existing
-  snapshots for different-schema callers while a sync is running) and serializes
-  sync policy as the future manual/idle maintenance entry point.
+- `RimeMaintenanceService.userDBTextSnapshot(schemaID:)` exposes the read-only
+  snapshot boundary consumed by `LexicalProfileRuntime`.
 - `InputControllerCoordinator` may request existing snapshots for lexical
-  profile refresh, but it must not call `sync_user_data` or
-  `syncedUserDBTextSnapshot`.
+  profile refresh, but it must not invoke `sync_user_data`.
 
 ## Behavior Notes
 

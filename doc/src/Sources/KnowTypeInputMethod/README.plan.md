@@ -17,8 +17,8 @@ Current package-level implementation covers:
   async publication gating, delayed re-anchor, and panel diagnostics
 - native candidate navigation runtime for Rime current-page selection,
   highlight, paging, boundary paging, and panel selection mapping
-- composition state runtime for raw input, `CompositionBuffer`, composition id,
-  raw revision, and delete-count state
+- composition state runtime for raw input, composition id, raw revision, and
+  delete-count state
 - suggestion state runtime for current suggestion/raw-input snapshots, commit
   suggestion reads, and narrow no-provider fallback continuation cleanup
 - candidate panel mouse hover, click commit, scroll paging, row accessibility, and PNG snapshot regression tests
@@ -57,9 +57,9 @@ Current package-level implementation covers:
 - AI acceptance runtime for post-commit accepted-learning records, typing
   context events, accepted-feedback tracking orchestration, and protected or
   secret gates
-- optional `RimeConversionEngine` boundary with a dynamic `librime` bridge and deterministic `TraditionalInputEngine` fallback
+- `RimeConversionEngine` boundary with a dynamic `librime` bridge (degrading cleanly to raw input when `librime` is unavailable)
 - lexical profile snapshots for AI recommendation that exclude Level 0/protected app commits and protected-app selection history
-- `InputTaskSupervisor` cancellation for runtime lexicon reload and panel
+- `InputTaskSupervisor` cancellation for panel refresh and delayed re-anchor tasks
   rendering work
 - testable host/client seams for the IMK controller boundary
 - synchronous Rime suggestion publication state

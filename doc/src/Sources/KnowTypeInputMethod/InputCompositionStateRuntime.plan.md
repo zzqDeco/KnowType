@@ -3,8 +3,8 @@
 ## Responsibility
 
 `InputCompositionStateRuntime` stores the text half of
-`InputActiveSessionRuntime`: raw input, `CompositionBuffer`, composition id,
-raw revision, and delete count before commit.
+`InputActiveSessionRuntime`: raw input, composition id, raw revision, and
+delete count before commit.
 
 ## Boundaries
 

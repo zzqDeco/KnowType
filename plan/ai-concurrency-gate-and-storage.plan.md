@@ -1,5 +1,7 @@
 # AI Concurrency, Gate Generation Fencing, and Storage Resilience
 
+Status: Delivered
+
 Short delivered record for Issue #243 (Part of #239), implemented on
 `fix/ai-concurrency-gate-and-storage`.
 
@@ -62,7 +64,7 @@ Short delivered record for Issue #243 (Part of #239), implemented on
 
 - [AIStoragePrimitives](../doc/src/Sources/KnowTypeAI/AIStoragePrimitives.plan.md)
 - [AIContextMemoryRuntime](../doc/src/Sources/KnowTypeAI/AIContextMemoryRuntime.plan.md)
-- [ProviderRequestGate](../doc/src/Sources/KnowTypeAI/ProviderRequestGate.swift.plan.md)
+- [ProviderRequestGate](../doc/src/Sources/KnowTypeAI/ProviderRequestGate.plan.md)
 - [AIRecommendationRuntime](../doc/src/Sources/KnowTypeAI/AIRecommendationRuntime.plan.md)
 - [RimeUserDBLexicalProfile](../doc/src/Sources/KnowTypeAI/RimeUserDBLexicalProfile.plan.md)
 - [LexicalContext](../doc/src/Sources/KnowTypeAI/LexicalContext.plan.md)

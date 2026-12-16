@@ -24,5 +24,4 @@ candidates, legacy segment candidates, continuation candidates, and punctuation.
 ## Tests
 
 - `InputCommitResultPolicyTests`
-- `InputSessionControllerTests`
 - `InputControllerCoordinatorTests`

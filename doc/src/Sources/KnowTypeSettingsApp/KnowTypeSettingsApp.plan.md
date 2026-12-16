@@ -22,5 +22,4 @@ settings UI.
 ## Tests
 
 - `ProviderProfilesViewModelTests`
-- `LexiconSettingsViewModelTests`
 - `RuntimePreferencesViewModelTests`
