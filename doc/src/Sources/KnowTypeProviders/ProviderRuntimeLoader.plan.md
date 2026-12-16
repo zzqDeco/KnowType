@@ -28,9 +28,11 @@ revisioned runtime source used by the input method.
 - Runtime loading should fail transparently enough for diagnostics without
   leaking secret values.
 - Runtime load results carry the canonical revision, an opaque SHA-256
-  fingerprint of the resolved configuration, and the optional provider. The
-  fingerprint can distinguish runtime generations without exposing endpoints,
-  models, headers, or secrets. Failing seeded-default loads normalize their
+  fingerprint of the resolved configuration, the optional provider, and
+  `isUnconfigured` (`true` only when no default profile exists, distinguishing
+  genuinely unconfigured setups from transient credential/Keychain or builder
+  failures so `ProviderRuntimeRegistry` can fast-path the former while retrying
+  the latter). Failing seeded-default loads normalize their
   random template UUID to `"seeded-default"` so consecutive failures keep a
   stable fingerprint, and non-finite `timeoutSeconds` values encode canonically
   so they never collide with `"provider:none"`.

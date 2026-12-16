@@ -28,10 +28,11 @@
   unchanged. Operation completion and guarded persistence check it again before
   accepting provider work; ineligible recommendation and protected-only pending
   digest paths do not.
-- Stable `provider == nil` leases use the same fast path when no publication is
-  pending (while transient load failures leave publication pending so later
-  dispatches retry), and cold-start / revision transitions publish the loaded
-  lease directly without double-loading.
+- Configured and genuinely unconfigured (`isUnconfigured == true`) leases take
+  the same fast path when no publication is pending, whereas transient
+  credential/load failures (`provider == nil && !isUnconfigured`) remain
+  retryable on subsequent dispatches at the same revision; cold-start and
+  revision transitions publish the loaded lease directly without double-loading.
 - A generation change cancels all tracked `activeOperations`, invalidates the
   old gate generation, clears structured-output capability state, and fences
   late results. It does not reset the digest's last successful commit time.

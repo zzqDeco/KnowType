@@ -266,9 +266,10 @@ The process-level runtime registry observes the signal and returns leases with
 `revision`, `generation`, opaque `fingerprint`, and optional `provider`. It uses
 a lightweight `stat()`-cached file revision check (`mtime`/`inode`/`size`) as an
 eligible-dispatch fallback so unchanged `providers.v2.json` files avoid repeated
-`flock(LOCK_SH)` and JSON decode, fast-paths stable `provider == nil` leases
-when no publication is pending, and avoids double-loading on cold start or
-revision changes. A generation change cancels all tracked `activeOperations`,
+`flock(LOCK_SH)` and JSON decode, fast-paths configured and genuinely
+unconfigured (`isUnconfigured`) leases when no publication is pending while
+retrying transient credential/load failures (`provider == nil && !isUnconfigured`),
+and avoids double-loading on cold start or revision changes. A generation change cancels all tracked `activeOperations`,
 has one actor-owned transition and explicit target generation; concurrent
 eligible-dispatch and revision observations merge behind that transition, so
 the monotonic latest accepted/pending revision, generation, and current lease

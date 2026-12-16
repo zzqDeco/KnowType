@@ -7,17 +7,20 @@ public struct ProviderRuntimeLease: Sendable {
     public var generation: UInt64
     public var fingerprint: String
     public var provider: (any LLMProvider)?
+    public var isUnconfigured: Bool
 
     public init(
         revision: UInt64,
         generation: UInt64,
         fingerprint: String,
-        provider: (any LLMProvider)?
+        provider: (any LLMProvider)?,
+        isUnconfigured: Bool = false
     ) {
         self.revision = revision
         self.generation = generation
         self.fingerprint = fingerprint
         self.provider = provider
+        self.isUnconfigured = provider == nil && isUnconfigured
     }
 }
 
@@ -175,6 +178,7 @@ public actor ProviderRuntimeRegistry {
             if let currentLease,
                currentLease.generation == generation,
                !leasePublicationPending,
+               currentLease.provider != nil || currentLease.isUnconfigured,
                currentLease.revision >= expectedRevision {
                 return currentLease
             }
@@ -259,6 +263,7 @@ public actor ProviderRuntimeRegistry {
                 let sourceChanged = currentLease.revision != loadedRevision
                     || currentLease.fingerprint != loaded.fingerprint
                     || providerPresenceChanged
+                    || currentLease.isUnconfigured != loaded.isUnconfigured
                 guard sourceChanged else { return currentLease }
             }
 
@@ -591,7 +596,8 @@ public actor ProviderRuntimeRegistry {
             revision: loaded.revision,
             generation: generation,
             fingerprint: loaded.fingerprint,
-            provider: loaded.provider
+            provider: loaded.provider,
+            isUnconfigured: loaded.isUnconfigured
         )
         currentLease = lease
         leasePublicationPending = false

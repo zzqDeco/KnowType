@@ -12,15 +12,18 @@ public struct ProviderRuntimeLoadResult: Sendable {
     public var revision: UInt64
     public var fingerprint: String
     public var provider: (any LLMProvider)?
+    public var isUnconfigured: Bool
 
     public init(
         revision: UInt64,
         fingerprint: String,
-        provider: (any LLMProvider)?
+        provider: (any LLMProvider)?,
+        isUnconfigured: Bool = false
     ) {
         self.revision = revision
         self.fingerprint = fingerprint
         self.provider = provider
+        self.isUnconfigured = provider == nil && isUnconfigured
     }
 }
 
@@ -203,7 +206,8 @@ public struct ProviderRuntimeLoader: Sendable {
                 return ProviderRuntimeLoadResult(
                     revision: profilesFile.revision,
                     fingerprint: Self.fingerprint(for: nil),
-                    provider: nil
+                    provider: nil,
+                    isUnconfigured: true
                 )
             }
 
@@ -213,7 +217,8 @@ public struct ProviderRuntimeLoader: Sendable {
                 return ProviderRuntimeLoadResult(
                     revision: profilesFile.revision,
                     fingerprint: Self.fingerprint(for: configuration),
-                    provider: try providerBuilder(configuration)
+                    provider: try providerBuilder(configuration),
+                    isUnconfigured: false
                 )
             } catch {
                 var profileForFingerprint = defaultProfile
@@ -223,7 +228,8 @@ public struct ProviderRuntimeLoader: Sendable {
                 return ProviderRuntimeLoadResult(
                     revision: profilesFile.revision,
                     fingerprint: Self.fingerprint(for: profileForFingerprint),
-                    provider: nil
+                    provider: nil,
+                    isUnconfigured: false
                 )
             }
         } catch {

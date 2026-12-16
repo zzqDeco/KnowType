@@ -285,28 +285,129 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     }
 
     func testSteadyStateNilProviderTakesFastPathWithoutRepeatedRuntimeLoads() async {
+        // 1. Genuinely unconfigured (no default profile -> isUnconfigured == true) stays on the fast path.
+        let unconfiguredStore = StaticProviderProfileStore(
+            file: ProviderProfilesFile(revision: 2, profiles: [])
+        )
+        let unconfiguredLoader = ProviderRuntimeLoader(
+            profileStore: unconfiguredStore,
+            secretStore: DictionarySecretStore(values: [:]),
+            loadDefaultsWhenEmpty: false
+        )
+        let unconfiguredLoadCounter = AtomicIntCounter()
+        let unconfiguredRegistry = ProviderRuntimeRegistry(
+            revisionLoader: { 2 },
+            runtimeLoader: {
+                unconfiguredLoadCounter.increment()
+                return unconfiguredLoader.loadDefaultProviderRuntime()
+            },
+            revisionUpdates: { AsyncStream { _ in } },
+            capabilityReset: {},
+            diagnosticSink: NoopProviderRuntimeDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+
+        let firstUnconfigured = await unconfiguredRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(firstUnconfigured.revision, 2)
+        XCTAssertEqual(firstUnconfigured.generation, 1)
+        XCTAssertNil(firstUnconfigured.provider)
+        XCTAssertTrue(firstUnconfigured.isUnconfigured)
+        XCTAssertEqual(unconfiguredLoadCounter.value, 1)
+
+        for _ in 0..<5 {
+            let cached = await unconfiguredRegistry.leaseForEligibleDispatch()
+            XCTAssertEqual(cached.generation, 1)
+            XCTAssertNil(cached.provider)
+            XCTAssertTrue(cached.isUnconfigured)
+        }
+        XCTAssertEqual(
+            unconfiguredLoadCounter.value,
+            1,
+            "Genuinely unconfigured setup must stay on the fast path at the same revision"
+        )
+
+        // 2. Transient credential/Keychain failure (default profile exists -> isUnconfigured == false)
+        // must retry runtimeLoader on subsequent dispatches and recover at the same revision.
+        let cloudProfile = ProviderProfile(
+            displayName: "Cloud",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.example.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: "cloud-secret",
+            isDefault: true
+        )
+        let flakySecrets = FlakySecretStore(
+            secretName: "cloud-secret",
+            value: "recovered-api-key",
+            failuresRemaining: 2
+        )
+        let recoveringLoader = ProviderRuntimeLoader(
+            profileStore: StaticProviderProfileStore(
+                file: ProviderProfilesFile(revision: 2, profiles: [cloudProfile])
+            ),
+            secretStore: flakySecrets,
+            loadDefaultsWhenEmpty: false,
+            providerBuilder: { configuration in
+                NamedLLMProvider(name: "recovered-\(configuration.model)", responseText: "ok")
+            }
+        )
+        let recoveringLoadCounter = AtomicIntCounter()
+        let recoveringRegistry = ProviderRuntimeRegistry(
+            revisionLoader: { 2 },
+            runtimeLoader: {
+                recoveringLoadCounter.increment()
+                return recoveringLoader.loadDefaultProviderRuntime()
+            },
+            revisionUpdates: { AsyncStream { _ in } },
+            capabilityReset: {},
+            diagnosticSink: NoopProviderRuntimeDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+
+        let failedFirst = await recoveringRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(failedFirst.revision, 2)
+        XCTAssertEqual(failedFirst.generation, 1)
+        XCTAssertNil(failedFirst.provider)
+        XCTAssertFalse(failedFirst.isUnconfigured)
+        XCTAssertEqual(recoveringLoadCounter.value, 1)
+
+        // Second lookup still fails Keychain -> retries runtimeLoader without bumping generation.
+        let failedSecond = await recoveringRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(failedSecond.revision, 2)
+        XCTAssertEqual(failedSecond.generation, 1)
+        XCTAssertNil(failedSecond.provider)
+        XCTAssertFalse(failedSecond.isUnconfigured)
+        XCTAssertEqual(recoveringLoadCounter.value, 2)
+
+        // Third lookup sees Keychain restored at the SAME revision -> recovers provider & advances generation.
+        let recovered = await recoveringRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(recovered.revision, 2)
+        XCTAssertEqual(recovered.generation, 2)
+        XCTAssertEqual(recovered.provider?.providerName, "recovered-gpt-4.1-mini")
+        XCTAssertFalse(recovered.isUnconfigured)
+        XCTAssertEqual(recoveringLoadCounter.value, 3)
+
+        // Once recovered, subsequent dispatches at the same revision take the fast path.
+        for _ in 0..<3 {
+            let cachedRecovered = await recoveringRegistry.leaseForEligibleDispatch()
+            XCTAssertEqual(cachedRecovered.generation, 2)
+            XCTAssertEqual(cachedRecovered.provider?.providerName, "recovered-gpt-4.1-mini")
+        }
+        XCTAssertEqual(recoveringLoadCounter.value, 3)
+
+        // 3. Revision bump on an unconfigured registry still loads a newly configured provider.
         let source = ProviderRuntimeTestSource(
             revision: 2,
             fingerprint: String(repeating: "b", count: 64),
-            provider: nil
+            provider: nil,
+            isUnconfigured: true
         )
         let registry = makeRegistry(source: source)
-
-        let first = await registry.leaseForEligibleDispatch()
-        XCTAssertEqual(first.revision, 2)
-        XCTAssertEqual(first.generation, 1)
-        XCTAssertNil(first.provider)
+        let initial = await registry.leaseForEligibleDispatch()
+        XCTAssertEqual(initial.generation, 1)
+        XCTAssertNil(initial.provider)
         XCTAssertEqual(source.runtimeLoadCount, 1)
 
-        // Subsequent lookups at the same revision must take the fast-path even when provider == nil.
-        for _ in 0..<5 {
-            let cached = await registry.leaseForEligibleDispatch()
-            XCTAssertEqual(cached.generation, 1)
-            XCTAssertNil(cached.provider)
-        }
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-
-        // A revision bump loads the newly configured provider and fences the old nil-provider lease.
         let providerB = NamedLLMProvider(name: "provider-b", responseText: "B")
         source.set(
             revision: 3,
@@ -2366,16 +2467,23 @@ final class ProviderRuntimeTestSource: @unchecked Sendable {
     private var revision: UInt64
     private var fingerprint: String
     private var provider: (any LLMProvider)?
+    private var isUnconfigured: Bool
     private var runtimeOverride: ProviderRuntimeLoadResult?
     private var runtimeSequence: [ProviderRuntimeLoadResult?] = []
     private var runtimeLoadEnabled = true
     private var revisionReads = 0
     private var runtimeLoads = 0
 
-    init(revision: UInt64, fingerprint: String, provider: (any LLMProvider)?) {
+    init(
+        revision: UInt64,
+        fingerprint: String,
+        provider: (any LLMProvider)?,
+        isUnconfigured: Bool = false
+    ) {
         self.revision = revision
         self.fingerprint = fingerprint
         self.provider = provider
+        self.isUnconfigured = provider == nil && isUnconfigured
     }
 
     func loadRevision() -> UInt64? {
@@ -2398,15 +2506,22 @@ final class ProviderRuntimeTestSource: @unchecked Sendable {
         return runtimeOverride ?? ProviderRuntimeLoadResult(
             revision: revision,
             fingerprint: fingerprint,
-            provider: provider
+            provider: provider,
+            isUnconfigured: isUnconfigured
         )
     }
 
-    func set(revision: UInt64, fingerprint: String, provider: (any LLMProvider)?) {
+    func set(
+        revision: UInt64,
+        fingerprint: String,
+        provider: (any LLMProvider)?,
+        isUnconfigured: Bool = false
+    ) {
         lock.lock()
         self.revision = revision
         self.fingerprint = fingerprint
         self.provider = provider
+        self.isUnconfigured = provider == nil && isUnconfigured
         lock.unlock()
     }
 
@@ -2609,4 +2724,49 @@ private final class ProviderGateAttributesErrorFileManager: FileManager, @unchec
         if path == targetPath { throw error }
         return try super.attributesOfItem(atPath: path)
     }
+}
+
+private final class AtomicIntCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+private final class FlakySecretStore: SecretStore, @unchecked Sendable {
+    private struct TransientKeychainError: Error {}
+
+    private let lock = NSLock()
+    private let secretName: String
+    private let value: String
+    private var failuresRemaining: Int
+
+    init(secretName: String, value: String, failuresRemaining: Int) {
+        self.secretName = secretName
+        self.value = value
+        self.failuresRemaining = failuresRemaining
+    }
+
+    func secret(named name: String) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if failuresRemaining > 0 {
+            failuresRemaining -= 1
+            throw TransientKeychainError()
+        }
+        return name == secretName ? value : nil
+    }
+
+    func setSecret(_ value: String, named name: String) throws {}
+    func deleteSecret(named name: String) throws {}
 }
