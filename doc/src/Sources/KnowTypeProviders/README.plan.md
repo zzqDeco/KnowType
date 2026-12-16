@@ -25,7 +25,8 @@ Runtime provider loading is profile-based:
 - `KeychainSecretStore` is the macOS secret-store implementation.
 - `ProviderFactory` maps `ProviderKind` to the concrete adapter.
 - `ProviderConnectionDiagnostic` builds a provider, sends a small prefix-locked continuation request, and returns the sanitized suffix to verify the configured endpoint.
-- `ProviderConfiguration.endpoint(path:)` resolves relative base URLs, deduplicates `/v1`, `/v1beta`, and `/api`, preserves `%2F` via `percentEncodedPath`, and throws on invalid URLs instead of force unwrapping.
+- `ProviderConfiguration.endpoint(path:)` resolves relative base URLs, deduplicates exact `/api` prefixes and versioned API segments (`v<N>`, `v<N>alpha<M>`, `v<N>beta<M>`, including Volcengine Ark `/api/v3` and `/api/plan/v3`), preserves `%2F` via `percentEncodedPath`, and throws on invalid URLs instead of force unwrapping.
+- `OpenAIChatProvider`, `OpenAIResponsesProvider`, and `AnthropicMessagesProvider` request `thinking: { type: "disabled" }` by default on Volcengine Ark / BytePlus ModelArk hosts for low-latency completion, with cached fallback when a model does not support disabling thinking.
 - `OpenAICompatibleModelDiscovery` may resolve blank or placeholder model IDs only for local OpenAI-compatible runtimes, caches results under SHA-256 keys with a 300s TTL, invalidates cached entries on 404/model-not-found errors, and skips model IDs that are clearly not completion-capable.
 - `JSONValueTyping` and `ProviderCredentialFingerprint` provide Darwin-safe boolean/number discrimination and SHA-256 credential/endpoint hashing across adapters, HTTP parsing, and storage.
 

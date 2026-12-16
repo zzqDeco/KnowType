@@ -2246,6 +2246,329 @@ final class ProviderAdapterTests: XCTestCase {
         }
         return false
     }
+
+    func testEndpointURLResolutionHandlesVersionedBasePaths() throws {
+        let arkStandard = ProviderConfiguration(
+            kind: .openAIChat,
+            baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/v3")!,
+            model: "deepseek-v4.1-flash"
+        )
+        XCTAssertEqual(
+            try arkStandard.endpoint(path: "/v1/chat/completions").absoluteString,
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+        )
+        XCTAssertEqual(
+            try arkStandard.endpoint(path: "/v1/responses").absoluteString,
+            "https://ark.cn-beijing.volces.com/api/v3/responses"
+        )
+        XCTAssertEqual(
+            try arkStandard.endpoint(path: "/v1/models").absoluteString,
+            "https://ark.cn-beijing.volces.com/api/v3/models"
+        )
+
+        let arkPlanOpenAI = ProviderConfiguration(
+            kind: .openAIChat,
+            baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan/v3/")!,
+            model: "deepseek-v4.1-flash"
+        )
+        XCTAssertEqual(
+            try arkPlanOpenAI.endpoint(path: "/v1/chat/completions").absoluteString,
+            "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions"
+        )
+
+        let arkPlanAnthropic = ProviderConfiguration(
+            kind: .anthropicMessages,
+            baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan")!,
+            model: "deepseek-v4.1-flash"
+        )
+        XCTAssertEqual(
+            try arkPlanAnthropic.endpoint(path: "/v1/messages").absoluteString,
+            "https://ark.cn-beijing.volces.com/api/plan/v1/messages"
+        )
+
+        let zhipuConfig = ProviderConfiguration(
+            kind: .openAIChat,
+            baseURL: URL(string: "https://open.bigmodel.cn/api/paas/v4")!,
+            model: "glm-4-flash"
+        )
+        XCTAssertEqual(
+            try zhipuConfig.endpoint(path: "/v1/chat/completions").absoluteString,
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        )
+
+        let geminiV1Config = ProviderConfiguration(
+            kind: .geminiNative,
+            baseURL: URL(string: "https://generativelanguage.googleapis.com/v1")!,
+            model: "gemini-3.5-flash"
+        )
+        XCTAssertEqual(
+            try geminiV1Config.endpoint(path: "/v1beta/models/gemini-3.5-flash:generateContent").absoluteString,
+            "https://generativelanguage.googleapis.com/v1/models/gemini-3.5-flash:generateContent"
+        )
+
+        let apiProxyConfig = ProviderConfiguration(
+            kind: .openAIChat,
+            baseURL: URL(string: "https://proxy.example.com/api")!,
+            model: "m"
+        )
+        XCTAssertEqual(
+            try apiProxyConfig.endpoint(path: "/v1/chat/completions").absoluteString,
+            "https://proxy.example.com/api/v1/chat/completions"
+        )
+
+        let nonVersionPrefixConfig = ProviderConfiguration(
+            kind: .openAIChat,
+            baseURL: URL(string: "https://proxy.example.com/v1-proxy")!,
+            model: "m"
+        )
+        XCTAssertEqual(
+            try nonVersionPrefixConfig.endpoint(path: "/v1/chat/completions").absoluteString,
+            "https://proxy.example.com/v1-proxy/v1/chat/completions"
+        )
+
+        let ollamaConfig = ProviderConfiguration(
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434/api")!,
+            model: "llama3.2"
+        )
+        XCTAssertEqual(
+            try ollamaConfig.endpoint(path: "/api/chat").absoluteString,
+            "http://localhost:11434/api/chat"
+        )
+    }
+
+    func testProviderThinkingPolicyMatchesOnlyVolcengineArkHosts() {
+        XCTAssertTrue(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.cn-beijing.volces.com/api/plan")!
+        ))
+        XCTAssertTrue(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.cn-shanghai.volces.com/api/v3")!
+        ))
+        XCTAssertTrue(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.cn-beijing.volcengine.com/api/v3")!
+        ))
+        XCTAssertTrue(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.ap-southeast.bytepluses.com/api/v3")!
+        ))
+        XCTAssertTrue(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.cn-beijing.volces.com./api/v3")!
+        ))
+
+        XCTAssertFalse(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://api.openai.com/v1")!
+        ))
+        XCTAssertFalse(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://api.anthropic.com")!
+        ))
+        XCTAssertFalse(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "http://127.0.0.1:8317/v1")!
+        ))
+        XCTAssertFalse(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://volces.com/api/v3")!
+        ))
+        XCTAssertFalse(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.fake-volces.com/api/v3")!
+        ))
+        XCTAssertFalse(ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: URL(string: "https://ark.evil.com/api/v3")!
+        ))
+    }
+
+    func testVolcengineArkAdaptersSendDisabledThinkingAndResolveVersionedURLs() async throws {
+        await ProviderRuntimeCapabilityState.reset()
+        let request = LLMRequest(task: .continuation, lockedPrefix: "今天天气真", locale: .zhCN, maxCandidates: 1)
+
+        let chatClient = MockHTTPClient(json: #"{"choices":[{"message":{"content":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}}]}"#)
+        let chatProvider = OpenAIChatProvider(
+            configuration: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan/v3")!,
+                apiKey: "ark-key",
+                model: "deepseek-v4.1-flash"
+            ),
+            httpClient: chatClient
+        )
+        let chatResponse = try await chatProvider.complete(request)
+        XCTAssertEqual(chatResponse.candidates.first?.text, "好")
+        let chatURLRequest = await chatClient.capturedRequest()
+        XCTAssertEqual(chatURLRequest?.url?.absoluteString, "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions")
+        let chatBody = try requestBodyObject(chatURLRequest)
+        let chatThinking = try XCTUnwrap(chatBody["thinking"] as? [String: Any])
+        XCTAssertEqual(chatThinking["type"] as? String, "disabled")
+
+        let responsesClient = MockHTTPClient(json: #"{"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"{\"candidates\":[{\"text\":\"不错\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}]}"#)
+        let responsesProvider = OpenAIResponsesProvider(
+            configuration: ProviderConfiguration(
+                kind: .openAIResponses,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/v3")!,
+                apiKey: "ark-key",
+                model: "deepseek-v4.1-flash"
+            ),
+            httpClient: responsesClient
+        )
+        let responsesResult = try await responsesProvider.complete(request)
+        XCTAssertEqual(responsesResult.candidates.first?.text, "不错")
+        let responsesURLRequest = await responsesClient.capturedRequest()
+        XCTAssertEqual(responsesURLRequest?.url?.absoluteString, "https://ark.cn-beijing.volces.com/api/v3/responses")
+        let responsesBody = try requestBodyObject(responsesURLRequest)
+        let responsesThinking = try XCTUnwrap(responsesBody["thinking"] as? [String: Any])
+        XCTAssertEqual(responsesThinking["type"] as? String, "disabled")
+
+        let anthropicClient = MockHTTPClient(json: #"{"content":[{"type":"text","text":"{\"candidates\":[{\"text\":\"晴朗\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}"#)
+        let anthropicProvider = AnthropicMessagesProvider(
+            configuration: ProviderConfiguration(
+                kind: .anthropicMessages,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan")!,
+                apiKey: "ark-key",
+                model: "deepseek-v4.1-flash"
+            ),
+            httpClient: anthropicClient
+        )
+        let anthropicResult = try await anthropicProvider.complete(request)
+        XCTAssertEqual(anthropicResult.candidates.first?.text, "晴朗")
+        let anthropicURLRequest = await anthropicClient.capturedRequest()
+        XCTAssertEqual(anthropicURLRequest?.url?.absoluteString, "https://ark.cn-beijing.volces.com/api/plan/v1/messages")
+        let anthropicBody = try requestBodyObject(anthropicURLRequest)
+        let anthropicThinking = try XCTUnwrap(anthropicBody["thinking"] as? [String: Any])
+        XCTAssertEqual(anthropicThinking["type"] as? String, "disabled")
+
+        let standardOpenAIClient = MockHTTPClient(json: #"{"choices":[{"message":{"content":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}}]}"#)
+        let standardOpenAIProvider = OpenAIChatProvider(
+            configuration: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: URL(string: "https://api.openai.com/v1")!,
+                apiKey: "oa-key",
+                model: "gpt-4.1-mini"
+            ),
+            httpClient: standardOpenAIClient
+        )
+        _ = try await standardOpenAIProvider.complete(request)
+        let standardBody = try requestBodyObject(await standardOpenAIClient.capturedRequest())
+        XCTAssertNil(standardBody["thinking"])
+
+        let standardAnthropicClient = MockHTTPClient(json: #"{"content":[{"type":"text","text":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}"#)
+        let standardAnthropicProvider = AnthropicMessagesProvider(
+            configuration: ProviderConfiguration(
+                kind: .anthropicMessages,
+                baseURL: URL(string: "https://api.anthropic.com")!,
+                apiKey: "ant-key",
+                model: "claude-haiku-4-5-20251001"
+            ),
+            httpClient: standardAnthropicClient
+        )
+        _ = try await standardAnthropicProvider.complete(request)
+        let standardAnthropicBody = try requestBodyObject(await standardAnthropicClient.capturedRequest())
+        XCTAssertNil(standardAnthropicBody["thinking"])
+    }
+
+    func testVolcengineArkThinkingDisableFallsBackAndCachesUnsupportedModel() async throws {
+        await ProviderRuntimeCapabilityState.reset()
+        let request = LLMRequest(task: .continuation, lockedPrefix: "今天天气真", locale: .zhCN, maxCandidates: 1)
+        let arkThinkingError = #"{"error":{"code":"InvalidParameter","message":"thinking.type `disabled` is not supported by this model","param":"","type":"BadRequest"}}"#
+
+        // Anthropic Messages fallback + cache
+        let anthClient = SequencedMockHTTPClient(responses: [
+            (json: arkThinkingError, statusCode: 400),
+            (json: #"{"content":[{"type":"text","text":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}"#, statusCode: 200),
+            (json: #"{"content":[{"type":"text","text":"{\"candidates\":[{\"text\":\"不错\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}"#, statusCode: 200)
+        ])
+        let anthProvider = AnthropicMessagesProvider(
+            configuration: ProviderConfiguration(
+                kind: .anthropicMessages,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan")!,
+                apiKey: "ark-key",
+                model: "glm-5.3"
+            ),
+            httpClient: anthClient
+        )
+        let anthFirst = try await anthProvider.complete(request)
+        XCTAssertEqual(anthFirst.candidates.first?.text, "好")
+        XCTAssertEqual(anthFirst.diagnostics, ["thinking_disable_unsupported"])
+
+        let anthSecond = try await anthProvider.complete(request)
+        XCTAssertEqual(anthSecond.candidates.first?.text, "不错")
+        XCTAssertEqual(anthSecond.diagnostics, ["thinking_disable_unsupported_cached"])
+
+        let anthRequests = await anthClient.capturedRequests()
+        XCTAssertEqual(anthRequests.count, 3)
+        XCTAssertNotNil(try requestBodyObject(anthRequests[0])["thinking"])
+        XCTAssertNil(try requestBodyObject(anthRequests[1])["thinking"])
+        XCTAssertNil(try requestBodyObject(anthRequests[2])["thinking"])
+
+        // OpenAI Chat combined thinking + structured-output fallback
+        let chatClient = SequencedMockHTTPClient(responses: [
+            (json: arkThinkingError, statusCode: 400),
+            (json: #"{"error":{"message":"response_format json_schema is unsupported"}}"#, statusCode: 400),
+            (json: #"{"choices":[{"message":{"content":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}}]}"#, statusCode: 200),
+            (json: #"{"choices":[{"message":{"content":"{\"candidates\":[{\"text\":\"晴朗\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}}]}"#, statusCode: 200)
+        ])
+        let chatProvider = OpenAIChatProvider(
+            configuration: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan/v3")!,
+                apiKey: "ark-key",
+                model: "glm-5.3"
+            ),
+            httpClient: chatClient
+        )
+        let chatFirst = try await chatProvider.complete(request)
+        XCTAssertEqual(chatFirst.candidates.first?.text, "好")
+        XCTAssertEqual(chatFirst.diagnostics, ["structured_schema_unsupported", "thinking_disable_unsupported"])
+
+        let chatSecond = try await chatProvider.complete(request)
+        XCTAssertEqual(chatSecond.candidates.first?.text, "晴朗")
+        XCTAssertEqual(chatSecond.diagnostics, ["structured_schema_unsupported_cached", "thinking_disable_unsupported_cached"])
+
+        let chatRequests = await chatClient.capturedRequests()
+        XCTAssertEqual(chatRequests.count, 4)
+        XCTAssertNotNil(try requestBodyObject(chatRequests[0])["thinking"])
+        XCTAssertNil(try requestBodyObject(chatRequests[1])["thinking"])
+        XCTAssertNil(try requestBodyObject(chatRequests[2])["thinking"])
+        XCTAssertNil(try requestBodyObject(chatRequests[3])["thinking"])
+
+        // OpenAI Responses fallback + cache
+        let respClient = SequencedMockHTTPClient(responses: [
+            (json: arkThinkingError, statusCode: 400),
+            (json: #"{"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"{\"candidates\":[{\"text\":\"温暖\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}]}"#, statusCode: 200)
+        ])
+        let respProvider = OpenAIResponsesProvider(
+            configuration: ProviderConfiguration(
+                kind: .openAIResponses,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/v3")!,
+                apiKey: "ark-key",
+                model: "glm-5.3"
+            ),
+            httpClient: respClient
+        )
+        let respFirst = try await respProvider.complete(request)
+        XCTAssertEqual(respFirst.candidates.first?.text, "温暖")
+        XCTAssertEqual(respFirst.diagnostics, ["thinking_disable_unsupported"])
+
+        // Non-thinking errors must not trigger thinking-disable fallback
+        XCTAssertFalse(ThinkingDisableFallback.isThinkingDisableUnsupported(
+            ProviderError.httpStatus(400, #"{"error":{"code":"InvalidParameter","message":"`temperature` only 0.6 is allowed for this model"}}"#)
+        ))
+        XCTAssertFalse(ThinkingDisableFallback.isThinkingDisableUnsupported(
+            ProviderError.httpStatus(401, #"{"error":{"message":"thinking unauthorized"}}"#)
+        ))
+
+        // ProviderRuntimeCapabilityState.reset() clears thinking-disable cache
+        await ProviderRuntimeCapabilityState.reset()
+        let postResetClient = MockHTTPClient(json: #"{"content":[{"type":"text","text":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}"#)
+        let postResetProvider = AnthropicMessagesProvider(
+            configuration: ProviderConfiguration(
+                kind: .anthropicMessages,
+                baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan")!,
+                apiKey: "ark-key",
+                model: "glm-5.3"
+            ),
+            httpClient: postResetClient
+        )
+        let postResetResponse = try await postResetProvider.complete(request)
+        XCTAssertEqual(postResetResponse.diagnostics, [])
+        let postResetRequest = await postResetClient.capturedRequest()
+        XCTAssertNotNil(try requestBodyObject(postResetRequest)["thinking"])
+    }
 }
 
 private final class MutableTestClock: @unchecked Sendable {

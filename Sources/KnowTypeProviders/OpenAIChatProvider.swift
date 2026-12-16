@@ -26,19 +26,38 @@ public struct OpenAIChatProvider: LLMProvider {
             model: model
         )
         var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
-        var diagnostics: [String] = outputMode == .jsonSchema
-            ? []
-            : [StructuredOutputFallback.unsupportedCachedDiagnostic]
+        let defaultDisableThinking = ProviderThinkingPolicy.shouldDisableThinkingByDefault(for: configuration.baseURL)
+        let thinkingDisableCachedUnsupported: Bool
+        if defaultDisableThinking {
+            thinkingDisableCachedUnsupported = await ThinkingDisableCapabilityCache.shared.isUnsupported(for: cacheKey)
+        } else {
+            thinkingDisableCachedUnsupported = false
+        }
+        var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
+        var structuredDiagnostic: String? = outputMode == .jsonSchema
+            ? nil
+            : StructuredOutputFallback.unsupportedCachedDiagnostic
+        var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
+            ? ThinkingDisableFallback.unsupportedCachedDiagnostic
+            : nil
 
         while true {
+            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
             do {
                 return try await complete(
                     request,
                     model: model,
                     outputMode: outputMode,
+                    disableThinking: disableThinking,
                     diagnostics: diagnostics
                 )
             } catch {
+                if disableThinking && ThinkingDisableFallback.isThinkingDisableUnsupported(error) {
+                    await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
+                    disableThinking = false
+                    thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
+                    continue
+                }
                 if let nextMode = StructuredOutputFallback.nextFallbackMode(
                     after: outputMode,
                     from: error,
@@ -46,7 +65,7 @@ public struct OpenAIChatProvider: LLMProvider {
                 ) {
                     await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: nextMode)
                     outputMode = nextMode
-                    diagnostics = [StructuredOutputFallback.unsupportedDiagnostic]
+                    structuredDiagnostic = StructuredOutputFallback.unsupportedDiagnostic
                     continue
                 }
                 if OpenAICompatibleModelDiscovery.shouldInvalidateDiscoveredModel(for: error) {
@@ -61,6 +80,7 @@ public struct OpenAIChatProvider: LLMProvider {
         _ request: LLMRequest,
         model: String,
         outputMode: StructuredOutputMode,
+        disableThinking: Bool,
         diagnostics: [String] = []
     ) async throws -> LLMResponse {
         var urlRequest = URLRequest(url: try configuration.endpoint(path: "/v1/chat/completions"))
@@ -80,6 +100,9 @@ public struct OpenAIChatProvider: LLMProvider {
                 ["role": "user", "content": userPayload]
             ]
         ]
+        if disableThinking {
+            body["thinking"] = ProviderThinkingPolicy.disabledPayload
+        }
         switch outputMode {
         case .jsonSchema:
             body["response_format"] = LLMOutputContract.openAIChatResponseFormat(for: request.task)

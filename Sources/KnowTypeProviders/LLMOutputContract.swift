@@ -204,6 +204,64 @@ actor StructuredOutputCapabilityCache {
 public enum ProviderRuntimeCapabilityState {
     public static func reset() async {
         await StructuredOutputCapabilityCache.shared.reset()
+        await ThinkingDisableCapabilityCache.shared.reset()
+    }
+}
+
+enum ProviderThinkingPolicy {
+    static func shouldDisableThinkingByDefault(for baseURL: URL) -> Bool {
+        guard let host = baseURL.host(percentEncoded: false)?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        let labels = host.split(separator: ".").map(String.init)
+        guard labels.first == "ark" else {
+            return false
+        }
+        return host.hasSuffix(".volces.com")
+            || host.hasSuffix(".volcengine.com")
+            || host.hasSuffix(".bytepluses.com")
+    }
+
+    static var disabledPayload: [String: Any] {
+        ["type": "disabled"]
+    }
+}
+
+actor ThinkingDisableCapabilityCache {
+    static let shared = ThinkingDisableCapabilityCache()
+
+    private var unsupportedKeys: Set<String> = []
+
+    func isUnsupported(for key: String) -> Bool {
+        unsupportedKeys.contains(key)
+    }
+
+    func markUnsupported(_ key: String) {
+        unsupportedKeys.insert(key)
+    }
+
+    func reset() {
+        unsupportedKeys.removeAll()
+    }
+}
+
+enum ThinkingDisableFallback {
+    static let unsupportedDiagnostic = "thinking_disable_unsupported"
+    static let unsupportedCachedDiagnostic = "thinking_disable_unsupported_cached"
+
+    static func isThinkingDisableUnsupported(_ error: Error) -> Bool {
+        guard case .httpStatus(let status, let body) = error as? ProviderError,
+              status == 400 || status == 422 else {
+            return false
+        }
+        let lowercased = body.lowercased()
+        guard lowercased.contains("thinking") else {
+            return false
+        }
+        return StructuredOutputFallback.hasCapabilityFailureMarker(lowercased)
     }
 }
 
@@ -250,7 +308,7 @@ enum StructuredOutputFallback {
         }
         let lowercased = body.lowercased()
         guard hasStructuredOutputMarker(lowercased, providerName: providerName),
-              hasSchemaCapabilityFailureMarker(lowercased) else {
+              hasCapabilityFailureMarker(lowercased) else {
             return nil
         }
         switch currentMode {
@@ -291,7 +349,7 @@ enum StructuredOutputFallback {
         return false
     }
 
-    private static func hasSchemaCapabilityFailureMarker(_ lowercased: String) -> Bool {
+    static func hasCapabilityFailureMarker(_ lowercased: String) -> Bool {
         lowercased.contains("unsupported")
             || lowercased.contains("not supported")
             || lowercased.contains("unknown field")
@@ -301,6 +359,8 @@ enum StructuredOutputFallback {
             || lowercased.contains("unrecognized field")
             || lowercased.contains("unrecognized request argument")
             || lowercased.contains("invalid parameter")
+            || lowercased.contains("invalid_parameter")
+            || lowercased.contains("invalidparameter")
             || lowercased.contains("unexpected field")
             || lowercased.contains("extra inputs are not permitted")
             || lowercased.contains("extra_forbidden")

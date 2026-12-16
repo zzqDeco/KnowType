@@ -269,6 +269,14 @@ profile 可以留空 model，并通过 `/v1/models` 发现。
 Custom HTTP body placeholder 只对原始模板扫描一次，因此用户输入中的 placeholder
 字面量不会被二次替换；未知或未闭合的 `{{...}}` 会在发请求前报模板无效。
 
+以版本路径段结尾的 Base URL（如火山方舟 `/api/v3`、`/api/plan/v3` 或 `/api/paas/v4`）
+会自动识别为已含版本号，不再重复拼接 `/v1/`；而像火山方舟 Anthropic 协议的
+`/api/plan` 等非版本路径仍会正常拼接 `/v1/messages`。直连火山方舟 / BytePlus ModelArk
+域名（`ark.*.volces.com`、`ark.*.volcengine.com`、`ark.*.bytepluses.com`）时，
+OpenAI Chat、OpenAI Responses 与 Anthropic Messages 适配器默认发送
+`thinking: { type: "disabled" }` 以降低实时续写延迟；若特定模型不支持关闭思考，
+会自动回退并在当前会话缓存该能力结果。
+
 AI 上下文文件位于 `~/.knowtype/`。`ENV.md` 保存 AI 推荐槽使用的本地上下文
 记忆，`CORRECTION.md` 保存用户可编辑的 AI 纠错说明，`LEXICAL_PROFILE.md`
 是由 Rime userdb 词频、KnowType 近期提交、选择历史，以及用户明确接受过的

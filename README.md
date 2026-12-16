@@ -315,6 +315,16 @@ pass, so placeholder-like text inside user input is preserved. Unknown or
 unclosed `{{...}}` placeholders fail the connection request as an invalid
 template.
 
+Versioned provider base URLs ending in an API version segment (such as
+Volcengine Ark `/api/v3` or `/api/plan/v3`, or `/api/paas/v4`) are resolved
+directly without appending a duplicate `/v1/`, while non-versioned paths such as
+`/api/plan` for Anthropic Messages still append `/v1/messages`. For direct
+Volcengine Ark / BytePlus ModelArk endpoints (`ark.*.volces.com`,
+`ark.*.volcengine.com`, `ark.*.bytepluses.com`), OpenAI Chat, OpenAI Responses,
+and Anthropic Messages adapters send `thinking: { type: "disabled" }` by default
+to keep real-time IME latency low, and automatically fall back (with
+session-cached detection) if a specific model rejects disabling thinking.
+
 AI context files live under `~/.knowtype/`. `ENV.md` stores local context
 memory for the AI recommendation slot, `CORRECTION.md` stores user-editable AI
 correction instructions, and `LEXICAL_PROFILE.md` mirrors the local top-K
