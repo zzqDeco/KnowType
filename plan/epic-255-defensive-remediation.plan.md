@@ -39,11 +39,13 @@ replacing static source-grep assertions with behavioral tests.
   - Unified Swift/CLI/Settings diagnostics on `InstallationDiagnosticsSnapshot`
     and `knowtype-diagnostics-tool`, removing drifted inline Python parsing from
     `scripts/diagnose-inputmethod.sh`.
-  - Modernized `KnowTypeDemo`, fixed `Package.swift` test executable
-    dependencies and `__Snapshots__` exclusion, replaced ~787 static source-grep
-    assertions with real behavioral/artifact tests, deleted 23 zombie `XCTSkip`
-    tests, split monolithic coordinator/provider test suites, fixed subprocess
-    `Pipe` deadlocks, and eliminated `/tmp` leaks in Rime tests.
+  - Modernized `KnowTypeDemo`, replaced unused `Package.swift` `__Snapshots__`
+    resource copy with `exclude` (and added on-demand CLI build fallback in
+    subprocess tests instead of linking `.executableTarget`s into `.xctest`),
+    replaced ~787 static source-grep assertions with real behavioral/artifact
+    tests, deleted 23 zombie `XCTSkip` tests, split monolithic coordinator and
+    provider test suites, fixed subprocess `Pipe` deadlocks, and eliminated
+    `/tmp` leaks in Rime tests.
   - Deduplicated `doc/src/Sources/KnowTypeAI/`, fixed `.Hans` doc contradictions,
     removed retired source notes, and retired 157 absorbed historical plans.
 

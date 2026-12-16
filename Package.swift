@@ -129,7 +129,7 @@ let package = Package(
         ),
         .testTarget(
             name: "KnowTypeAITests",
-            dependencies: ["KnowTypeCore", "KnowTypeProviders", "KnowTypeAI", "KnowTypeAcceptedLearningTool"],
+            dependencies: ["KnowTypeCore", "KnowTypeProviders", "KnowTypeAI"],
             path: "Tests/KnowTypeAITests"
         ),
         .testTarget(
@@ -142,10 +142,7 @@ let package = Package(
             dependencies: [
                 "KnowTypeCore",
                 "KnowTypeInputMethod",
-                "KnowTypeInputSourceSupport",
-                "KnowTypeInputSourceTool",
-                "KnowTypeDiagnosticsTool",
-                "KnowTypeDemo"
+                "KnowTypeInputSourceSupport"
             ],
             path: "Tests/KnowTypeInputMethodTests",
             exclude: [

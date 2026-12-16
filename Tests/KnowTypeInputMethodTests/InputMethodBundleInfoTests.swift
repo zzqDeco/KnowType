@@ -539,7 +539,37 @@ final class InputMethodBundleInfoTests: XCTestCase {
         if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
             return found
         }
-        throw XCTSkip("Executable \(name) not found in \(candidates.map(\.path))")
+
+        let buildResult = try runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["swift", "build", "--package-path", rootURL.path, "--product", name]
+        )
+        guard buildResult.exitCode == 0 else {
+            throw NSError(
+                domain: "InputMethodBundleInfoTests",
+                code: Int(buildResult.exitCode),
+                userInfo: [NSLocalizedDescriptionKey: "swift build --product \(name) failed: \(buildResult.stderr)"]
+            )
+        }
+        let binPathResult = try runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["swift", "build", "--package-path", rootURL.path, "--show-bin-path"]
+        )
+        let builtURL = URL(
+            fileURLWithPath: binPathResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
+            isDirectory: true
+        ).appendingPathComponent(name)
+        if FileManager.default.isExecutableFile(atPath: builtURL.path) {
+            return builtURL
+        }
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+            return found
+        }
+        throw NSError(
+            domain: "InputMethodBundleInfoTests",
+            code: 2,
+            userInfo: [NSLocalizedDescriptionKey: "Executable \(name) not found after build in \(candidates.map(\.path)) or \(builtURL.path)"]
+        )
     }
 
     private func makeMinimalBundle(at bundle: URL) throws {

@@ -46,8 +46,9 @@ if ! test_list="$(
   swift test list \
     --package-path "$ROOT_DIR" \
     --configuration release \
-    --skip-build
+    --skip-build 2>&1
 )"; then
+  printf '%s\n' "$test_list" >&2
   echo "error: failed to enumerate tests before running strict input perf selector $perf_test_selector" >&2
   exit 1
 fi
