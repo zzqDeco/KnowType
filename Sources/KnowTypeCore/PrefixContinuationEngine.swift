@@ -128,12 +128,12 @@ public final class PrefixContinuationEngine: Sendable {
             return ContinuationSanitizationResult(text: nil, reason: .noUsableSuffix)
         }
 
-        if normalizedCandidate == prefix, !(repaired && prefix.count <= 2) {
+        let allowsShortReduplication = repaired && prefix.count <= 2
+        if normalizedCandidate == prefix, !allowsShortReduplication {
             return ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
         }
 
-        let enforcesEchoCheck = meetsRepeatedPrefixEchoThreshold(prefix)
-        if (enforcesEchoCheck && normalizedCandidate.hasPrefix(prefix))
+        if (!allowsShortReduplication && normalizedCandidate.hasPrefix(prefix))
             || repeatsLockedPrefixAfterBoundary(normalizedCandidate, lockedPrefix: prefix) {
             return ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
         }
@@ -303,8 +303,7 @@ private func meetsRepeatedPrefixEchoThreshold(_ lockedPrefix: String) -> Bool {
         }
         return visibleCount >= 4
     }
-    let words = lockedPrefix.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-    return lockedPrefix.count >= 8 && words.count >= 2
+    return lockedPrefix.count >= 8
 }
 
 private func trimLeadingBlankLinesAndTrailingWhitespace(_ value: String) -> String {

@@ -523,7 +523,7 @@ final class PrefixContinuationEngineTests: XCTestCase {
             ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
         )
 
-        // Genuine long-prefix echoes remain rejected.
+        // Genuine long-prefix echoes and direct prefix echoes remain rejected.
         XCTAssertEqual(
             PrefixContinuationEngine.sanitizeContinuationDetailed(
                 "，我觉得这个方案不错",
@@ -537,6 +537,27 @@ final class PrefixContinuationEngineTests: XCTestCase {
                 lockedPrefix: "我觉得这个方案"
             ),
             ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "InputMethodKitInputMethodKit is useful",
+                lockedPrefix: "InputMethodKit"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                ", InputMethodKit is useful",
+                lockedPrefix: "InputMethodKit"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "HelloHello world",
+                lockedPrefix: "Hello"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
         )
     }
 }

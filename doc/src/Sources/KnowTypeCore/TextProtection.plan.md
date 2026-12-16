@@ -82,12 +82,14 @@ credential detection for cloud AI hard blocks.
   whitespace-padded JSON headers such as `eyAi...` and `ewog...` while avoiding
   dotted code/bundle ID false positives), PEM/OpenSSH/PGP/SSH2 private
   keys, explicit credential assignments (excluding LLM/metric `*_token` counts
-  like `max_token: 4096` / `input_token=2000`, non-ASCII prose like
+  like `max_token: 4096` / `input_token=2000`, pure CJK prose explanations like
   `token: 数量太多` / `password: 至少八位` / `secret: 秘密通道`, schema/status
   words like `password: required` / `password: string` / `token: expired` /
   `password: reset`, and plain Title-Case prose after bare colons like
-  `secret: Santa`, while preserving real secrets such as `password=mySecret123`,
-  `DB_PASSWORD="my pass 123"`, `api_key=abcdef1234`, and `{"token":"abcd1234"}`),
+  `secret: Santa`, while preserving real secrets including quoted or
+  mixed-script passwords such as `password="mima密码123"`, `password=mima密码123`,
+  `password=mySecret123`, `DB_PASSWORD="my pass 123"`, `api_key=abcdef1234`, and
+  `{"token":"abcd1234"}`),
   and explicit credential URL query parameters (`api_key`, `apikey`,
   `access_token`, `auth_token`, `token`, `secret`, `password`, `passwd`,
   `private_key` with credential-like ASCII values, excluding bare `?key=...`,

@@ -287,7 +287,7 @@ public enum TextProtection {
             reason: "secret_jwt"
         ),
         TextProtectionRegexPattern(
-            #"(?i)(?:^|[^A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret))\1\s*(:=|:(?!=)|=(?!=))\s*("(?:(?=[^"\r\n]*\S)(?:[^"\\\r\n]|\\.){4,}"?)|'(?:(?=[^'\r\n]*\S)(?:[^'\\\r\n]|\\.){4,}'?)|(?:(?![,;}\])])[\x21\x23-\x26\x28-\x7E]){4,})"#,
+            #"(?i)(?:^|[^A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret))\1\s*(:=|:(?!=)|=(?!=))\s*("(?:(?=[^"\r\n]*\S)(?:[^"\\\r\n]|\\.){4,}"?)|'(?:(?=[^'\r\n]*\S)(?:[^'\\\r\n]|\\.){4,}'?)|[^\s'",;}\])，。！？；：、]{4,})"#,
             reason: "secret_assignment"
         ),
         TextProtectionRegexPattern(
@@ -904,6 +904,39 @@ public enum TextProtection {
         return value.count >= 16
     }
 
+    private static func hasMixedScriptCredentialMaterial(
+        _ value: String,
+        isTokenCountKey: Bool
+    ) -> Bool {
+        var hasASCIILetter = false
+        var digitCount = 0
+        var hasASCIICredentialSymbol = false
+
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            if (v >= 65 && v <= 90) || (v >= 97 && v <= 122) {
+                hasASCIILetter = true
+            } else if v >= 48 && v <= 57 {
+                digitCount += 1
+            } else if v >= 0x21 && v <= 0x7E {
+                // Exclude ordinary sentence/delimiter punctuation that can appear around CJK prose.
+                if scalar != "." && scalar != "," && scalar != ";" && scalar != ":"
+                    && scalar != "(" && scalar != ")" && scalar != "[" && scalar != "]"
+                    && scalar != "{" && scalar != "}" {
+                    hasASCIICredentialSymbol = true
+                }
+            }
+        }
+
+        if hasASCIILetter && (digitCount > 0 || hasASCIICredentialSymbol) {
+            return true
+        }
+        if !isTokenCountKey && digitCount >= 4 {
+            return true
+        }
+        return false
+    }
+
     private static func isLikelySecretAssignment(
         match: NSTextCheckingResult,
         in text: String
@@ -924,6 +957,8 @@ public enum TextProtection {
         }
 
         let isBareKey = bareCredentialKeyNames.contains(lowerKey)
+        let isTokenCountKey = lowerKey.hasSuffix("token")
+            && !explicitAuthTokenSuffixes.contains(where: { lowerKey.hasSuffix($0) })
         let isQuoted = rawValue.hasPrefix("\"") || rawValue.hasPrefix("'")
 
         if isQuoted {
@@ -939,23 +974,20 @@ public enum TextProtection {
             if nonSecretAssignmentValues.contains(trimmedInner.lowercased()) {
                 return false
             }
-            if isBareKey {
+            if isBareKey && op == ":" {
                 if hanRegex.matches(trimmedInner) {
-                    return false
+                    return hasMixedScriptCredentialMaterial(
+                        trimmedInner,
+                        isTokenCountKey: isTokenCountKey
+                    )
                 }
-                if op == ":", !trimmedInner.contains(where: \.isWhitespace) {
+                if !trimmedInner.contains(where: \.isWhitespace) {
                     return looksLikeCredentialASCIIValue(trimmedInner)
                 }
             }
             return true
         }
 
-        if rawValueRange.upperBound < text.endIndex {
-            let nextChar = String(text[rawValueRange.upperBound])
-            if hanRegex.matches(nextChar) {
-                return false
-            }
-        }
         let trimmedValue = trimTrailingAssignmentDelimiters(rawValue)
         guard trimmedValue.count >= 4 else {
             return false
@@ -963,9 +995,13 @@ public enum TextProtection {
         if nonSecretAssignmentValues.contains(trimmedValue.lowercased()) {
             return false
         }
-        if lowerKey.hasSuffix("token"),
-           !explicitAuthTokenSuffixes.contains(where: { lowerKey.hasSuffix($0) }),
-           pureNumberRegex.matches(trimmedValue) {
+        if hanRegex.matches(trimmedValue) {
+            return hasMixedScriptCredentialMaterial(
+                trimmedValue,
+                isTokenCountKey: isTokenCountKey
+            )
+        }
+        if isTokenCountKey, pureNumberRegex.matches(trimmedValue) {
             return false
         }
         if isBareKey && op == ":" {

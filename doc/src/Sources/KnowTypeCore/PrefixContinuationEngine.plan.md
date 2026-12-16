@@ -35,15 +35,19 @@ locked.
   removed, and any residual leading protocol separator (`|`/`｜`, even after
   whitespace) is stripped while preserving ordinary leading spaces such as
   `" therefore I am"`. Different punctuation is preserved.
+- Direct repeated-prefix echoes (`candidate.hasPrefix(prefix)`) remain rejected
+  for all prefixes except the short post-strip reduplication case
+  (`<= 2` characters, such as `"哈哈"` + `"哈哈"` from `"哈哈哈哈"`), so longer
+  single-word identifiers such as `InputMethodKit` still reject direct repeats
+  like `InputMethodKitInputMethodKit is useful`.
 - Boundary punctuation is ignored while checking whether a suffix repeats the
   locked prefix again only when the locked prefix meets the echo threshold
   (at least 4 non-whitespace characters for Han prefixes, or at least 8
-  characters and 2 words for non-Han prefixes). Short prefixes therefore allow
-  natural continuations after punctuation (such as `"今天"` + `"，今天天气不错"`
-  or `"the"` + `", the other one"`) and short post-strip reduplication
-  (`<= 2` characters, such as `"哈哈"` + `"哈哈"` from `"哈哈哈哈"`), while
-  initial exact duplicates (`candidate == prefix`) and genuine longer-prefix
-  echoes remain rejected.
+  characters for non-Han prefixes, including single-word identifiers such as
+  `InputMethodKit`). Short prefixes therefore allow natural continuations after
+  punctuation (such as `"今天"` + `"，今天天气不错"` or `"the"` +
+  `", the other one"`), while initial exact duplicates (`candidate == prefix`)
+  and genuine longer-prefix echoes remain rejected.
 - `sanitizeContinuationDetailed` reports normalized rejection and repair
   reasons such as `same_as_prefix`, `still_repeats_prefix`,
   `no_usable_suffix`, and `repeated_prefix_repaired` for AI diagnostics.
