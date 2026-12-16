@@ -199,16 +199,20 @@ public struct ProviderConfiguration: Codable, Sendable, Equatable {
             throw ProviderError.invalidResponse("invalid provider endpoint path")
         }
 
-        for prefix in ["v1", "v1beta", "api"] {
-            if basePath == prefix || basePath.hasSuffix("/\(prefix)") {
-                if suffix == prefix {
-                    suffix = ""
-                    break
-                }
-                if suffix.hasPrefix("\(prefix)/") {
-                    suffix.removeFirst("\(prefix)/".count)
-                    break
-                }
+        let baseLastSegment = basePath.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init)
+        let suffixFirstSegment = suffix.split(separator: "/", omittingEmptySubsequences: false).first.map(String.init)
+        if let baseLastSegment,
+           let suffixFirstSegment,
+           !baseLastSegment.isEmpty,
+           !suffixFirstSegment.isEmpty,
+           Self.shouldDeduplicatePathPrefix(
+               baseLastSegment: baseLastSegment,
+               suffixFirstSegment: suffixFirstSegment
+           ) {
+            if suffix == suffixFirstSegment {
+                suffix = ""
+            } else if suffix.hasPrefix("\(suffixFirstSegment)/") {
+                suffix.removeFirst(suffixFirstSegment.count + 1)
             }
         }
 
@@ -252,6 +256,47 @@ public struct ProviderConfiguration: Codable, Sendable, Equatable {
         default:
             return false
         }
+    }
+
+    private static func shouldDeduplicatePathPrefix(
+        baseLastSegment: String,
+        suffixFirstSegment: String
+    ) -> Bool {
+        let normalizedBase = baseLastSegment.lowercased()
+        let normalizedSuffix = suffixFirstSegment.lowercased()
+        if normalizedBase == "api" && normalizedSuffix == "api" {
+            return true
+        }
+        return isAPIVersionSegment(normalizedBase) && isAPIVersionSegment(normalizedSuffix)
+    }
+
+    static func isAPIVersionSegment(_ segment: String) -> Bool {
+        let scalars = Array(segment.lowercased().unicodeScalars)
+        guard scalars.count >= 2, scalars[0] == "v" else {
+            return false
+        }
+        var index = 1
+        while index < scalars.count, isASCIIDigit(scalars[index]) {
+            index += 1
+        }
+        guard index > 1 else {
+            return false
+        }
+        if index == scalars.count {
+            return true
+        }
+        let remainder = String(String.UnicodeScalarView(scalars[index...]))
+        if remainder.hasPrefix("alpha") {
+            return remainder.dropFirst("alpha".count).unicodeScalars.allSatisfy(isASCIIDigit)
+        }
+        if remainder.hasPrefix("beta") {
+            return remainder.dropFirst("beta".count).unicodeScalars.allSatisfy(isASCIIDigit)
+        }
+        return false
+    }
+
+    private static func isASCIIDigit(_ scalar: UnicodeScalar) -> Bool {
+        (0x30...0x39).contains(scalar.value)
     }
 }
 

@@ -17,39 +17,65 @@ public struct AnthropicMessagesProvider: LLMProvider {
             configuration: configuration,
             model: configuration.model
         )
-        if await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) != nil {
-            return try await complete(
-                request,
-                structuredOutput: false,
-                diagnostics: [StructuredOutputFallback.unsupportedCachedDiagnostic]
-            )
+        var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
+        let defaultDisableThinking = ProviderThinkingPolicy.shouldDisableThinkingByDefault(for: configuration.baseURL)
+        let thinkingDisableCachedUnsupported: Bool
+        if defaultDisableThinking {
+            thinkingDisableCachedUnsupported = await ThinkingDisableCapabilityCache.shared.isUnsupported(for: cacheKey)
+        } else {
+            thinkingDisableCachedUnsupported = false
         }
+        var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
+        var structuredDiagnostic: String? = outputMode == .jsonSchema
+            ? nil
+            : StructuredOutputFallback.unsupportedCachedDiagnostic
+        var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
+            ? ThinkingDisableFallback.unsupportedCachedDiagnostic
+            : nil
 
-        do {
-            return try await complete(request, structuredOutput: true)
-        } catch {
-            guard let fallbackMode = StructuredOutputFallback.nextFallbackMode(
-                after: .jsonSchema,
-                from: error,
-                providerName: providerName
-            ) else {
+        while true {
+            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
+            do {
+                return try await complete(
+                    request,
+                    structuredOutput: outputMode == .jsonSchema,
+                    disableThinking: disableThinking,
+                    diagnostics: diagnostics
+                )
+            } catch {
+                if disableThinking && ThinkingDisableFallback.isThinkingDisableUnsupported(error) {
+                    await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
+                    disableThinking = false
+                    thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
+                    continue
+                }
+                if outputMode == .jsonSchema,
+                   let fallbackMode = StructuredOutputFallback.nextFallbackMode(
+                       after: .jsonSchema,
+                       from: error,
+                       providerName: providerName
+                   ) {
+                    await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: fallbackMode)
+                    outputMode = fallbackMode
+                    structuredDiagnostic = StructuredOutputFallback.unsupportedDiagnostic
+                    continue
+                }
                 throw error
             }
-            await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: fallbackMode)
-            return try await complete(
-                request,
-                structuredOutput: false,
-                diagnostics: [StructuredOutputFallback.unsupportedDiagnostic]
-            )
         }
     }
 
     private func complete(
         _ request: LLMRequest,
         structuredOutput: Bool,
+        disableThinking: Bool,
         diagnostics: [String] = []
     ) async throws -> LLMResponse {
-        let urlRequest = try makeRequest(for: request, structuredOutput: structuredOutput)
+        let urlRequest = try makeRequest(
+            for: request,
+            structuredOutput: structuredOutput,
+            disableThinking: disableThinking
+        )
 
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
@@ -64,7 +90,8 @@ public struct AnthropicMessagesProvider: LLMProvider {
 
     private func makeRequest(
         for request: LLMRequest,
-        structuredOutput: Bool
+        structuredOutput: Bool,
+        disableThinking: Bool
     ) throws -> URLRequest {
         var urlRequest = URLRequest(url: try configuration.endpoint(path: "/v1/messages"))
         applyCommonHeaders(&urlRequest, configuration: configuration)
@@ -84,6 +111,9 @@ public struct AnthropicMessagesProvider: LLMProvider {
                 ["role": "user", "content": userPayload]
             ]
         ]
+        if disableThinking {
+            body["thinking"] = ProviderThinkingPolicy.disabledPayload
+        }
         if structuredOutput {
             body["output_config"] = LLMOutputContract.anthropicOutputConfig(for: request.task)
         }
