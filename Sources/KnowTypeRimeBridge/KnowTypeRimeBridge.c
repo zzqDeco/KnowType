@@ -233,11 +233,28 @@ struct KTBRimeSession {
     RimeSessionId session_id;
 };
 
-static pthread_mutex_t ktb_rime_init_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t ktb_rime_sync_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t ktb_rime_api_mutex_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t ktb_rime_api_mutex;
 static bool ktb_rime_initialized = false;
 static void *ktb_rime_library_handle = NULL;
 static RimeApi_stdbool *ktb_rime_api = NULL;
+
+static void ktb_rime_api_mutex_init(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&ktb_rime_api_mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
+static void ktb_rime_api_lock(void) {
+    pthread_once(&ktb_rime_api_mutex_once, ktb_rime_api_mutex_init);
+    pthread_mutex_lock(&ktb_rime_api_mutex);
+}
+
+static void ktb_rime_api_unlock(void) {
+    pthread_mutex_unlock(&ktb_rime_api_mutex);
+}
 
 #define KTB_RIME_API_HAS(api, member) \
     ktb_rime_api_has_member((api), offsetof(RimeApi_stdbool, member), sizeof((api)->member))
@@ -331,14 +348,14 @@ KTBRimeSession *ktb_rime_session_create(
         return NULL;
     }
 
-    pthread_mutex_lock(&ktb_rime_init_mutex);
+    ktb_rime_api_lock();
     void *handle = ktb_rime_library_handle;
     RimeApi_stdbool *api = ktb_rime_api;
     bool owns_new_handle = false;
     if (!handle || !api) {
         handle = dlopen(library_path, RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
-            pthread_mutex_unlock(&ktb_rime_init_mutex);
+            ktb_rime_api_unlock();
             return NULL;
         }
         owns_new_handle = true;
@@ -346,7 +363,7 @@ KTBRimeSession *ktb_rime_session_create(
         RimeGetApiFunction get_api = (RimeGetApiFunction)dlsym(handle, "rime_get_api_stdbool");
         if (!get_api) {
             dlclose(handle);
-            pthread_mutex_unlock(&ktb_rime_init_mutex);
+            ktb_rime_api_unlock();
             return NULL;
         }
         api = get_api();
@@ -357,7 +374,7 @@ KTBRimeSession *ktb_rime_session_create(
         if (owns_new_handle) {
             dlclose(handle);
         }
-        pthread_mutex_unlock(&ktb_rime_init_mutex);
+        ktb_rime_api_unlock();
         return NULL;
     }
 
@@ -385,10 +402,10 @@ KTBRimeSession *ktb_rime_session_create(
         ktb_rime_api = api;
         ktb_rime_initialized = true;
     }
-    pthread_mutex_unlock(&ktb_rime_init_mutex);
 
     RimeSessionId session_id = api->create_session();
     if (session_id == 0) {
+        ktb_rime_api_unlock();
         return NULL;
     }
     if (schema_id && schema_id[0] != '\0' && api->select_schema) {
@@ -398,8 +415,11 @@ KTBRimeSession *ktb_rime_session_create(
     KTBRimeSession *session = (KTBRimeSession *)calloc(1, sizeof(KTBRimeSession));
     if (!session) {
         api->destroy_session(session_id);
+        ktb_rime_api_unlock();
         return NULL;
     }
+    ktb_rime_api_unlock();
+
     session->library_handle = handle;
     session->api = api;
     session->session_id = session_id;
@@ -411,7 +431,9 @@ void ktb_rime_session_destroy(KTBRimeSession *session) {
         return;
     }
     if (session->api && session->session_id != 0 && session->api->destroy_session) {
+        ktb_rime_api_lock();
         session->api->destroy_session(session->session_id);
+        ktb_rime_api_unlock();
     }
     // Rime owns process-global state after initialize(). Mature IMK hosts keep
     // librime loaded until process exit; unloading on every session reset can
@@ -423,14 +445,19 @@ bool ktb_rime_process_key(KTBRimeSession *session, int keycode, int mask) {
     if (!session || !session->api || !session->api->process_key || session->session_id == 0) {
         return false;
     }
-    return session->api->process_key(session->session_id, keycode, mask);
+    ktb_rime_api_lock();
+    bool result = session->api->process_key(session->session_id, keycode, mask);
+    ktb_rime_api_unlock();
+    return result;
 }
 
 void ktb_rime_clear_composition(KTBRimeSession *session) {
     if (!session || !session->api || !session->api->clear_composition || session->session_id == 0) {
         return;
     }
+    ktb_rime_api_lock();
     session->api->clear_composition(session->session_id);
+    ktb_rime_api_unlock();
 }
 
 bool ktb_rime_commit_composition(KTBRimeSession *session) {
@@ -439,20 +466,26 @@ bool ktb_rime_commit_composition(KTBRimeSession *session) {
         !session->api->commit_composition || session->session_id == 0) {
         return false;
     }
-    return session->api->commit_composition(session->session_id);
+    ktb_rime_api_lock();
+    bool result = session->api->commit_composition(session->session_id);
+    ktb_rime_api_unlock();
+    return result;
 }
 
 char *ktb_rime_copy_commit(KTBRimeSession *session) {
     if (!session || !session->api || !session->api->get_commit || !session->api->free_commit) {
         return NULL;
     }
+    ktb_rime_api_lock();
     RimeCommit commit;
     ktb_rime_commit_init(&commit);
     if (!session->api->get_commit(session->session_id, &commit)) {
+        ktb_rime_api_unlock();
         return NULL;
     }
     char *copy = ktb_strdup(commit.text);
     session->api->free_commit(&commit);
+    ktb_rime_api_unlock();
     return copy;
 }
 
@@ -461,15 +494,18 @@ KTBRimeContextSnapshot *ktb_rime_copy_context(KTBRimeSession *session) {
         return NULL;
     }
 
+    ktb_rime_api_lock();
     RimeContext_stdbool context;
     ktb_rime_context_init(&context);
     if (!session->api->get_context(session->session_id, &context)) {
+        ktb_rime_api_unlock();
         return NULL;
     }
 
     KTBRimeContextSnapshot *snapshot = (KTBRimeContextSnapshot *)calloc(1, sizeof(KTBRimeContextSnapshot));
     if (!snapshot) {
         session->api->free_context(&context);
+        ktb_rime_api_unlock();
         return NULL;
     }
 
@@ -486,6 +522,7 @@ KTBRimeContextSnapshot *ktb_rime_copy_context(KTBRimeSession *session) {
     (void)ktb_rime_copy_current_page_candidates(snapshot, &context.menu);
 
     session->api->free_context(&context);
+    ktb_rime_api_unlock();
     return snapshot;
 }
 
@@ -506,7 +543,10 @@ bool ktb_rime_select_candidate_on_current_page(KTBRimeSession *session, size_t i
         !session->api->select_candidate_on_current_page) {
         return false;
     }
-    return session->api->select_candidate_on_current_page(session->session_id, index);
+    ktb_rime_api_lock();
+    bool result = session->api->select_candidate_on_current_page(session->session_id, index);
+    ktb_rime_api_unlock();
+    return result;
 }
 
 bool ktb_rime_select_candidate(KTBRimeSession *session, size_t index) {
@@ -515,7 +555,10 @@ bool ktb_rime_select_candidate(KTBRimeSession *session, size_t index) {
         !session->api->select_candidate) {
         return false;
     }
-    return session->api->select_candidate(session->session_id, index);
+    ktb_rime_api_lock();
+    bool result = session->api->select_candidate(session->session_id, index);
+    ktb_rime_api_unlock();
+    return result;
 }
 
 bool ktb_rime_highlight_candidate_on_current_page(KTBRimeSession *session, size_t index) {
@@ -524,7 +567,10 @@ bool ktb_rime_highlight_candidate_on_current_page(KTBRimeSession *session, size_
         !session->api->highlight_candidate_on_current_page) {
         return false;
     }
-    return session->api->highlight_candidate_on_current_page(session->session_id, index);
+    ktb_rime_api_lock();
+    bool result = session->api->highlight_candidate_on_current_page(session->session_id, index);
+    ktb_rime_api_unlock();
+    return result;
 }
 
 bool ktb_rime_change_page(KTBRimeSession *session, bool backward) {
@@ -533,7 +579,10 @@ bool ktb_rime_change_page(KTBRimeSession *session, bool backward) {
         !session->api->change_page) {
         return false;
     }
-    return session->api->change_page(session->session_id, backward);
+    ktb_rime_api_lock();
+    bool result = session->api->change_page(session->session_id, backward);
+    ktb_rime_api_unlock();
+    return result;
 }
 
 bool ktb_rime_set_option(KTBRimeSession *session, const char *option, bool value) {
@@ -543,7 +592,9 @@ bool ktb_rime_set_option(KTBRimeSession *session, const char *option, bool value
         !session->api->set_option) {
         return false;
     }
+    ktb_rime_api_lock();
     session->api->set_option(session->session_id, option, value);
+    ktb_rime_api_unlock();
     return true;
 }
 
@@ -554,7 +605,9 @@ bool ktb_rime_get_option(KTBRimeSession *session, const char *option, bool *valu
         !session->api->get_option) {
         return false;
     }
+    ktb_rime_api_lock();
     *value = session->api->get_option(session->session_id, option);
+    ktb_rime_api_unlock();
     return true;
 }
 
@@ -564,9 +617,9 @@ bool ktb_rime_sync_user_data(KTBRimeSession *session) {
         !session->api->sync_user_data) {
         return false;
     }
-    pthread_mutex_lock(&ktb_rime_sync_mutex);
+    ktb_rime_api_lock();
     bool result = session->api->sync_user_data();
-    pthread_mutex_unlock(&ktb_rime_sync_mutex);
+    ktb_rime_api_unlock();
     return result;
 }
 
@@ -574,72 +627,81 @@ char *ktb_rime_copy_user_data_dir(KTBRimeSession *session) {
     if (!session || !session->api) {
         return NULL;
     }
+    ktb_rime_api_lock();
+    char *result = NULL;
     if (KTB_RIME_API_HAS(session->api, get_user_data_dir_s) && session->api->get_user_data_dir_s) {
         char buffer[4096];
         memset(buffer, 0, sizeof(buffer));
         session->api->get_user_data_dir_s(buffer, sizeof(buffer));
         if (buffer[0] != '\0') {
-            return ktb_strdup(buffer);
+            result = ktb_strdup(buffer);
         }
     }
-    if (KTB_RIME_API_HAS(session->api, get_user_data_dir) && session->api->get_user_data_dir) {
-        return ktb_strdup(session->api->get_user_data_dir());
+    if (!result && KTB_RIME_API_HAS(session->api, get_user_data_dir) && session->api->get_user_data_dir) {
+        result = ktb_strdup(session->api->get_user_data_dir());
     }
-    return NULL;
+    ktb_rime_api_unlock();
+    return result;
 }
 
 char *ktb_rime_copy_user_data_sync_dir(KTBRimeSession *session) {
     if (!session || !session->api) {
         return NULL;
     }
+    ktb_rime_api_lock();
+    char *result = NULL;
     if (KTB_RIME_API_HAS(session->api, get_user_data_sync_dir) && session->api->get_user_data_sync_dir) {
         char buffer[4096];
         memset(buffer, 0, sizeof(buffer));
         session->api->get_user_data_sync_dir(buffer, sizeof(buffer));
         if (buffer[0] != '\0') {
-            return ktb_strdup(buffer);
+            result = ktb_strdup(buffer);
         }
     }
-    if (KTB_RIME_API_HAS(session->api, get_sync_dir_s) && session->api->get_sync_dir_s) {
+    if (!result && KTB_RIME_API_HAS(session->api, get_sync_dir_s) && session->api->get_sync_dir_s) {
         char buffer[4096];
         memset(buffer, 0, sizeof(buffer));
         session->api->get_sync_dir_s(buffer, sizeof(buffer));
         if (buffer[0] != '\0') {
-            return ktb_strdup(buffer);
+            result = ktb_strdup(buffer);
         }
     }
-    if (KTB_RIME_API_HAS(session->api, get_sync_dir) && session->api->get_sync_dir) {
-        return ktb_strdup(session->api->get_sync_dir());
+    if (!result && KTB_RIME_API_HAS(session->api, get_sync_dir) && session->api->get_sync_dir) {
+        result = ktb_strdup(session->api->get_sync_dir());
     }
-    return NULL;
+    ktb_rime_api_unlock();
+    return result;
 }
 
 char *ktb_rime_copy_current_schema(KTBRimeSession *session) {
     if (!session || !session->api || session->session_id == 0) {
         return NULL;
     }
+    ktb_rime_api_lock();
+    char *result = NULL;
     if (KTB_RIME_API_HAS(session->api, get_current_schema) &&
         session->api->get_current_schema) {
         char buffer[1024];
         memset(buffer, 0, sizeof(buffer));
         if (session->api->get_current_schema(session->session_id, buffer, sizeof(buffer)) &&
             buffer[0] != '\0') {
-            return ktb_strdup(buffer);
+            result = ktb_strdup(buffer);
         }
     }
-    if (KTB_RIME_API_HAS(session->api, get_status) &&
+    if (!result &&
+        KTB_RIME_API_HAS(session->api, get_status) &&
         KTB_RIME_API_HAS(session->api, free_status) &&
         session->api->get_status &&
         session->api->free_status) {
         RimeStatus_stdbool status;
         ktb_rime_status_init(&status);
         if (session->api->get_status(session->session_id, &status)) {
-            char *copy = ktb_strdup(status.schema_id);
+            result = ktb_strdup(status.schema_id);
             session->api->free_status(&status);
-            return copy;
         }
     }
-    return NULL;
+    ktb_rime_api_unlock();
+    return result;
 }
 
 char *ktb_rime_copy_schema_user_dict(KTBRimeSession *session, const char *schema_id) {
@@ -653,9 +715,11 @@ char *ktb_rime_copy_schema_user_dict(KTBRimeSession *session, const char *schema
         return NULL;
     }
 
+    ktb_rime_api_lock();
     RimeConfig config;
     memset(&config, 0, sizeof(config));
     if (!session->api->schema_open(schema_id, &config)) {
+        ktb_rime_api_unlock();
         return NULL;
     }
 
@@ -676,6 +740,7 @@ char *ktb_rime_copy_schema_user_dict(KTBRimeSession *session, const char *schema
     }
 
     session->api->config_close(&config);
+    ktb_rime_api_unlock();
     return result;
 }
 

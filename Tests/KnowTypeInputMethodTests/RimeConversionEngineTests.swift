@@ -1013,6 +1013,171 @@ final class RimeConversionEngineTests: XCTestCase {
         let syncCalls = await provider.syncCount
         XCTAssertEqual(syncCalls, 1)
     }
+
+    func testTransientCreateForegroundFailureRecoversOnSubsequentReset() throws {
+        let root = temporaryDirectory(name: "rime-transient-failure-recovery")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-librime.dylib"),
+            sharedDataURL: root.appendingPathComponent("share", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user", isDirectory: true),
+            logURL: root.appendingPathComponent("logs", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var attempts = 0
+        nonisolated(unsafe) var destroyedTags: [Int] = []
+
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { _ in
+                lock.lock()
+                defer { lock.unlock() }
+                attempts += 1
+                if attempts == 1 {
+                    return nil
+                }
+                return OpaquePointer(bitPattern: 42)
+            },
+            destroy: { pointer in
+                lock.lock()
+                defer { lock.unlock() }
+                destroyedTags.append(Int(bitPattern: pointer))
+            }
+        ) {
+            var engine = RimeConversionEngine(configuration: configuration)
+            // First attempt fails transiently.
+            XCTAssertTrue(engine.process(.text("n")).handled)
+            XCTAssertFalse(engine.isNativeActive)
+            XCTAssertEqual(attempts, 1)
+
+            // Subsequent session after reset retries and recovers instead of staying bricked.
+            engine.reset()
+            let creation = NativeRimeSession.createForeground(configuration: configuration)
+            guard case .created(let recoveredSession) = creation else {
+                XCTFail("Expected retry after transient failure to succeed")
+                return
+            }
+            _ = recoveredSession
+            XCTAssertEqual(attempts, 2)
+        }
+        XCTAssertEqual(destroyedTags, [42])
+    }
+
+    func testSpeculativePrewarmInFlightExposesCanPreemptPendingNativePrewarm() throws {
+        let root = temporaryDirectory(name: "rime-prewarm-in-flight-flag")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing-librime.dylib"),
+            sharedDataURL: root.appendingPathComponent("share", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user", isDirectory: true),
+            logURL: root.appendingPathComponent("logs", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let prewarmEntered = DispatchSemaphore(value: 0)
+        let releasePrewarm = DispatchSemaphore(value: 0)
+        let prewarmFinished = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        nonisolated(unsafe) var destroyedTags: [Int] = []
+
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { _ in
+                prewarmEntered.signal()
+                releasePrewarm.wait()
+                return OpaquePointer(bitPattern: 77)
+            },
+            destroy: { pointer in
+                lock.lock()
+                defer { lock.unlock() }
+                destroyedTags.append(Int(bitPattern: pointer))
+            }
+        ) {
+            DispatchQueue.global(qos: .utility).async {
+                _ = NativeRimeSession.prewarm(configuration: configuration)
+                prewarmFinished.signal()
+            }
+            XCTAssertEqual(prewarmEntered.wait(timeout: .now() + 2), .success)
+
+            var engine = RimeConversionEngine(configuration: configuration)
+            XCTAssertTrue(NativeRimeSession.isSpeculativePrewarmInFlight)
+            XCTAssertTrue(engine.canPreemptPendingNativePrewarm)
+            XCTAssertTrue(engine.process(.text("n")).handled)
+            XCTAssertFalse(engine.isNativeActive)
+            XCTAssertTrue(engine.canPreemptPendingNativePrewarm)
+
+            releasePrewarm.signal()
+            XCTAssertEqual(prewarmFinished.wait(timeout: .now() + 2), .success)
+
+            // Even after background prewarm completes before the next keystroke,
+            // canPreemptPendingNativePrewarm stays true so Space claims the cached session.
+            XCTAssertFalse(NativeRimeSession.isSpeculativePrewarmInFlight)
+            XCTAssertTrue(NativeRimeSession.hasPrewarmedSession(for: configuration))
+            XCTAssertTrue(engine.canPreemptPendingNativePrewarm)
+        }
+        XCTAssertEqual(destroyedTags, [77])
+    }
+
+    func testConversionSnapshotSuggestionResponseSkipsWriteOnlyProtectedRanges() throws {
+        let snapshot = ConversionEngineSnapshot(
+            rawInput: "api",
+            preedit: "api",
+            candidates: [
+                ConversionEngineCandidate(text: "https://example.com/api_v1", index: 0, source: "rime-native"),
+                ConversionEngineCandidate(text: "camelCaseToken", index: 1, source: "rime-native")
+            ],
+            engineName: "rime-native"
+        )
+
+        let response = try XCTUnwrap(snapshot.suggestionResponse(originalRawInput: "api"))
+
+        XCTAssertEqual(response.prefixCandidates.count, 2)
+        XCTAssertTrue(response.prefixCandidates.allSatisfy { $0.protectedRanges.isEmpty })
+    }
+
+    func testRimeBridgeUsesRecursiveAPIMutexAndSerializesConcurrentTypingAndSync() throws {
+        let bridgeURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/KnowTypeRimeBridge/KnowTypeRimeBridge.c")
+        let bridgeSource = try String(contentsOf: bridgeURL, encoding: .utf8)
+        XCTAssertTrue(bridgeSource.contains("PTHREAD_MUTEX_RECURSIVE"))
+        XCTAssertTrue(bridgeSource.contains("ktb_rime_api_lock()"))
+        XCTAssertFalse(bridgeSource.contains("ktb_rime_sync_mutex"))
+
+        let environment = ["KNOWTYPE_RIME_ENABLED": "1"]
+        guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
+            throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
+        }
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-rime-mutex-\(UUID().uuidString)", isDirectory: true)
+        configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
+        configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
+
+        guard let typingSession = NativeRimeSession(configuration: configuration),
+              let syncSession = NativeRimeSession(configuration: configuration) else {
+            throw XCTSkip("librime could not create native sessions")
+        }
+
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<25 {
+                _ = typingSession.process(.text("n"))
+                _ = typingSession.process(.text("i"))
+                _ = typingSession.process(.space)
+                typingSession.reset()
+            }
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            for _ in 0..<3 {
+                _ = syncSession.syncUserData()
+            }
+            group.leave()
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
+    }
 }
 
 private func temporaryDirectory(name: String) -> URL {

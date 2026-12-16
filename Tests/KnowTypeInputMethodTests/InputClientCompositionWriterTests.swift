@@ -209,7 +209,7 @@ final class InputClientCompositionWriterTests: XCTestCase {
         XCTAssertEqual(client.markedTextWrites.map(\.text), ["、"])
     }
 
-    func testInsertClearsOwnedMarkedTextBeforeInsert() {
+    func testInsertAtomicallyReplacesInlineMarkedTextWithoutPreClear() {
         let writer = InputClientCompositionWriter(compatibilityPolicy: InputClientCompatibilityPolicy(userDefaults: nil))
         let client = WriteClient()
         let activeState = InputClientCompositionWriteState(
@@ -233,13 +233,44 @@ final class InputClientCompositionWriterTests: XCTestCase {
             reason: "commit"
         )
 
-        XCTAssertEqual(client.writeEventKinds, ["markedText", "markedText", "insertText"])
-        XCTAssertEqual(client.markedTextWrites[1].text, "")
+        XCTAssertEqual(client.writeEventKinds, ["markedText", "insertText"])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["ni"])
         XCTAssertEqual(client.insertTextWrites.last?.text, "你")
         XCTAssertEqual(
             client.insertTextWrites.last?.replacementRange,
             InputClientWriteCoordinator.noOwnedReplacementRange
         )
+        // Ownership was released on insert so a subsequent lifecycle clear does not emit setMarkedText("").
+        XCTAssertFalse(writer.clearOwnedMarkedTextIfNeeded(client: client, state: activeState))
+    }
+
+    func testInsertClearsPlaceholderMarkedTextBeforeInsert() {
+        let writer = InputClientCompositionWriter(compatibilityPolicy: InputClientCompatibilityPolicy(userDefaults: nil))
+        let client = WriteClient(bundleIdentifier: "com.apple.Terminal")
+        let activeState = InputClientCompositionWriteState(
+            compositionID: 19,
+            rawLength: 2,
+            inputModeState: .init(),
+            hasActiveComposition: true
+        )
+
+        XCTAssertTrue(
+            writer.refreshComposition(
+                client: client,
+                state: activeState,
+                markedDisplayText: "ni"
+            )
+        )
+        writer.insertText(
+            "你",
+            client: client,
+            state: activeState,
+            reason: "commit"
+        )
+
+        XCTAssertEqual(client.writeEventKinds, ["markedText", "markedText", "insertText"])
+        XCTAssertEqual(client.markedTextWrites.map(\.text), ["\u{3000}", ""])
+        XCTAssertEqual(client.insertTextWrites.last?.text, "你")
     }
 
     func testIdleAsciiPassthroughUsesAsciiModeWithoutWriting() {

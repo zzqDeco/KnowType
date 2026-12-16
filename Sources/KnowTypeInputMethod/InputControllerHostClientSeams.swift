@@ -133,6 +133,7 @@ protocol InputControllerUserSelectionHistoryPersisting: AnyObject, Sendable {
 extension UserSelectionHistoryPersistence: InputControllerUserSelectionHistoryPersisting {}
 
 #if canImport(InputMethodKit)
+import AppKit
 @preconcurrency import InputMethodKit
 
 final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked Sendable {
@@ -144,6 +145,18 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
 
     var bundleIdentifier: String? {
         client.bundleIdentifier()
+    }
+
+    var processIdentifier: pid_t? {
+        guard let bundleID = bundleIdentifier, !bundleID.isEmpty else {
+            return nil
+        }
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.bundleIdentifier == bundleID {
+            return frontmost.processIdentifier
+        }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        return (running.first(where: \.isActive) ?? running.first)?.processIdentifier
     }
 
     var feedbackTrackingID: ObjectIdentifier {

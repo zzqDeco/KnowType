@@ -8,34 +8,10 @@ struct InputHostCursorSnapshot: Sendable, Equatable {
     var markedRange: NSRange?
     var hostIdentity: ObjectIdentifier?
     var bundleIdentifier: String?
-}
 
-enum SymbolCompositionCommitPolicy: Sendable, Equatable {
-    case selectedCandidate
-}
-
-enum SymbolCompositionCancelPolicy: Sendable, Equatable {
-    case discardSymbolOnly
-}
-
-enum SymbolCompositionFocusPolicy: Sendable, Equatable {
-    case commitSelected
-}
-
-enum SymbolCompositionShortcutPolicy: Sendable, Equatable {
-    case cancelThenPassThrough
-}
-
-enum SymbolCompositionFallthroughPolicy: Sendable, Equatable {
-    case commitThenReplay
-}
-
-struct SymbolCompositionPolicies: Sendable, Equatable {
-    var commit: SymbolCompositionCommitPolicy = .selectedCandidate
-    var cancel: SymbolCompositionCancelPolicy = .discardSymbolOnly
-    var focus: SymbolCompositionFocusPolicy = .commitSelected
-    var shortcut: SymbolCompositionShortcutPolicy = .cancelThenPassThrough
-    var fallthroughPolicy: SymbolCompositionFallthroughPolicy = .commitThenReplay
+    func matchesHostFocus(_ other: InputHostCursorSnapshot) -> Bool {
+        hostIdentity == other.hostIdentity && bundleIdentifier == other.bundleIdentifier
+    }
 }
 
 enum SymbolCompositionPresentationCarrier: Sendable, Equatable {
@@ -57,7 +33,6 @@ struct SymbolComposition: Sendable, Equatable {
     var revision: Int
     let pageSize: Int
     let hostCursorSnapshot: InputHostCursorSnapshot
-    let policies: SymbolCompositionPolicies
     var presentation: SymbolCompositionPresentation?
 
     var selectedCandidate: InputSymbolCandidate? {
@@ -145,11 +120,16 @@ enum SymbolCompositionTransitionPlan: Sendable, Equatable {
 ///   `@MainActor` closures without forcing `@MainActor` isolation onto synchronous IMK entry points.
 final class InputActiveSessionRuntime: @unchecked Sendable {
     private let textRuntime: InputCompositionStateRuntime
+    private let assertOnSessionConflict: Bool
     private var symbolComposition: SymbolComposition?
     private var nextCompositionID: Int
 
-    init(textRuntime: InputCompositionStateRuntime = InputCompositionStateRuntime()) {
+    init(
+        textRuntime: InputCompositionStateRuntime = InputCompositionStateRuntime(),
+        assertOnSessionConflict: Bool = true
+    ) {
         self.textRuntime = textRuntime
+        self.assertOnSessionConflict = assertOnSessionConflict
         self.nextCompositionID = textRuntime.currentSnapshot().compositionID
     }
 
@@ -191,7 +171,7 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
 
     @discardableResult
     func beginTextCompositionIfNeeded() -> InputCompositionBeginResult {
-        precondition(symbolComposition == nil, "Cannot begin text while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot begin text while a symbol composition is active.")
         let snapshot = textRuntime.currentSnapshot()
         guard !snapshot.hasActiveTextComposition else {
             return InputCompositionBeginResult(didBegin: false, snapshot: snapshot)
@@ -202,31 +182,31 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
 
     @discardableResult
     func appendText(_ text: String) -> InputCompositionStateSnapshot {
-        precondition(symbolComposition == nil, "Cannot append text while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot append text while a symbol composition is active.")
         return textRuntime.appendText(text)
     }
 
     @discardableResult
     func deleteBackward() -> InputCompositionDeleteResult {
-        precondition(symbolComposition == nil, "Cannot delete text while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot delete text while a symbol composition is active.")
         return textRuntime.deleteBackward()
     }
 
     @discardableResult
     func applySegmentCandidate(_ candidate: CorrectionCandidate) -> Bool {
-        precondition(symbolComposition == nil, "Cannot mutate text while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot mutate text while a symbol composition is active.")
         return textRuntime.applySegmentCandidate(candidate)
     }
 
     @discardableResult
     func syncRawInputFromNativeSnapshot(_ snapshot: ConversionEngineSnapshot) -> Bool {
-        precondition(symbolComposition == nil, "Cannot synchronize text while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot synchronize text while a symbol composition is active.")
         return textRuntime.syncRawInputFromNativeSnapshot(snapshot)
     }
 
     @discardableResult
     func recordNativeDeleteBackward(snapshot: ConversionEngineSnapshot) -> InputCompositionStateSnapshot {
-        precondition(symbolComposition == nil, "Cannot delete text while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot delete text while a symbol composition is active.")
         return textRuntime.recordNativeDeleteBackward(snapshot: snapshot)
     }
 
@@ -241,9 +221,19 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
 
     @discardableResult
     func incrementCompositionIDForAnchorReset() -> InputCompositionStateSnapshot {
-        precondition(symbolComposition == nil, "Cannot reset a text anchor while a symbol composition is active.")
+        clearStaleSymbolCompositionIfNeeded("Cannot reset a text anchor while a symbol composition is active.")
         nextCompositionID += 1
         return textRuntime.replaceCompositionID(nextCompositionID)
+    }
+
+    private func clearStaleSymbolCompositionIfNeeded(_ message: @autoclosure () -> String) {
+        guard symbolComposition != nil else {
+            return
+        }
+        if assertOnSessionConflict {
+            assertionFailure(message())
+        }
+        symbolComposition = nil
     }
 
     @discardableResult
@@ -251,8 +241,7 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
         trigger: String,
         candidates: [InputSymbolCandidate],
         pageSize: Int,
-        hostCursorSnapshot: InputHostCursorSnapshot,
-        policies: SymbolCompositionPolicies = SymbolCompositionPolicies()
+        hostCursorSnapshot: InputHostCursorSnapshot
     ) -> SymbolComposition? {
         guard symbolComposition == nil,
               !textRuntime.currentSnapshot().hasActiveTextComposition,
@@ -268,7 +257,6 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
             revision: 0,
             pageSize: max(1, pageSize),
             hostCursorSnapshot: hostCursorSnapshot,
-            policies: policies,
             presentation: nil
         )
         symbolComposition = composition
@@ -285,8 +273,7 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
         guard var composition = symbolComposition,
               composition.compositionID == compositionID,
               composition.revision == revision,
-              composition.hostCursorSnapshot.hostIdentity == hostCursorSnapshot.hostIdentity,
-              composition.hostCursorSnapshot.bundleIdentifier == hostCursorSnapshot.bundleIdentifier else {
+              composition.hostCursorSnapshot.matchesHostFocus(hostCursorSnapshot) else {
             return nil
         }
         composition.presentation = SymbolCompositionPresentation(
@@ -487,7 +474,7 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
                     reason: .missingClientCancel
                 )
             }
-            guard currentHostSnapshot == composition.focusValidationSnapshot else {
+            guard currentHostSnapshot.matchesHostFocus(composition.focusValidationSnapshot) else {
                 return cancelSymbolComposition(
                     composition,
                     reason: .hostContextChanged
@@ -518,19 +505,16 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
         replayIntent: InputKeyIntent?,
         reason: SymbolCompositionTransitionReason
     ) -> SymbolCompositionTransitionPlan? {
-        switch composition.policies.commit {
-        case .selectedCandidate:
-            guard let candidate = composition.selectedCandidate else {
-                return nil
-            }
-            symbolComposition = nil
-            return .commit(
-                composition: composition,
-                candidate: candidate,
-                replayIntent: replayIntent,
-                reason: reason
-            )
+        guard let candidate = composition.selectedCandidate else {
+            return nil
         }
+        symbolComposition = nil
+        return .commit(
+            composition: composition,
+            candidate: candidate,
+            replayIntent: replayIntent,
+            reason: reason
+        )
     }
 
     private func cancelSymbolComposition(
@@ -539,42 +523,33 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
         handled: Bool = true,
         reason: SymbolCompositionTransitionReason
     ) -> SymbolCompositionTransitionPlan {
-        switch composition.policies.cancel {
-        case .discardSymbolOnly:
-            symbolComposition = nil
-            return .cancel(
-                composition: composition,
-                replayIntent: replayIntent,
-                handled: handled,
-                reason: reason
-            )
-        }
+        symbolComposition = nil
+        return .cancel(
+            composition: composition,
+            replayIntent: replayIntent,
+            handled: handled,
+            reason: reason
+        )
     }
 
     private func commitSymbolCompositionForFocus(
         _ composition: SymbolComposition
     ) -> SymbolCompositionTransitionPlan? {
-        switch composition.policies.focus {
-        case .commitSelected:
-            return finishSymbolComposition(
-                composition,
-                replayIntent: nil,
-                reason: .focusCommit
-            )
-        }
+        finishSymbolComposition(
+            composition,
+            replayIntent: nil,
+            reason: .focusCommit
+        )
     }
 
     private func handleHostShortcut(
         _ composition: SymbolComposition
     ) -> SymbolCompositionTransitionPlan {
-        switch composition.policies.shortcut {
-        case .cancelThenPassThrough:
-            return cancelSymbolComposition(
-                composition,
-                handled: false,
-                reason: .hostShortcut
-            )
-        }
+        cancelSymbolComposition(
+            composition,
+            handled: false,
+            reason: .hostShortcut
+        )
     }
 
     private func fallThroughSymbolComposition(
@@ -582,14 +557,11 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
         intent: InputKeyIntent,
         reason: SymbolCompositionTransitionReason
     ) -> SymbolCompositionTransitionPlan? {
-        switch composition.policies.fallthroughPolicy {
-        case .commitThenReplay:
-            return finishSymbolComposition(
-                composition,
-                replayIntent: intent,
-                reason: reason
-            )
-        }
+        finishSymbolComposition(
+            composition,
+            replayIntent: intent,
+            reason: reason
+        )
     }
 
     private func pagedIndex(

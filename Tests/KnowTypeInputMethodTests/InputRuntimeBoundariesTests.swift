@@ -1,33 +1,60 @@
+import KnowTypeCore
 import XCTest
 @testable import KnowTypeInputMethod
 
 final class InputRuntimeBoundariesTests: XCTestCase {
-    func testInputEventBusKeepsBoundedRecentHistory() async {
-        let bus = InputEventBus(maxRecordedEvents: 4)
-
-        for compositionID in 0..<10 {
-            await bus.publish(.compositionStarted(compositionID: compositionID, rawRevision: compositionID))
-        }
-
-        let events = await bus.events()
-        XCTAssertEqual(events.count, 4)
-        XCTAssertEqual(
-            events,
-            [
-                .compositionStarted(compositionID: 6, rawRevision: 6),
-                .compositionStarted(compositionID: 7, rawRevision: 7),
-                .compositionStarted(compositionID: 8, rawRevision: 8),
-                .compositionStarted(compositionID: 9, rawRevision: 9)
-            ]
+    func testCandidatePanelPresenterForwardsAppliedAndHiddenFrames() {
+        let host = RecordingBoundaryHost()
+        let presenter = CandidatePanelPresenter(host: host)
+        var panelState = CandidatePanelState()
+        panelState.update(
+            rawInput: "ni",
+            suggestion: nil,
+            anchorRect: CGRect(x: 20, y: 40, width: 0, height: 18),
+            anchorSource: .firstRectMarkedEnd,
+            isDisplayable: true
         )
+        let visibleFrame = CandidatePanelFrame(
+            presentationGeneration: 3,
+            compositionID: 7,
+            rawRevision: 2,
+            rawLength: 2,
+            panelModel: panelState,
+            anchorSource: .firstRectMarkedEnd,
+            visibilityReason: .compositionActive
+        )
+
+        presenter.apply(visibleFrame, locale: .mixed)
+        presenter.hide(
+            reason: .escape,
+            presentationGeneration: 4,
+            compositionID: 7,
+            rawRevision: 2,
+            rawLength: 2,
+            locale: .zhCN
+        )
+
+        XCTAssertEqual(host.frames.count, 2)
+        XCTAssertTrue(host.frames[0].isVisible)
+        XCTAssertEqual(host.frames[0].presentationGeneration, 3)
+        XCTAssertEqual(host.locales[0], .mixed)
+        XCTAssertFalse(host.frames[1].isVisible)
+        XCTAssertEqual(host.frames[1].visibilityReason, .escape)
+        XCTAssertEqual(host.frames[1].presentationGeneration, 4)
+        XCTAssertEqual(host.locales[1], .zhCN)
     }
+}
 
-    func testInputEventBusCanDisableRetention() async {
-        let bus = InputEventBus(maxRecordedEvents: 0)
+private final class RecordingBoundaryHost: InputControllerHost {
+    var currentClient: InputControllerClient? { nil }
+    private(set) var frames: [CandidatePanelFrame] = []
+    private(set) var locales: [KnowTypeLocale] = []
 
-        await bus.publish(.compositionStarted(compositionID: 1, rawRevision: 1))
-
-        let events = await bus.events()
-        XCTAssertTrue(events.isEmpty)
+    func updateComposition() {}
+    func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale) {
+        frames.append(frame)
+        locales.append(locale)
     }
+    func scheduleDelayedReanchor(_: @escaping @Sendable () -> Void) {}
+    func schedulePostInsertCaretVerification(_: @escaping @Sendable () -> Void) {}
 }

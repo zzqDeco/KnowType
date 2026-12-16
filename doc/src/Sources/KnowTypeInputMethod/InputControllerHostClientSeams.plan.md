@@ -9,9 +9,10 @@ Current seams:
   `NSAttributedString` values with marked-text attributes; plain strings remain
   available only as an explicit carrier for tests or future narrow uses.
 - `InputControllerClient` covers the host text client operations used by the
-  input method: bundle id lookup, selected/marked ranges, geometry probes,
-  marked text writes, commit insertion, and an optional character-before-caret
-  query.
+  input method: bundle id and optional client `processIdentifier` lookup (used
+  to target client-PID Accessibility anchor queries before falling back to
+  `frontmostApplication`), selected/marked ranges, geometry probes, marked text
+  writes, commit insertion, and an optional character-before-caret query.
 - `InputControllerHost` covers operations owned by the IMK wrapper or AppKit host: current client lookup, fallback composition updates, ordered candidate-panel frame application, delayed main-queue candidate re-anchor scheduling, and immediate post-insert caret verification scheduling.
 - Candidate-panel visibility uses a single `applyCandidatePanelFrame(_:locale:)`
   seam. Visible, hidden, layout-impossible, and stale-update frames keep their

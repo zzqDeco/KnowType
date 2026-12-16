@@ -15,6 +15,7 @@ struct InputCommitDecisionContext: Sendable, Equatable {
     var hasActiveTextComposition: Bool
     var enablesAsyncSuggestionRefresh: Bool
     var isNativeActive: Bool
+    var canPreemptPendingNativePrewarm: Bool = false
     var selectedCandidateShouldSelectBeforeSpace: Bool
     var selectedCandidateHasNativeIndex: Bool
     var appBundleID: String?
@@ -55,13 +56,17 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
             return .finishEmptyRawCommit
         }
         if context.action == .space,
-           context.isNativeActive,
+           context.isNativeActive || context.canPreemptPendingNativePrewarm,
            !context.rawInput.isEmpty {
             if let selectedCandidate = context.selectedCandidate,
-               shouldCommitSelectedNonNativeCandidateBeforeNativeSpace(selectedCandidate) {
+               shouldCommitSelectedNonNativeCandidateBeforeNativeSpace(
+                   selectedCandidate,
+                   canPreemptPendingNativePrewarm: context.canPreemptPendingNativePrewarm
+               ) {
                 return .resolve(resultPlan(context: context))
             }
-            if let selectedCandidate = context.selectedCandidate,
+            if context.isNativeActive,
+               let selectedCandidate = context.selectedCandidate,
                context.selectedCandidateShouldSelectBeforeSpace {
                 return .selectNativeCandidateBeforeSpace(selectedCandidate)
             }
@@ -117,7 +122,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
            context.selectedCandidateShouldSelectBeforeSpace {
             return numberSelectionPlan(selection: selectedCandidate, context: context)
         }
-        if context.isNativeActive {
+        if context.isNativeActive || context.canPreemptPendingNativePrewarm {
             return .processNativeSpace
         }
         return .result(context.rawInput.isEmpty ? .noAction : .commit(context.rawInput))
@@ -396,12 +401,15 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
     }
 
     private func shouldCommitSelectedNonNativeCandidateBeforeNativeSpace(
-        _ selection: InputCandidateSelection
+        _ selection: InputCandidateSelection,
+        canPreemptPendingNativePrewarm: Bool
     ) -> Bool {
         switch selection.kind {
         case .prefixCandidate, .fullCandidate:
             return false
-        case .rawInput, .segmentCandidate, .aiRecommendation, .continuationCandidate, .symbolCandidate:
+        case .rawInput:
+            return !canPreemptPendingNativePrewarm
+        case .segmentCandidate, .aiRecommendation, .continuationCandidate, .symbolCandidate:
             return true
         }
     }

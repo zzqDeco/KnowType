@@ -157,7 +157,7 @@ final class InputLexicalCommitRuntimeTests: XCTestCase {
         runtime.flushSelectionHistory()
         runtime.cancelRefresh()
 
-        XCTAssertEqual(persistence.flushCalls, [["旧", "新"]])
+        XCTAssertTrue(persistence.flushCalls.isEmpty)
         XCTAssertEqual(profileManager.cancelCount, 1)
     }
 

@@ -14,8 +14,9 @@ between `InputControllerCoordinator` and the low-level
   a usable client is present; missing clients remain unhandled in every width.
 - It writes inline attributed preedit or commit-only attributed placeholder
   marked text.
-- It tracks KnowType-owned marked text by client id and composition id, and
-  clears only that exact ownership before commit or lifecycle cleanup.
+- It tracks KnowType-owned marked text by client id, composition id, and
+  placeholder flag, clearing placeholder marks before commit and clearing any
+  matching owned mark on lifecycle cleanup.
 - It exposes commit-only preedit display text for the candidate panel.
 - It does not own key handling, Rime snapshots, candidate ordering, AI
   recommendation state, panel anchoring, or lifecycle timing.
@@ -33,8 +34,11 @@ between `InputControllerCoordinator` and the low-level
   storing the selected symbol.
 - All replacement ranges still come from `InputClientWriteCoordinator` and use
   `{NSNotFound, NSNotFound}`.
-- Direct insert clears KnowType-owned marked text first unless the caller marks
-  the write as an idle passthrough insertion.
+- Direct insert pre-clears KnowType-owned marked text via `setMarkedText("")`
+  only for placeholder (`terminalPlaceholder`) carrier hosts; normal inline
+  hosts release local mark ownership and let `insertText(_:replacementRange:{NSNotFound, NSNotFound})`
+  atomically replace the active marked text without a redundant pre-clear IPC.
+  Idle passthrough insertions never touch marked text.
 - Missing or changed clients can release stale local ownership without sending
   a marked-text write to another host. An older composition id cannot clear a
   newer mark on the same client.

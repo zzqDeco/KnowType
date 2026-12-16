@@ -538,6 +538,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         let rowCount = CandidatePanelRenderer(locale: locale)
             .render(
                 panelState.windowState.viewModel,
+                rowList: panelState.cachedRowList,
                 selected: panelState.windowState.selection,
                 paging: panelState.windowState.paging
             )
@@ -562,6 +563,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
         let rowCount = CandidatePanelRenderer(locale: locale)
             .render(
                 windowState.viewModel,
+                rowList: panelState.cachedRowList,
                 selected: windowState.selection,
                 paging: windowState.paging
             )

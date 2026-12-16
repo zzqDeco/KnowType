@@ -23,10 +23,11 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         )
         XCTAssertEqual(runtime.recentSelectionHistory, ["方法"])
         XCTAssertEqual(persistence.recordedSelections, ["方法"])
+        XCTAssertTrue(persistence.loadedMaxEntries.isEmpty)
 
         runtime.flush()
 
-        XCTAssertEqual(persistence.flushCalls, [["方案", "方法"]])
+        XCTAssertTrue(persistence.flushCalls.isEmpty)
     }
 
     func testProtectedSelectionAndRawInputAreSkipped() {
@@ -121,10 +122,11 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         )
 
         XCTAssertEqual(runtime.recentSelectionHistory, ["二", "三"])
+        XCTAssertTrue(persistence.loadedMaxEntries.isEmpty)
 
         runtime.flush()
 
-        XCTAssertEqual(persistence.flushCalls, [["二", "三"]])
+        XCTAssertTrue(persistence.flushCalls.isEmpty)
     }
 
     func testZeroMaxEntriesDropsPersistedAndRecentHistory() {
@@ -146,8 +148,8 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
 
         runtime.flush()
 
-        XCTAssertEqual(persistence.loadedMaxEntries, [0])
-        XCTAssertEqual(persistence.flushCalls, [[]])
+        XCTAssertTrue(persistence.loadedMaxEntries.isEmpty)
+        XCTAssertTrue(persistence.flushCalls.isEmpty)
     }
 }
 

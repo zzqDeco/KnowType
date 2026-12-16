@@ -6,13 +6,17 @@ Current behavior:
 
 - validates candidate anchor rects before the panel consumes them
 - accepts zero-width caret rects when height and screen intersection are valid
+- accepts valid on-screen zero-height caret rects by supplying a fallback caret
+  height (`18` pt), while still rejecting the `CGRect.zero` sentinel,
+  non-finite rects, and offscreen rects
 - normalizes negative-width or negative-height rects before validation
-- rejects zero-height, non-finite, and offscreen rects
 - resolves anchors in this order: at most four marked/selected `firstRect`
-  requests, same-composition/app cache when its current screen is unambiguous,
-  at most four strategic IMK-inline line-height requests, throttled
-  Accessibility focused range, an otherwise valid deferred multi-screen cache,
-  and safe screen fallback
+  requests, same-composition/app/screen cache whenever that cached screen is
+  currently attached (including multi-monitor setups), at most four strategic
+  IMK-inline line-height requests, throttled Accessibility focused range
+  (querying client PID first, then matching bundle-identifier running app PIDs,
+  before falling back to `frontmostApplication`), an otherwise valid deferred
+  scoped cache, and safe screen fallback
 - converts Accessibility bounds with the menu-bar screen top before testing the converted rect against all screens
 - clamps marked and selection endpoints to valid IMK inline-session indexes and
   does not perform per-character backtracking

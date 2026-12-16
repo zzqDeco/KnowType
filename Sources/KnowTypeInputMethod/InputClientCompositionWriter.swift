@@ -33,6 +33,11 @@ final class InputClientCompositionWriter: @unchecked Sendable {
     private struct OwnedMarkedText: Equatable {
         var clientID: ObjectIdentifier
         var compositionID: Int
+        var isPlaceholder: Bool
+
+        func matches(client: InputControllerClient, compositionID: Int) -> Bool {
+            self.clientID == client.feedbackTrackingID && self.compositionID == compositionID
+        }
     }
 
     private let compatibilityPolicy: InputClientCompatibilityPolicy
@@ -89,8 +94,15 @@ final class InputClientCompositionWriter: @unchecked Sendable {
         reason: String,
         clearsOwnedMarkedText: Bool = true
     ) {
-        if clearsOwnedMarkedText {
-            clearOwnedMarkedTextIfNeeded(client: client, state: state)
+        if clearsOwnedMarkedText,
+           let client,
+           let owned = ownedMarkedText,
+           owned.matches(client: client, compositionID: state.compositionID) {
+            if owned.isPlaceholder {
+                clearMarkedText(client, state: state)
+            } else {
+                ownedMarkedText = nil
+            }
         }
         writeCoordinator.insertText(
             text,
@@ -183,7 +195,8 @@ final class InputClientCompositionWriter: @unchecked Sendable {
             client: client,
             state: state,
             reason: reason,
-            kind: mode == .commitOnlyComposition ? "setMarkedTextPlaceholder" : "setMarkedText"
+            kind: mode == .commitOnlyComposition ? "setMarkedTextPlaceholder" : "setMarkedText",
+            isPlaceholder: mode == .commitOnlyComposition
         )
         return InputClientCompositionPresentationResult(
             didWrite: true,
@@ -212,10 +225,8 @@ final class InputClientCompositionWriter: @unchecked Sendable {
         state: InputClientCompositionWriteState
     ) -> Bool {
         guard let client,
-              ownedMarkedText == OwnedMarkedText(
-                  clientID: client.feedbackTrackingID,
-                  compositionID: state.compositionID
-              ) else {
+              let owned = ownedMarkedText,
+              owned.matches(client: client, compositionID: state.compositionID) else {
             return false
         }
         clearMarkedText(client, state: state)
@@ -245,10 +256,8 @@ final class InputClientCompositionWriter: @unchecked Sendable {
             client: client,
             context: writeContext(client: client, state: state, reason: "clear_marked_text")
         )
-        if ownedMarkedText == OwnedMarkedText(
-            clientID: client.feedbackTrackingID,
-            compositionID: state.compositionID
-        ) {
+        if let owned = ownedMarkedText,
+           owned.matches(client: client, compositionID: state.compositionID) {
             ownedMarkedText = nil
         }
     }
@@ -259,7 +268,8 @@ final class InputClientCompositionWriter: @unchecked Sendable {
         client: InputControllerClient,
         state: InputClientCompositionWriteState,
         reason: String,
-        kind: String
+        kind: String,
+        isPlaceholder: Bool
     ) {
         writeCoordinator.setMarkedText(
             text,
@@ -270,7 +280,8 @@ final class InputClientCompositionWriter: @unchecked Sendable {
         )
         ownedMarkedText = OwnedMarkedText(
             clientID: client.feedbackTrackingID,
-            compositionID: state.compositionID
+            compositionID: state.compositionID,
+            isPlaceholder: isPlaceholder
         )
     }
 

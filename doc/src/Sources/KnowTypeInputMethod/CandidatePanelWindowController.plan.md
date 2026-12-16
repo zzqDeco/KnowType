@@ -7,13 +7,18 @@ be tested without opening real AppKit windows.
 
 Current behavior:
 
-- renders `CandidatePanelState` through `CandidatePanelRenderer`
+- renders `CandidatePanelState` through `CandidatePanelRenderer`, reusing
+  `state.cachedRowList` built once during `CandidatePanelState.update` instead
+  of rebuilding candidate rows again on every render pass
 - measures and lays out rendered rows through `CandidatePanelLayoutEngine` before touching AppKit views
 - updates content through `CandidatePanelContentRendering`; the AppKit implementation consumes `CandidatePanelLayoutPlan`
 - creates and drives windows through `CandidatePanelWindowOperating`; the default implementation adapts `NSPanel`
 - measures shortcut/text widths through `CandidatePanelTextMeasuring` using the same font choices as rendering
 - centralizes candidate-panel visual metrics in `CandidatePanelAppearance`
-- caches measured text widths in `CachingCandidatePanelTextMeasurer` using SHA-256 hashed keys bounded to 256 text / 64 shortcut entries (never retaining plaintext candidates) and skips identical panel presentations to avoid repeated AppKit layout work during rapid async state updates
+- caches measured text widths in `CachingCandidatePanelTextMeasurer` using
+  direct `String` / role keys bounded to 256 text / 64 shortcut entries (avoiding
+  per-keystroke SHA-256 hashing overhead) and skips identical panel presentations
+  to avoid repeated AppKit layout work during rapid async state updates
 - includes current screen geometry in the presentation cache key and only uses the fast path while the panel is still ordered visible
 - chooses horizontal layout for complete 4-6 candidate rows when they fit, otherwise switches to vertical layout
 - computes final panel size, per-row text limits, visual-above/visual-below placement, and the screen-edge-avoiding origin before rendering rows

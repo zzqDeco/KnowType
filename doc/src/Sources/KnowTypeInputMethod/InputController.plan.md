@@ -44,8 +44,9 @@ Current behavior:
   provider loading, AI recommendation runtime documents, AI context memory, and
   accepted learning/feedback writes stay lazy until real input, AI scheduling,
   or explicit maintenance occurs; Rime native session prewarm is the explicit
-  post-init performance exception, and selection history opens in no-create mode
-  and only writes after a real candidate selection
+  post-init performance exception, and production controllers keep selection
+  history in memory only (no file-backed persistence store is wired onto the IMK
+  hot path)
 - constructs the lazy default AI recommendation provider with provider-layer
   debounce disabled; IMK-side request timing is owned by
   `InputAIRecommendationRuntime`, which debounces before transport dispatch and

@@ -81,78 +81,10 @@ final class CandidatePanelPresenter: @unchecked Sendable {
     }
 }
 
-struct AIRecommendationPatch: Sendable, Equatable {
-    var requestID: UUID
-    var generation: Int
-    var compositionID: Int
-    var rawRevision: Int
-    var rawInput: String
-    var state: AIRecommendationState
-
-    func matches(
-        requestID activeRequestID: UUID?,
-        generation currentGeneration: Int,
-        compositionID currentCompositionID: Int,
-        rawRevision currentRawRevision: Int,
-        rawInput currentRawInput: String
-    ) -> Bool {
-        activeRequestID == requestID
-            && currentGeneration == generation
-            && currentCompositionID == compositionID
-            && currentRawRevision == rawRevision
-            && currentRawInput == rawInput
-    }
-}
-
 enum InputRuntimeEvent: Sendable, Equatable {
     case compositionStarted(compositionID: Int, rawRevision: Int)
     case compositionCommitted(text: String, schemaID: String, compositionID: Int)
     case candidateSelected(text: String, schemaID: String, compositionID: Int)
     case compositionEnded(reason: CandidatePanelVisibilityReason, compositionID: Int)
     case appContextChanged(bundleID: String?)
-}
-
-actor InputEventBus {
-    private let maxRecordedEvents: Int
-    private var recordedEvents: [InputRuntimeEvent] = []
-
-    init(maxRecordedEvents: Int = 256) {
-        self.maxRecordedEvents = max(0, maxRecordedEvents)
-    }
-
-    func publish(_ event: InputRuntimeEvent) {
-        guard maxRecordedEvents > 0 else {
-            return
-        }
-        recordedEvents.append(event)
-        let overflowCount = recordedEvents.count - maxRecordedEvents
-        if overflowCount > 0 {
-            recordedEvents.removeFirst(overflowCount)
-        }
-    }
-
-    func events() -> [InputRuntimeEvent] {
-        recordedEvents
-    }
-
-    func removeAll() {
-        recordedEvents.removeAll()
-    }
-}
-
-struct InputHotPathContext: Sendable, Equatable {
-    var compositionID: Int
-    var rawRevision: Int
-    var rawInput: String
-}
-
-struct InputFrame: Sendable, Equatable {
-    var markedText: String?
-    var committedText: String?
-    var candidateFrame: CandidatePanelFrame?
-    var events: [InputRuntimeEvent]
-}
-
-protocol InputHotPathRuntime {
-    func handle(_ stroke: InputKeyStroke, context: InputHotPathContext) -> InputFrame
 }

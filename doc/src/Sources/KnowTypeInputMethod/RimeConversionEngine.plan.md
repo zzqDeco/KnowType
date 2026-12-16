@@ -44,20 +44,29 @@ input.
   preedit text, candidate text, or commit text.
 - Native session creation serializes entry into the C bridge because librime
   setup and the cached API handle are process-global, and `KnowTypeRimeBridge.c`
-  protects initialization/global publication (`ktb_rime_init_mutex`) and
-  `sync_user_data` (`ktb_rime_sync_mutex`) with separate non-nested POSIX
-  mutexes. The background prewarm returns `Bool`, uses a speculative creation
-  slot, skips prewarm when foreground creation is already in progress, and
-  stores the created session pointer in a single-owner `PrewarmedSessionBox`
-  accessed only under the creation condition lock so every native session
-  pointer (`private let session: OpaquePointer`) is destroyed at most once.
-  Foreground lazy creation claims a cached prewarmed session when configurations
-  match without calling `ktb_rime_session_create` again, and does not wait
-  behind an active speculative prewarm for text/delete keys; if a first text key
-  collides with prewarm it records `prewarm_busy` and falls back to raw input
-  for that key. Commit and navigation keys with existing raw input block for a
+  serializes initialization, `sync_user_data`, and all `librime` session/context
+  API calls (`create_session`, `destroy_session`, `process_key`, `copy_context`,
+  `clear_composition`, selection/paging, options, and directory/schema queries)
+  behind a single process-wide recursive POSIX mutex (`ktb_rime_api_mutex`
+  initialized via `pthread_once`), so background `syncUserData()` cannot race
+  with active typing on the main thread. The background prewarm returns `Bool`,
+  uses a speculative creation slot, skips prewarm when foreground creation is
+  already in progress, and stores the created session pointer in a single-owner
+  `PrewarmedSessionBox` accessed only under the creation condition lock so every
+  native session pointer (`private let session: OpaquePointer`) is destroyed at
+  most once. Foreground lazy creation claims a cached prewarmed session when
+  configurations match without calling `ktb_rime_session_create` again, and does
+  not wait behind an active speculative prewarm for text/delete keys; if a first
+  text key collides with prewarm it records `prewarm_busy`, keeps
+  `canPreemptPendingNativePrewarm == true`, and falls back to raw input for that
+  key. Commit and navigation keys (including Space via
+  `InputCommitDecisionRuntime`) with existing raw input preempt and block for a
   native retry, claim the newly prewarmed session when configurations match, and
-  replay the mirrored printable ASCII raw input.
+  replay the mirrored printable ASCII raw input so real Chinese candidates commit
+  instead of raw ASCII pinyin. Transient `createForeground` failures only suppress
+  repeated retries within the current composition (`nativeSessionCreationFailedUntilReset`)
+  and clear on `reset()`, so a transient failure never permanently bricks Rime
+  for the rest of the controller lifetime.
 - Native sessions initially select the configured schema, but
   `activeSchemaID` is read back from the live Rime session through
   `get_current_schema`/status so runtime schema switches feed the correct
@@ -76,7 +85,8 @@ input.
 - Native snapshots include Rime raw input and preedit; the coordinator uses preedit as marked text and syncs raw input after partial commits.
 - Native suggestion snapshots expose current-page Rime candidates as prefix
   candidates only; they do not set `lockedPrefix` from the first unselected
-  candidate.
+  candidate and pass `protectedRanges: []` instead of running `TextProtection`
+  regexes per candidate on every keystroke.
 - Native snapshots copy only the current Rime menu page on the synchronous key path; full candidate-list iteration is intentionally absent from the bridge.
 - Default unsynced `RimeUserDBTextSnapshotProvider.userDBTextSnapshot(schemaID:)`
   reads resolve the user data/sync directories and schema dictionary name directly
