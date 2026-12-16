@@ -14,7 +14,10 @@ revisioned runtime source used by the input method.
 
 ## Behavior Notes
 
-- Missing or empty profile storage falls back to `ProviderProfileTemplates`.
+- Only an uninitialized empty profile store (`isUninitializedEmpty`, i.e.
+  `revision == 0 && profiles.isEmpty`) falls back to `ProviderProfileTemplates`;
+  an explicitly emptied store (`revision > 0 && profiles.isEmpty`) resolves to
+  `provider: nil` without resurrecting default templates.
 - `loadDefaultProviderRuntime()` stays strictly read-only: existing profiles
   apply retired-template migration in memory via
   `ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(from:)`

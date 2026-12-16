@@ -198,7 +198,7 @@ public struct ProviderRuntimeLoader: Sendable {
             let profilesFile = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(
                 from: profileStore
             )
-            let usingSeededDefaults = profilesFile.profiles.isEmpty && loadDefaultsWhenEmpty
+            let usingSeededDefaults = profilesFile.isUninitializedEmpty && loadDefaultsWhenEmpty
             let profiles = usingSeededDefaults
                 ? ProviderProfileTemplates.defaultProfiles()
                 : profilesFile.profiles

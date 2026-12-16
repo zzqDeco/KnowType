@@ -1023,8 +1023,10 @@ final class ProviderProfileTests: XCTestCase {
 
         XCTAssertThrowsError(try store.loadProfiles())
 
+        let fixedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T15:30:00Z"))
+        let expectedTimeFloor = UInt64(Int64(fixedDate.timeIntervalSince1970))
         let defaults = ProviderProfileTemplates.defaultProfiles()
-        let outcome = try store.backupCorruptFileAndReset(to: defaults, timestamp: "20261216T153000Z")
+        let outcome = try store.backupCorruptFileAndReset(to: defaults, timestamp: fixedDate)
         let backupURL = try XCTUnwrap(outcome.backupURL)
 
         XCTAssertEqual(backupURL.lastPathComponent, "providers.v2.json.corrupt.20261216T153000Z.bak")
@@ -1035,9 +1037,67 @@ final class ProviderProfileTests: XCTestCase {
 
         let reloaded = try store.loadProfiles()
         XCTAssertEqual(reloaded.schemaVersion, 2)
-        XCTAssertEqual(reloaded.revision, 1)
+        XCTAssertEqual(reloaded.revision, expectedTimeFloor)
+        XCTAssertGreaterThan(reloaded.revision, 1)
         XCTAssertEqual(reloaded.profiles, defaults)
-        XCTAssertEqual(signal.revisions, [1])
+        XCTAssertEqual(signal.revisions, [expectedTimeFloor])
+    }
+
+    func testBackupCorruptFileAndResetProducesMonotonicRevisionForExtractableAndGarbageFiles() throws {
+        let applicationSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-corrupt-monotonic-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: applicationSupport) }
+        let signal = RecordingProviderProfileRevisionSignal()
+        let directory = applicationSupport.appendingPathComponent("KnowType", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            legacyFileURL: directory.appendingPathComponent(FileProviderProfileStore.legacyFilename),
+            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
+            revisionSignal: signal
+        )
+        let fixedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T15:30:00Z"))
+        let timeFloor = UInt64(Int64(fixedDate.timeIntervalSince1970))
+        let defaults = ProviderProfileTemplates.defaultProfiles()
+
+        // 1. Totally garbage non-UTF8 bytes after normal prior revision N = 50:
+        //    timeFloor still produces a revision strictly greater than N.
+        let garbageBytes = Data([0xFF, 0xFE, 0x00, 0x42, 0x7B])
+        try garbageBytes.write(to: store.fileURL, options: [.atomic])
+        let garbageReset = try store.backupCorruptFileAndReset(to: defaults, timestamp: fixedDate)
+        XCTAssertEqual(garbageReset.file.revision, timeFloor)
+        XCTAssertGreaterThan(garbageReset.file.revision, 50)
+
+        // 2. Same-second repeated reset with minimumRevision advances strictly beyond prior reset.
+        try garbageBytes.write(to: store.fileURL, options: [.atomic])
+        let secondReset = try store.backupCorruptFileAndReset(
+            to: defaults,
+            minimumRevision: garbageReset.file.revision,
+            timestamp: fixedDate
+        )
+        XCTAssertEqual(secondReset.file.revision, timeFloor + 1)
+
+        // 3. Corrupt JSON containing an extractable revision higher than timeFloor advances beyond it.
+        let highRevision: UInt64 = timeFloor + 500_000
+        let truncatedCorruptJSON = Data("{\"schemaVersion\":2,\"revision\": \(highRevision), \"profiles\":[{".utf8)
+        try truncatedCorruptJSON.write(to: store.fileURL, options: [.atomic])
+        let extractedReset = try store.backupCorruptFileAndReset(to: defaults, timestamp: fixedDate)
+        XCTAssertEqual(extractedReset.file.revision, highRevision + 1)
+        XCTAssertEqual(try store.loadProfiles().revision, highRevision + 1)
+
+        // 4. Overflow guard throws revisionOverflow before moving the corrupt file.
+        try garbageBytes.write(to: store.fileURL, options: [.atomic])
+        XCTAssertThrowsError(
+            try store.backupCorruptFileAndReset(
+                to: defaults,
+                minimumRevision: UInt64.max,
+                timestamp: fixedDate
+            )
+        ) { error in
+            XCTAssertEqual(error as? ProviderProfileStoreError, .revisionOverflow)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), garbageBytes)
+        XCTAssertEqual(signal.revisions, [timeFloor, timeFloor + 1, highRevision + 1])
     }
 
     func testInMemorySecretStoreSupportsMutation() throws {
@@ -1197,6 +1257,31 @@ final class ProviderProfileTests: XCTestCase {
         )
 
         XCTAssertNil(loader.loadDefaultProvider())
+    }
+
+    func testRuntimeLoaderReturnsNilForExplicitlyEmptiedStoreWithNonZeroRevision() throws {
+        let uninitialized = ProviderProfilesFile()
+        let explicitlyEmptied = ProviderProfilesFile(
+            schemaVersion: ProviderProfilesFile.currentSchemaVersion,
+            revision: 3,
+            profiles: []
+        )
+        XCTAssertTrue(uninitialized.isUninitializedEmpty)
+        XCTAssertFalse(explicitlyEmptied.isUninitializedEmpty)
+
+        let loader = ProviderRuntimeLoader(
+            profileStore: StubProfileStore(result: .success(explicitlyEmptied)),
+            secretStore: DictionarySecretStore(values: [:]),
+            loadDefaultsWhenEmpty: true,
+            providerBuilder: { _ in
+                XCTFail("Provider builder must not seed defaults for an explicitly emptied store")
+                return StubProvider()
+            }
+        )
+
+        let runtime = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        XCTAssertEqual(runtime.revision, 3)
+        XCTAssertNil(runtime.provider)
     }
 
     func testRuntimeLoaderReturnsNilWhenNoDefaultProfileExists() throws {

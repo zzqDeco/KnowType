@@ -64,6 +64,10 @@ public struct ProviderProfilesFile: Codable, Sendable, Equatable {
         self.profiles = profiles
     }
 
+    public var isUninitializedEmpty: Bool {
+        revision == 0 && profiles.isEmpty
+    }
+
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case revision
@@ -243,6 +247,10 @@ private struct LegacyProviderProfilesEnvelope: Decodable {
     var schemaVersion: Int
     var revision: UInt64
     var profiles: [ProviderProfile]
+
+    public var isUninitializedEmpty: Bool {
+        revision == 0 && profiles.isEmpty
+    }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -669,17 +677,34 @@ public struct FileProviderProfileStore: ProviderProfileStore {
     @discardableResult
     public func backupCorruptFileAndReset(
         to profiles: [ProviderProfile],
-        timestamp: String = FileProviderProfileStore.backupTimestampString()
+        minimumRevision: UInt64 = 0,
+        timestamp: Date = Date()
     ) throws -> (file: ProviderProfilesFile, backupURL: URL?) {
         let result: (file: ProviderProfilesFile, backupURL: URL?) = try withFileLock(
             operation: LOCK_EX,
             createDirectory: true
         ) {
-            var backupURL: URL?
+            let corruptFileURL: URL?
             if FileManager.default.fileExists(atPath: fileURL.path) {
-                backupURL = try Self.moveCorruptFileToBackup(fileURL, timestamp: timestamp)
+                corruptFileURL = fileURL
             } else if let legacyFileURL, legacyStorageStateWithoutLock() == .configuration {
-                backupURL = try Self.moveCorruptFileToBackup(legacyFileURL, timestamp: timestamp)
+                corruptFileURL = legacyFileURL
+            } else {
+                corruptFileURL = nil
+            }
+
+            let extractedRevision = corruptFileURL
+                .flatMap { try? Data(contentsOf: $0) }
+                .map(Self.extractRevisionHint(from:)) ?? 0
+            let nextRevision = try Self.monotonicResetRevision(
+                extractedRevision: extractedRevision,
+                minimumRevision: minimumRevision,
+                timestamp: timestamp
+            )
+
+            let timestampString = Self.backupTimestampString(date: timestamp)
+            let backupURL = try corruptFileURL.map {
+                try Self.moveCorruptFileToBackup($0, timestamp: timestampString)
             }
 
             if let legacyFileURL, legacyStorageStateWithoutLock() == .tombstone {
@@ -688,7 +713,7 @@ public struct FileProviderProfileStore: ProviderProfileStore {
 
             let resetFile = ProviderProfilesFile(
                 schemaVersion: ProviderProfilesFile.currentSchemaVersion,
-                revision: 1,
+                revision: nextRevision,
                 profiles: profiles
             )
             try writeProfilesWithoutLock(resetFile)
@@ -761,6 +786,47 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(LegacyProviderProfilesPayload(profiles: profiles))
+    }
+
+    private static func extractRevisionHint(from data: Data) -> UInt64 {
+        let text = String(decoding: data, as: UTF8.self)
+        guard let regex = try? NSRegularExpression(pattern: #""revision"\s*:\s*(\d+)"#) else {
+            return 0
+        }
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        var highest: UInt64 = 0
+        for match in regex.matches(in: text, range: fullRange) {
+            guard match.numberOfRanges > 1,
+                  let valueRange = Range(match.range(at: 1), in: text),
+                  let parsed = UInt64(text[valueRange]) else {
+                continue
+            }
+            if parsed > highest {
+                highest = parsed
+            }
+        }
+        return highest
+    }
+
+    private static func monotonicResetRevision(
+        extractedRevision: UInt64,
+        minimumRevision: UInt64,
+        timestamp: Date
+    ) throws -> UInt64 {
+        let priorRevision = max(extractedRevision, minimumRevision)
+        guard priorRevision < UInt64.max else {
+            throw ProviderProfileStoreError.revisionOverflow
+        }
+        let seconds = timestamp.timeIntervalSince1970
+        let timeFloor: UInt64
+        if !seconds.isFinite || seconds < 1 {
+            timeFloor = 1
+        } else if seconds >= Double(Int64.max) {
+            timeFloor = UInt64(Int64.max)
+        } else {
+            timeFloor = UInt64(Int64(seconds))
+        }
+        return max(priorRevision + 1, timeFloor)
     }
 
     private static func moveCorruptFileToBackup(_ sourceURL: URL, timestamp: String) throws -> URL {

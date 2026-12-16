@@ -55,7 +55,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             let loaded = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(
                 from: profileStore
             )
-            if loaded.profiles.isEmpty && loadDefaultsWhenEmpty {
+            if loaded.isUninitializedEmpty && loadDefaultsWhenEmpty {
                 let defaults = ProviderProfileEditingPolicy.profileScopedSecrets(ProviderProfileTemplates.defaultProfiles())
                 resolvedFile = loaded
                 resolvedProfiles = defaults
@@ -74,7 +74,9 @@ public final class ProviderProfilesViewModel: ObservableObject {
         self.file = resolvedFile
         self.profiles = resolvedProfiles
         self.selectedProfileID = firstProfile?.id
-        self.draft = ProviderProfileDraft(profile: firstProfile ?? ProviderProfileTemplates.defaultProfile(kind: .openAIChat))
+        self.draft = ProviderProfileDraft(
+            profile: firstProfile ?? ProviderProfileTemplates.defaultProfile(kind: .openAIChat, isDefault: true)
+        )
         self.lastErrorMessage = resolvedErrorMessage
         self.persistenceBlockedError = resolvedErrorMessage.map(ProviderProfilesViewModelError.loadFailed)
         self.isPersistenceBlocked = self.persistenceBlockedError != nil
@@ -188,6 +190,8 @@ public final class ProviderProfilesViewModel: ObservableObject {
         }
 
         let baseline = file
+        var writtenSecretName: String?
+        var previousSecret: String?
         do {
             let plan = try ProviderProfileEditingPolicy.makeSavePlan(
                 draft: draft,
@@ -198,7 +202,9 @@ public final class ProviderProfilesViewModel: ObservableObject {
 
             if let newSecret = plan.secretMutation.newSecret {
                 try verifyBaselineBeforeSecretWrite(baseline)
+                previousSecret = try secretStore.secret(named: newSecret.name)
                 try secretStore.setSecret(newSecret.value, named: newSecret.name)
+                writtenSecretName = newSecret.name
             }
 
             let committedFile = try commit(plan.updatedFile, against: baseline)
@@ -213,6 +219,13 @@ public final class ProviderProfilesViewModel: ObservableObject {
             resetConnectionStatus()
             return true
         } catch {
+            if let writtenSecretName {
+                if let previousSecret {
+                    try? secretStore.setSecret(previousSecret, named: writtenSecretName)
+                } else {
+                    try? secretStore.deleteSecret(named: writtenSecretName)
+                }
+            }
             if isRevisionConflict(error) {
                 refreshAfterRevisionConflict()
             } else {
@@ -344,7 +357,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
                 from: profileStore
             )
             let resolvedProfiles: [ProviderProfile]
-            if loaded.profiles.isEmpty && loadDefaultsWhenEmpty {
+            if loaded.isUninitializedEmpty && loadDefaultsWhenEmpty {
                 resolvedProfiles = ProviderProfileEditingPolicy.profileScopedSecrets(
                     ProviderProfileTemplates.defaultProfiles()
                 )
@@ -382,15 +395,23 @@ public final class ProviderProfilesViewModel: ObservableObject {
         let defaults = ProviderProfileEditingPolicy.profileScopedSecrets(
             ProviderProfileTemplates.defaultProfiles()
         )
+        let baselineRevision = file.revision
         do {
             let resetFile: ProviderProfilesFile
             if let fileStore = profileStore as? FileProviderProfileStore {
-                let outcome = try fileStore.backupCorruptFileAndReset(to: defaults)
+                let outcome = try fileStore.backupCorruptFileAndReset(
+                    to: defaults,
+                    minimumRevision: baselineRevision
+                )
                 resetFile = outcome.file
             } else {
+                guard baselineRevision < UInt64.max else {
+                    throw ProviderProfileStoreError.revisionOverflow
+                }
+                let timeFloor = UInt64(max(1, Int64(Date().timeIntervalSince1970)))
                 let replacement = ProviderProfilesFile(
                     schemaVersion: ProviderProfilesFile.currentSchemaVersion,
-                    revision: 1,
+                    revision: max(baselineRevision + 1, timeFloor),
                     profiles: defaults
                 )
                 try profileStore.saveProfiles(replacement)
@@ -642,7 +663,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
         do {
             let currentFile = try profileStore.loadProfiles()
             file = currentFile
-            if currentFile.profiles.isEmpty && loadDefaultsWhenEmpty {
+            if currentFile.isUninitializedEmpty && loadDefaultsWhenEmpty {
                 profiles = ProviderProfileEditingPolicy.profileScopedSecrets(
                     ProviderProfileTemplates.defaultProfiles()
                 )

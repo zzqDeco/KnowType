@@ -4,7 +4,7 @@
 
 ## Responsibilities
 
-- Load provider profiles from `ProviderProfileStore`, seeding default profiles when the store is empty.
+- Load provider profiles from `ProviderProfileStore`, seeding default profiles only when `isUninitializedEmpty` (`revision == 0 && profiles.isEmpty`) and preserving explicitly emptied stores (`revision > 0 && profiles.isEmpty`) across reload, reopen, and conflict refresh.
 - Apply the provider-layer revision-aware retired-template model migration before publishing loaded profiles.
 - Use `KnowTypeProviders.ProviderProfileTemplates` so settings defaults match IMK runtime defaults.
 - Delegate draft validation, save-plan construction, stable secret naming, and transient connection-test configuration to `ProviderProfileEditingPolicy`.
@@ -13,10 +13,10 @@
 
 ## Persistence Notes
 
-- Load failures set `isPersistenceBlocked = true` and prevent mutations until recovered. Unlike the previous deadlock, the user can recover in-app via `reloadProfiles()` (after repairing the file) or `resetToDefaultProfiles()` (which backs up any corrupt `providers.v2.json` to `providers.v2.json.corrupt.<timestamp>.bak` with `0600` permissions before writing defaults).
+- Load failures set `isPersistenceBlocked = true` and prevent mutations until recovered. Unlike the previous deadlock, the user can recover in-app via `reloadProfiles()` (after repairing the file) or `resetToDefaultProfiles()` (which passes `minimumRevision: file.revision` into `backupCorruptFileAndReset`, backs up any corrupt `providers.v2.json` to `providers.v2.json.corrupt.<timestamp>.bak` with `0600` permissions, and writes defaults at a strictly monotonic revision).
 - Optimistic revision checks (`transactProfiles(expectedRevision:)`) run on mutating operations (`saveDraft`, `setDefaultProfile`, `deleteProfile`, `clearAPIKey`). UI navigation (`selectProfile`, `createProfile`) and read-only connection tests (`testDraftConnection`, `testSavedProfileConnection`) never abort or discard results due to background baseline changes.
 - On revision conflict during mutation, the ViewModel refreshes saved profiles from disk while preserving the user's current draft and surfacing a localized conflict message.
-- Saving a new API key verifies baseline freshness, writes to the stable per-profile Keychain account `knowtype.provider.<profileID>.apiKey`, commits `providers.v2.json`, and best-effort deletes any superseded unreferenced legacy secret name (such as `.credential.<UUID>`).
+- Saving a new API key verifies baseline freshness, reads the previous value at the stable per-profile Keychain account `knowtype.provider.<profileID>.apiKey`, writes the new value, commits `providers.v2.json`, and best-effort deletes any superseded unreferenced legacy secret name (such as `.credential.<UUID>`). If metadata commit fails (revision conflict or I/O error), the previous Keychain value is restored (or the newly written key is deleted if none existed previously).
 - `clearAPIKey()` explicitly removes `secretName` from the saved profile and deletes the Keychain item if unreferenced by other profiles.
 - `deleteProfile(id:)` removes a saved profile (or discards an unsaved draft), promotes the first remaining profile to default if the deleted profile was default, handles empty lists cleanly, and deletes its Keychain secret if unreferenced.
 - `testSavedProfileConnection` is strictly read-only: it validates and tests the saved profile without writing `providers.v2.json` or mutating Keychain.

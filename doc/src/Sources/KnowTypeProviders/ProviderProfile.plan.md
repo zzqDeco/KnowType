@@ -16,7 +16,10 @@
   headers, custom HTTP mapping, default status, and `secretName`.
 - `ProviderProfilesFile` schema v2 adds a monotonic `revision`. Schema-v1 files
   without that field decode as revision `0`. Unknown future schemas are rejected
-  instead of partially decoded.
+  instead of partially decoded. `isUninitializedEmpty` (`revision == 0 &&
+  profiles.isEmpty`) distinguishes a genuinely uninitialized store from a store
+  that was explicitly emptied by deleting all profiles (`revision > 0 &&
+  profiles.isEmpty`).
 - `FileProviderProfileStore` coordinates readers and writers with the
   `providers.v2.json.lock` sidecar. Read-only `loadProfiles()` opens `.lock`
   with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` (double-checked on `ENOENT`) so cold
@@ -36,10 +39,13 @@
   payload without mutating disk. The first save (`transactProfiles`) or explicit
   `migrateLegacyProfiles` copies the raw v1 bytes to `providers.legacy.json`
   (`0600`), writes `providers.v2.json` (`0600`), and removes `providers.json`.
-- `backupCorruptFileAndReset(to:timestamp:)` supports UI recovery from corrupt
-  configuration files by moving the unreadable file to
-  `<filename>.corrupt.<timestamp>.bak` (`0600`) before writing default profiles
-  and posting the new revision signal.
+- `backupCorruptFileAndReset(to:minimumRevision:timestamp:)` supports UI
+  recovery from corrupt configuration files by best-effort extracting any
+  `"revision"` integer from the corrupt bytes, computing a strictly monotonic
+  reset revision `max(max(extractedRevision, minimumRevision) + 1, timeFloor)`
+  (guarded against `UInt64.max` overflow), moving the unreadable file to
+  `<filename>.corrupt.<timestamp>.bak` (`0600`), writing default profiles, and
+  posting the new revision signal so running IMK hosts never ignore the reset.
 - `rollbackLegacyMigration` and `downgradeCanonicalProfilesForLegacyRuntime`
   remain available for `ProviderProfileStorageCommand` and install/rollback
   scripts without relying on legacy tombstones.

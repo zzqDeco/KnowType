@@ -1,4 +1,5 @@
 import Foundation
+import KnowTypeCore
 import XCTest
 @testable import KnowTypeProviders
 @testable import KnowTypeSettingsUI
@@ -1266,6 +1267,223 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.selectedProfileID, "repaired")
     }
 
+    func testSaveDraftRestoresPreviousStableSecretWhenCommitFails() throws {
+        let secretName = "knowtype.provider.work.apiKey"
+        let existing = [
+            ProviderProfile(
+                id: "work",
+                displayName: "Work",
+                kind: .openAIChat,
+                baseURL: URL(string: "https://api.openai.com")!,
+                model: "gpt-4.1-mini",
+                secretName: secretName,
+                isDefault: true
+            )
+        ]
+
+        // 1. Metadata write I/O failure restores original stable secret.
+        let ioFailingStore = SavingThrowingProfileStore(
+            file: ProviderProfilesFile(revision: 2, profiles: existing),
+            error: TestProfileStoreError(message: "disk full")
+        )
+        let ioSecrets = RecordingSecretStore(values: [secretName: "sk-original"])
+        let ioViewModel = ProviderProfilesViewModel(
+            profileStore: ioFailingStore,
+            secretStore: ioSecrets
+        )
+
+        ioViewModel.draft.baseURL = "https://gateway.example.com/v1"
+        ioViewModel.draft.apiKey = "sk-replacement"
+
+        XCTAssertFalse(ioViewModel.saveDraft())
+        XCTAssertEqual(ioViewModel.lastErrorMessage, "disk full")
+        XCTAssertEqual(try ioSecrets.secret(named: secretName), "sk-original")
+        XCTAssertEqual(ioViewModel.profiles, existing)
+
+        // 2. Revision conflict during transactProfiles restores original stable secret.
+        let remoteProfile = ProviderProfile(
+            id: "work",
+            displayName: "Work Updated Remotely",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        let conflictStore = TransactConflictProfileStore(
+            initialFile: ProviderProfilesFile(revision: 2, profiles: existing),
+            conflictingFile: ProviderProfilesFile(revision: 3, profiles: [remoteProfile])
+        )
+        let conflictSecrets = RecordingSecretStore(values: [secretName: "sk-original"])
+        let conflictViewModel = ProviderProfilesViewModel(
+            profileStore: conflictStore,
+            secretStore: conflictSecrets
+        )
+
+        conflictViewModel.draft.baseURL = "https://gateway.example.com/v1"
+        conflictViewModel.draft.apiKey = "sk-replacement"
+
+        XCTAssertFalse(conflictViewModel.saveDraft())
+        XCTAssertEqual(
+            conflictViewModel.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        XCTAssertEqual(try conflictSecrets.secret(named: secretName), "sk-original")
+        XCTAssertEqual(conflictViewModel.profiles, [remoteProfile])
+
+        // 3. New profile commit failure deletes newly written secret so no orphan remains.
+        let newStore = SavingThrowingProfileStore(
+            file: ProviderProfilesFile(),
+            error: TestProfileStoreError(message: "disk full")
+        )
+        let newSecrets = RecordingSecretStore()
+        let newViewModel = ProviderProfilesViewModel(
+            profileStore: newStore,
+            secretStore: newSecrets,
+            loadDefaultsWhenEmpty: false
+        )
+
+        newViewModel.createProfile(kind: .openAIResponses)
+        let newProfileID = newViewModel.draft.id
+        newViewModel.draft.displayName = "New OpenAI"
+        newViewModel.draft.baseURL = "https://api.openai.com"
+        newViewModel.draft.model = "gpt-4.1-mini"
+        newViewModel.draft.apiKey = "sk-new-orphan"
+        newViewModel.draft.isDefault = true
+
+        XCTAssertFalse(newViewModel.saveDraft())
+        XCTAssertNil(try newSecrets.secret(named: "knowtype.provider.\(newProfileID).apiKey"))
+        XCTAssertEqual(newSecrets.deleteSecretCalls, ["knowtype.provider.\(newProfileID).apiKey"])
+    }
+
+    func testResetToDefaultProfilesUsesMonotonicRevisionAcrossBaselineAndCorruptFile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-monotonic-reset-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let store = FileProviderProfileStore(
+            fileURL: fileURL,
+            legacyFileURL: directory.appendingPathComponent(FileProviderProfileStore.legacyFilename),
+            legacySnapshotURL: directory.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename),
+            revisionSignal: NoopRevisionSignal()
+        )
+        let existing = ProviderProfile(
+            id: "existing",
+            displayName: "Existing",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        try JSONEncoder().encode(ProviderProfilesFile(revision: 25, profiles: [existing]))
+            .write(to: fileURL, options: [.atomic])
+
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore()
+        )
+
+        // Corrupt with totally garbage bytes and recover via resetToDefaultProfiles().
+        try Data([0xFF, 0xFE, 0x00, 0x01]).write(to: fileURL, options: [.atomic])
+        XCTAssertFalse(viewModel.reloadProfiles())
+        XCTAssertTrue(viewModel.isPersistenceBlocked)
+
+        XCTAssertTrue(viewModel.resetToDefaultProfiles())
+        let firstResetRevision = try store.loadProfiles().revision
+        XCTAssertGreaterThan(firstResetRevision, 25)
+
+        // Repeated corruption + reset in the same second still strictly advances revision via baselineRevision.
+        try Data("{broken".utf8).write(to: fileURL, options: [.atomic])
+        XCTAssertFalse(viewModel.reloadProfiles())
+        XCTAssertTrue(viewModel.resetToDefaultProfiles())
+        let secondResetRevision = try store.loadProfiles().revision
+        XCTAssertGreaterThan(secondResetRevision, firstResetRevision)
+
+        // Fresh window opening a corrupt file with a high embedded revision advances past it.
+        let highRevision = secondResetRevision + 10_000
+        try Data("{\"schemaVersion\":2,\"revision\":\(highRevision),\"profiles\":[broken".utf8)
+            .write(to: fileURL, options: [.atomic])
+        let freshViewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore()
+        )
+        XCTAssertTrue(freshViewModel.isPersistenceBlocked)
+        XCTAssertTrue(freshViewModel.resetToDefaultProfiles())
+        XCTAssertEqual(try store.loadProfiles().revision, highRevision + 1)
+    }
+
+    func testDeleteLastProfileStaysEmptyAcrossReloadReopenConflictAndRuntimeLoader() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-empty-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let only = ProviderProfile(
+            id: "only",
+            displayName: "Only",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [only]
+            return updated
+        }
+
+        let secrets = InMemorySecretStore()
+        // Both windows use default loadDefaultsWhenEmpty: true.
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: secrets)
+        let viewModelB = ProviderProfilesViewModel(profileStore: storeB, secretStore: secrets)
+
+        XCTAssertTrue(viewModelA.deleteSelectedProfile())
+        XCTAssertTrue(viewModelA.profiles.isEmpty)
+        XCTAssertNil(viewModelA.selectedProfileID)
+
+        let diskAfterDelete = try storeA.loadProfiles()
+        XCTAssertEqual(diskAfterDelete.revision, 2)
+        XCTAssertTrue(diskAfterDelete.profiles.isEmpty)
+        XCTAssertFalse(diskAfterDelete.isUninitializedEmpty)
+
+        // Reloading stays empty (does NOT resurrect the 6 default templates).
+        XCTAssertTrue(viewModelA.reloadProfiles())
+        XCTAssertTrue(viewModelA.profiles.isEmpty)
+        XCTAssertNil(viewModelA.selectedProfileID)
+
+        // Reopening Settings stays empty.
+        let reopened = ProviderProfilesViewModel(profileStore: storeA, secretStore: secrets)
+        XCTAssertTrue(reopened.profiles.isEmpty)
+        XCTAssertNil(reopened.selectedProfileID)
+
+        // Stale save in Window B refreshes to empty rather than resurrecting defaults.
+        viewModelB.draft.displayName = "Stale Edit"
+        XCTAssertFalse(viewModelB.saveDraft())
+        XCTAssertEqual(
+            viewModelB.lastErrorMessage,
+            ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        )
+        XCTAssertTrue(viewModelB.profiles.isEmpty)
+
+        // ProviderRuntimeLoader returns provider: nil instead of activating seeded 127.0.0.1:8317.
+        let runtimeLoader = ProviderRuntimeLoader(
+            profileStore: storeA,
+            secretStore: secrets,
+            providerBuilder: { _ in
+                XCTFail("Runtime loader must not build a seeded default provider after deleting the last profile")
+                return UnexpectedStubProvider()
+            }
+        )
+        let runtime = try XCTUnwrap(runtimeLoader.loadDefaultProviderRuntime())
+        XCTAssertEqual(runtime.revision, 2)
+        XCTAssertNil(runtime.provider)
+    }
+
     func testSaveRejectsRemovingOnlyDefaultProfile() throws {
         let existing = [
             ProviderProfileTemplates.defaultProfile(kind: .openAIChat, isDefault: true),
@@ -2309,6 +2527,48 @@ private final class RecordingSecretStore: SecretStore, @unchecked Sendable {
             throw deleteError
         }
         values.removeValue(forKey: name)
+    }
+}
+
+private final class TransactConflictProfileStore: ProviderProfileStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentFile: ProviderProfilesFile
+    private let conflictingFile: ProviderProfilesFile
+
+    init(initialFile: ProviderProfilesFile, conflictingFile: ProviderProfilesFile) {
+        self.currentFile = initialFile
+        self.conflictingFile = conflictingFile
+    }
+
+    func loadProfiles() throws -> ProviderProfilesFile {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentFile
+    }
+
+    func saveProfiles(_ profiles: ProviderProfilesFile) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        currentFile = profiles
+    }
+
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
+    ) throws -> ProviderProfilesFile {
+        lock.lock()
+        currentFile = conflictingFile
+        let actual = conflictingFile.revision
+        lock.unlock()
+        throw ProviderProfileStoreError.revisionConflict(expected: expectedRevision, actual: actual)
+    }
+}
+
+private struct UnexpectedStubProvider: LLMProvider {
+    let providerName = "unexpected"
+
+    func complete(_ request: LLMRequest) async throws -> LLMResponse {
+        LLMResponse(candidates: [])
     }
 }
 
