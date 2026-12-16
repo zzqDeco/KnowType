@@ -383,6 +383,67 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         XCTAssertEqual(countAfterFileChange, 2)
     }
 
+    func testUserDBReplacementWithIdenticalMtimeReparsesWhenSizeOrInodeChanges() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let userDBURL = directory.appendingPathComponent("pinyin_simp.userdb.txt")
+        let fixedMtime = Date(timeIntervalSince1970: 1_700_000_000)
+        try Data("初始词\tchu shi ci\t12\n".utf8).write(to: userDBURL)
+        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: userDBURL.path)
+
+        let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let store = LexicalProfileStore(
+            jsonURL: directory.appendingPathComponent("lexical-profile.json"),
+            markdownURL: markdownURL
+        )
+        let fileProvider = FileBackedRimeUserDBTextSnapshotProvider(fileURL: userDBURL)
+        let runtime = LexicalProfileRuntime(
+            store: store,
+            rimeMaintenanceService: fileProvider,
+            acceptedLearningProvider: nil,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            refreshGate: LexicalProfileRefreshGate()
+        )
+        defer { runtime.cancelRefresh() }
+
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["第一轮"], selectionHistory: [])
+        let firstDone = await waitUntil {
+            (try? String(contentsOf: markdownURL, encoding: .utf8).contains("初始词")) == true
+        }
+        XCTAssertTrue(firstDone)
+        let count1 = await fileProvider.requestCount
+        XCTAssertEqual(count1, 1)
+
+        // Atomically replace file (new inode + new size) while preserving the EXACT same mtime.
+        try Data("同时间戳新词条目\ttong shi jian chuo xin ci\t40\n".utf8).write(to: userDBURL, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: userDBURL.path)
+
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["第二轮"], selectionHistory: [])
+        let secondDone = await waitUntil {
+            guard let text = try? String(contentsOf: markdownURL, encoding: .utf8) else { return false }
+            return text.contains("同时间戳新词条目") && !text.contains("初始词")
+        }
+        XCTAssertTrue(secondDone)
+        let count2 = await fileProvider.requestCount
+        XCTAssertEqual(count2, 2)
+
+        // Rewrite in place (same inode, different size) while preserving the EXACT same mtime.
+        let handle = try FileHandle(forWritingTo: userDBURL)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data("原位改写词条\tyuan wei gai xie\t55\n".utf8))
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: userDBURL.path)
+
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["第三轮"], selectionHistory: [])
+        let thirdDone = await waitUntil {
+            guard let text = try? String(contentsOf: markdownURL, encoding: .utf8) else { return false }
+            return text.contains("原位改写词条") && !text.contains("同时间戳新词条目")
+        }
+        XCTAssertTrue(thirdDone)
+        let count3 = await fileProvider.requestCount
+        XCTAssertEqual(count3, 3)
+    }
+
     func testCancelRefreshClearsSummaryReadyContext() async throws {
         let directory = temporaryDirectory()
         let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")

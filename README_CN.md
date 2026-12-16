@@ -296,8 +296,9 @@ provider 请求；canonical lexical profile JSON 位于
 可以用 `./scripts/accepted-learning.sh status`、`rebuild` 或 `clear --yes`
 查看、重建或删除 accepted-AI learning/feedback 数据。`rebuild` 会跳过损坏的
 JSONL 行、重写有效滑窗记录并输出跳过计数告警；显式确认的 `clear --yes` 会
-删除 accepted-AI learning 与 feedback 文件，从 `lexical-profile.json` 移除
-accepted-AI 数据并干净地重新生成（或移除）`LEXICAL_PROFILE.md`，且不会删除
+删除 accepted-AI learning 与 feedback 文件，并一并移除派生的词汇画像缓存
+（`lexical-profile.json` 与 `LEXICAL_PROFILE.md`，后续打字会按 Rime userdb
+自动重建），确保历史或已淘汰的 accepted-AI 提交不会残留，且不会删除
 Rime、provider、Keychain、ENV 或 CORRECTION 数据。
 已提交的 Context Digest 事件会先以 JSONL 保存在本机
 `~/.knowtype/events/`。事件文本字段最多保留 2048 个 Unicode scalar；raw input

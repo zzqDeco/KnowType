@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct AIAcceptedLearningMaintenanceStatus: Codable, Equatable, Sendable {
@@ -400,9 +401,6 @@ public struct AIAcceptedLearningMaintenance {
         }
 
         try withAcceptedLearningFileLock(lockURL: lockURL, fileManager: fileManager) {
-            let currentRecords = loadRecords().records
-            let acceptedCommitTexts = acceptedCommitTextVariants(from: currentRecords)
-
             try removeIfExists(historyURL)
             try removeIfExists(summaryURL)
             try removeIfExists(mirrorURL)
@@ -423,7 +421,7 @@ public struct AIAcceptedLearningMaintenance {
                 try atomicWrite(clearMarkerPayload(), to: feedbackClearMarkerURL)
             }
 
-            try cleanLexicalProfile(acceptedCommitTexts: acceptedCommitTexts)
+            try removeDerivedLexicalProfileCache()
         }
         return status(action: "cleared")
     }
@@ -526,60 +524,36 @@ public struct AIAcceptedLearningMaintenance {
         return false
     }
 
-    private func cleanLexicalProfile(acceptedCommitTexts: Set<String>) throws {
+    private func removeDerivedLexicalProfileCache() throws {
         let lexicalLockURL = lexicalProfileLockURL(
             jsonURL: lexicalJSONURL,
             markdownURL: lexicalMarkdownURL
         )
-        let hasLexicalFiles = fileManager.fileExists(atPath: lexicalJSONURL.path)
-            || fileManager.fileExists(atPath: lexicalMarkdownURL.path)
+        let hasLexicalFiles = pathExistsOrIsSymlink(lexicalJSONURL)
+            || pathExistsOrIsSymlink(lexicalMarkdownURL)
         guard hasLexicalFiles else { return }
 
         try withLexicalProfileFileLock(lockURL: lexicalLockURL, fileManager: fileManager) {
-            guard fileManager.fileExists(atPath: lexicalJSONURL.path),
-                  let data = try? Data(contentsOf: lexicalJSONURL),
-                  let profile = decodePersistentLexicalProfile(from: data) else {
-                // Derived cache is missing or unreadable: simply remove it so the next
-                // lexical profile refresh regenerates it cleanly without accepted-AI data.
+            var firstError: (any Swift.Error)?
+            do {
                 try removeIfExists(lexicalJSONURL)
+            } catch {
+                firstError = error
+            }
+            do {
                 try removeIfExists(lexicalMarkdownURL)
-                return
+            } catch {
+                if firstError == nil { firstError = error }
             }
-
-            let remainingTerms = profile.lexicalContext.terms.filter { $0.source != "accepted-ai" }
-            let remainingCommits = profile.lexicalContext.recentCommits.filter { commit in
-                !acceptedCommitTexts.contains(normalizedCommitText(commit))
+            if let firstError {
+                throw firstError
             }
-            let remainingSources = profile.lexicalContext.sourceSummary.filter {
-                !$0.hasPrefix("accepted-ai")
-            }
-            let cleanedContext = LexicalContextSnapshot(
-                terms: remainingTerms,
-                recentCommits: remainingCommits,
-                toneProfile: profile.lexicalContext.toneProfile,
-                sourceSummary: remainingSources
-            )
-            if cleanedContext.isEmpty {
-                try removeIfExists(lexicalJSONURL)
-                try removeIfExists(lexicalMarkdownURL)
-                return
-            }
-            let cleanedProfile = PersistentLexicalProfile(
-                generatedAt: Date(),
-                schemaID: profile.schemaID,
-                rimeSnapshotPath: profile.rimeSnapshotPath,
-                rimeSnapshotModifiedAt: profile.rimeSnapshotModifiedAt,
-                lexicalContext: cleanedContext
-            )
-            try atomicWrite(encode(cleanedProfile), to: lexicalJSONURL)
-            try atomicWrite(Data(cleanedContext.markdown.utf8), to: lexicalMarkdownURL)
         }
     }
 
-    private func decodePersistentLexicalProfile(from data: Data) -> PersistentLexicalProfile? {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(PersistentLexicalProfile.self, from: data)
+    private func pathExistsOrIsSymlink(_ url: URL) -> Bool {
+        var metadata = stat()
+        return url.path.withCString { lstat($0, &metadata) } == 0
     }
 
     private func encode<T: Encodable>(_ value: T) throws -> Data {
@@ -618,29 +592,18 @@ public struct AIAcceptedLearningMaintenance {
     }
 
     private func removeIfExists(_ url: URL) throws {
-        guard fileManager.fileExists(atPath: url.path) else { return }
-        try fileManager.removeItem(at: url)
+        do {
+            try fileManager.removeItem(at: url)
+        } catch {
+            if isStorageNoSuchFileError(error) {
+                return
+            }
+            throw error
+        }
     }
 
     private func clearMarkerPayload() throws -> Data {
         try encode(ClearMarker(clearedAt: dateString(Date())))
-    }
-
-    private func acceptedCommitTextVariants(from records: [AIAcceptedLearningRecord]) -> Set<String> {
-        Set(
-            records.flatMap { record in
-                let clean = normalizedCommitText(record.acceptedText)
-                guard !clean.isEmpty else { return [String]() }
-                if clean.count <= 48 { return [clean] }
-                return [clean, String(clean.prefix(48)) + "..."]
-            }
-        )
-    }
-
-    private func normalizedCommitText(_ text: String) -> String {
-        text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     }
 
     private func modificationDateString(_ url: URL) -> String? {

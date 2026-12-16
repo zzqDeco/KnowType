@@ -973,11 +973,11 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
   and feedback history, summary, mirror, and any legacy evicted-commits files,
   writes clear markers (`accepted-ai-learning.clear.json` /
   `accepted-ai-feedback.clear.json`) so running stores drop cached entries
-  immediately, strips `accepted-ai` terms/commits/sources from a valid
-  `lexical-profile.json` and regenerates `LEXICAL_PROFILE.md` cleanly (or
-  removes the derived lexical profile cache files when canonical JSON is
-  missing, unreadable, or empty after stripping), and never deletes ENV,
-  CORRECTION, provider profiles, Keychain secrets, or Rime userdb
+  immediately, removes the derived lexical profile cache files
+  (`lexical-profile.json` and `LEXICAL_PROFILE.md`, which regenerate naturally
+  from Rime userdb on subsequent typing) so neither retained nor previously
+  evicted accepted-AI commits survive a clear or retried clear, and never
+  deletes ENV, CORRECTION, provider profiles, Keychain secrets, or Rime userdb
 - runtime and maintenance writes use a shared lock file so rebuild, clear, and
   accepted-record appends do not publish stale summaries across processes
 - runtime snapshot reads observe the clear marker via `stat` metadata before

@@ -226,11 +226,11 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   corrupt-line counts; `rebuild` fails open by skipping undecodable JSONL rows,
   rewriting bounded valid rows to self-heal, and reporting skipped-line warnings;
   confirmed `clear --yes` removes accepted-learning and feedback files (plus any
-  legacy evicted-commits file), writes clear markers for live stores, strips
-  `accepted-ai` entries from valid `lexical-profile.json` and regenerates
-  `LEXICAL_PROFILE.md` (or removes derived lexical profile cache files cleanly
-  when canonical JSON is missing, unreadable, or empty), and never touches Rime,
-  provider profiles, Keychain, `ENV.md`, or `CORRECTION.md`.
+  legacy evicted-commits file), writes clear markers for live stores, removes
+  the derived lexical profile cache files (`lexical-profile.json` and
+  `LEXICAL_PROFILE.md`, which regenerate from Rime userdb on subsequent typing)
+  so no retained or evicted accepted-AI commits can survive, and never touches
+  Rime, provider profiles, Keychain, `ENV.md`, or `CORRECTION.md`.
 - `ProviderRequestGate` is the single provider failure/cooldown coordinator
   (replacing the redundant `AIHealthMonitor`). Single-flight concurrency and
   retryable cooldowns are isolated per `(identityHash, lane)` (`.interactive`

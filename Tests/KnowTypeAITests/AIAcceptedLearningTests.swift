@@ -393,6 +393,7 @@ final class AIAcceptedLearningTests: XCTestCase {
                 LexicalContextTerm(text: "长期高频", score: 0.9, source: "rime-userdb")
             ],
             recentCommits: [
+                "EvictedAICommit 被淘汰的提交",
                 "RetainedAICommitTwo 保留提交二",
                 "普通传统输入提交"
             ],
@@ -429,11 +430,12 @@ final class AIAcceptedLearningTests: XCTestCase {
         XCTAssertEqual(rebuiltStatus.summary.acceptedCount, 1)
         XCTAssertTrue(rebuiltStatus.summary.isCurrentWithHistory)
 
-        _ = try maintenance.clear(confirm: true)
-        let scrubbedMarkdown = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertFalse(scrubbedMarkdown.contains("RetainedAICommitTwo 保留提交二"))
-        XCTAssertFalse(scrubbedMarkdown.contains("accepted-ai"))
-        XCTAssertTrue(scrubbedMarkdown.contains("普通传统输入提交"))
+        let clearedStatus = try maintenance.clear(confirm: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(clearedStatus.lexicalProfile.jsonExists)
+        XCTAssertFalse(clearedStatus.lexicalProfile.markdownExists)
+        XCTAssertFalse(clearedStatus.lexicalProfile.containsAcceptedAISummary)
     }
 
     func testDelayedSummaryRebuildReloadsCompactedHistoryFromConcurrentStore() async throws {

@@ -289,29 +289,22 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                         )
                     )
                     let currentStamp = UserDBFileStamp.read(at: snapshot.fileURL)
-                    if let cached = cachedParse,
-                       cached.schemaID == activeContext.schemaID,
-                       cached.fileURL == snapshot.fileURL,
-                       let snapshotModifiedAtValue = snapshot.modifiedAt,
-                       cached.modifiedAt == snapshotModifiedAtValue {
-                        terms = cached.terms
-                    } else {
-                        terms = parser.parse(snapshot)
-                        diagnosticSink.record(
-                            AIRecommendationDiagnosticEvent(
-                                stage: .rimeUserDBParse,
-                                candidateCount: terms.count,
-                                reason: "schema=\(snapshot.schemaID)"
-                            )
+                    terms = parser.parse(snapshot)
+                    diagnosticSink.record(
+                        AIRecommendationDiagnosticEvent(
+                            stage: .rimeUserDBParse,
+                            candidateCount: terms.count,
+                            reason: "schema=\(snapshot.schemaID)"
                         )
-                    }
+                    )
+                    let postParseStamp = UserDBFileStamp.read(at: snapshot.fileURL)
                     snapshotURL = snapshot.fileURL
                     snapshotModifiedAt = snapshot.modifiedAt
                     self.storeCachedUserDBParse(
                         CachedUserDBParse(
                             schemaID: activeContext.schemaID,
                             fileURL: snapshotURL,
-                            fileStamp: currentStamp,
+                            fileStamp: currentStamp == postParseStamp ? currentStamp : nil,
                             modifiedAt: snapshotModifiedAt,
                             terms: terms
                         )

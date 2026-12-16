@@ -356,9 +356,11 @@ depend on these files. Use `./scripts/accepted-learning.sh status`, `rebuild`, o
 `clear --yes` to inspect, rebuild, or delete accepted-AI learning and feedback
 data. `rebuild` skips corrupt JSONL rows, rewrites bounded valid rows, and
 reports skipped-line warnings; confirmed `clear --yes` removes accepted-AI
-learning and feedback files, strips accepted-AI entries from
-`lexical-profile.json` and regenerates (or removes) `LEXICAL_PROFILE.md`
-cleanly without touching Rime, provider profiles, Keychain, ENV, or CORRECTION.
+learning and feedback files along with the derived lexical profile cache files
+(`lexical-profile.json` and `LEXICAL_PROFILE.md`, which regenerate from Rime
+userdb on subsequent typing) so no retained or previously evicted accepted-AI
+commits survive, without touching Rime, provider profiles, Keychain, ENV, or
+CORRECTION.
 Committed Context Digest events are queued locally as JSONL under
 `~/.knowtype/events/`. Event text fields are limited to 2,048 Unicode scalars;
 raw input and locked prefixes over 4 KiB UTF-8 skip an AI request without

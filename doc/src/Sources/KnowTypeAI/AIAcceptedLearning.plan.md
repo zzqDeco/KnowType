@@ -53,11 +53,11 @@ powers `knowtype-accepted-learning-tool` and `scripts/accepted-learning.sh`:
   files (plus any legacy `accepted-ai-learning.evicted-commits.json`), writes
   clear markers (`accepted-ai-learning.clear.json` and
   `accepted-ai-feedback.clear.json`) so active stores invalidate cached state
-  immediately, strips `accepted-ai` terms/commits/sources from a valid
-  `lexical-profile.json` and regenerates `LEXICAL_PROFILE.md` cleanly (or
-  removes the derived lexical profile cache files when canonical JSON is
-  missing, unreadable, or empty), and never touches Rime, provider profiles,
-  Keychain data, `ENV.md`, or `CORRECTION.md`.
+  immediately, removes the derived lexical profile cache files
+  (`lexical-profile.json` and `LEXICAL_PROFILE.md`, which regenerate from Rime
+  userdb on subsequent typing) so zero retained or previously evicted
+  accepted-AI commits survive a clear or retried clear, and never touches Rime,
+  provider profiles, Keychain data, `ENV.md`, or `CORRECTION.md`.
 - `knowtype-accepted-learning-tool` validates flags strictly (`--yes` is rejected
   with exit code 2 for `status`/`rebuild`) and emits JSON to `stdout` and errors
   to `stderr`.

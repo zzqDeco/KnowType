@@ -460,11 +460,11 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: summaryURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: mirrorURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: envURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
-        let regeneratedMarkdown = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertTrue(regeneratedMarkdown.contains("工作流"))
-        XCTAssertFalse(regeneratedMarkdown.contains("accepted-ai-summary"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(cleared.lexicalProfile.jsonExists)
+        XCTAssertFalse(cleared.lexicalProfile.markdownExists)
+        XCTAssertFalse(cleared.lexicalProfile.containsAcceptedAISummary)
     }
 
     func testMaintenanceClearPreventsRunningStoreFromRestoringOldRecords() async throws {
@@ -557,13 +557,16 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertNil(store.snapshot(schemaID: "pinyin_simp"))
     }
 
-    func testMaintenanceClearScrubsAcceptedAIFromPersistentLexicalProfile() throws {
+    func testMaintenanceClearRemovesDerivedLexicalProfileCacheIncludingEvictedCommitsAndRetriesCleanly() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let lexicalDir = directory.appendingPathComponent("lexical", isDirectory: true)
+        try FileManager.default.createDirectory(at: lexicalDir, withIntermediateDirectories: true)
         let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
         let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
         let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
-        let lexicalJSONURL = directory.appendingPathComponent("lexical-profile.json")
-        let lexicalMarkdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let lexicalJSONURL = lexicalDir.appendingPathComponent("lexical-profile.json")
+        let lexicalMarkdownURL = lexicalDir.appendingPathComponent("LEXICAL_PROFILE.md")
         let acceptedRecord = AIAcceptedLearningRecord(
             schemaID: "pinyin_simp",
             rawInput: "json",
@@ -582,7 +585,11 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
                 LexicalContextTerm(text: "JSON", score: 1, source: "accepted-ai"),
                 LexicalContextTerm(text: "长期高频", score: 0.9, source: "rime-userdb")
             ],
-            recentCommits: ["JSON Schema 可以继续推进", "普通提交保留"],
+            recentCommits: [
+                "OlderEvictedAICommit 已被淘汰的AI提交",
+                "JSON Schema 可以继续推进",
+                "普通提交保留"
+            ],
             toneProfile: ToneProfile(codeSwitchingRatio: 0.5),
             sourceSummary: [
                 "accepted-ai-summary: terms=1 commits=1 history=abc123",
@@ -605,21 +612,26 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             lexicalJSONURL: lexicalJSONURL,
             lexicalMarkdownURL: lexicalMarkdownURL
         )
-        try maintenance.clear(confirm: true)
 
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let scrubbed = try decoder.decode(PersistentLexicalProfile.self, from: Data(contentsOf: lexicalJSONURL))
-        let markdown = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertFalse(scrubbed.lexicalContext.terms.contains { $0.source == "accepted-ai" })
-        XCTAssertTrue(scrubbed.lexicalContext.terms.contains { $0.text == "长期高频" })
-        XCTAssertEqual(scrubbed.lexicalContext.recentCommits, ["普通提交保留"])
-        XCTAssertEqual(scrubbed.lexicalContext.toneProfile.codeSwitchingRatio, 0.5)
-        XCTAssertFalse(scrubbed.lexicalContext.sourceSummary.contains { $0.hasPrefix("accepted-ai") })
-        XCTAssertFalse(markdown.contains("accepted-ai"))
-        XCTAssertFalse(markdown.contains("JSON Schema 可以继续推进"))
-        XCTAssertTrue(markdown.contains("长期高频"))
-        XCTAssertTrue(markdown.contains("普通提交保留"))
+        // Simulate a failed first clear where history is deleted but derived lexical cache cannot be removed yet.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: lexicalDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lexicalDir.path)
+        }
+        XCTAssertThrowsError(try maintenance.clear(confirm: true))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+
+        // Retrying clear after permissions recover must still delete both derived lexical cache files
+        // even though accepted-learning history is already absent (so neither retained nor evicted commits survive).
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lexicalDir.path)
+        let cleared = try maintenance.clear(confirm: true)
+        XCTAssertEqual(cleared.action, "cleared")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(cleared.lexicalProfile.jsonExists)
+        XCTAssertFalse(cleared.lexicalProfile.markdownExists)
+        XCTAssertFalse(cleared.lexicalProfile.containsAcceptedAISummary)
     }
 
     func testMaintenanceClearRemovesDerivedMarkdownWhenCanonicalLexicalJSONIsMissing() throws {
