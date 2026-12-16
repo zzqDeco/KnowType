@@ -3,6 +3,12 @@ import XCTest
 import KnowTypeCore
 @testable import KnowTypeProviders
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 private struct StubProvider: LLMProvider {
     let providerName = "stub"
 
@@ -1390,6 +1396,101 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertNil(runtime.provider)
     }
 
+    func testRuntimeLoaderReadsMetadataAndSecretUnderSameSharedLock() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-runtime-shared-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let secretName = "knowtype.provider.work.apiKey"
+        let backingSecrets = InMemorySecretStore(values: [secretName: "sk-old"])
+        let oldURL = URL(string: "https://old.example.com/v1")!
+        let newURL = URL(string: "https://new.example.com/v1")!
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: oldURL,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        _ = try store.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [initial]
+            return updated
+        }
+
+        let writerStarted = DispatchSemaphore(value: 0)
+        let writerEnteredLock = DispatchSemaphore(value: 0)
+        let writerFinished = DispatchSemaphore(value: 0)
+        var nonBlockingExclusiveLockBlocked = false
+        var writerBlockedDuringSecretLookup = false
+        var hasTriggeredConcurrentWriter = false
+
+        let probingSecrets = HookedSecretStore(base: backingSecrets) {
+            // 1. Verify flock(LOCK_SH) is actively held on store.lockFileURL during secret resolution.
+            let fd = open(store.lockFileURL.path, O_RDONLY | O_CLOEXEC)
+            if fd >= 0 {
+                let lockResult = flock(fd, LOCK_EX | LOCK_NB)
+                if lockResult != 0 && errno == EWOULDBLOCK {
+                    nonBlockingExclusiveLockBlocked = true
+                } else if lockResult == 0 {
+                    _ = flock(fd, LOCK_UN)
+                }
+                _ = close(fd)
+            }
+
+            // 2. Launch a concurrent transactProfiles writer updating both baseURL and Keychain key;
+            //    it MUST block until the reader's shared lock is released.
+            if !hasTriggeredConcurrentWriter {
+                hasTriggeredConcurrentWriter = true
+                DispatchQueue.global(qos: .userInitiated).async {
+                    writerStarted.signal()
+                    _ = try? store.transactProfiles(expectedRevision: 1) { current in
+                        writerEnteredLock.signal()
+                        try backingSecrets.setSecret("sk-new", named: secretName)
+                        var updated = current
+                        updated.profiles[0].baseURL = newURL
+                        return updated
+                    }
+                    writerFinished.signal()
+                }
+                _ = writerStarted.wait(timeout: .now() + .seconds(2))
+                writerBlockedDuringSecretLookup =
+                    writerEnteredLock.wait(timeout: .now() + .milliseconds(40)) == .timedOut
+            }
+        }
+
+        let capture = ConfigurationCapture()
+        let loader = ProviderRuntimeLoader(
+            profileStore: store,
+            secretStore: probingSecrets,
+            providerBuilder: { configuration in
+                capture.append(configuration)
+                return StubProvider()
+            }
+        )
+
+        let firstRuntime = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        XCTAssertTrue(nonBlockingExclusiveLockBlocked)
+        XCTAssertTrue(writerBlockedDuringSecretLookup)
+        XCTAssertEqual(firstRuntime.revision, 1)
+        XCTAssertEqual(capture.configurations.last?.baseURL, oldURL)
+        XCTAssertEqual(capture.configurations.last?.apiKey, "sk-old")
+
+        // Once the reader releases LOCK_SH, the concurrent writer commits cleanly.
+        XCTAssertEqual(writerFinished.wait(timeout: .now() + .seconds(5)), .success)
+
+        let secondRuntime = try XCTUnwrap(loader.loadDefaultProviderRuntime())
+        XCTAssertEqual(secondRuntime.revision, 2)
+        XCTAssertEqual(capture.configurations.last?.baseURL, newURL)
+        XCTAssertEqual(capture.configurations.last?.apiKey, "sk-new")
+    }
+
     func testRuntimeLoaderReturnsNilWhenNoDefaultProfileExists() throws {
         let loader = ProviderRuntimeLoader(
             profileStore: StubProfileStore(result: .success(ProviderProfilesFile(profiles: [
@@ -1845,6 +1946,29 @@ private final class RecordingProviderProfileRevisionSignal: ProviderProfileRevis
         lock.lock()
         values.append(revision)
         lock.unlock()
+    }
+}
+
+private final class HookedSecretStore: SecretStore, @unchecked Sendable {
+    private let base: any SecretStore
+    private let onBeforeSecretRead: () -> Void
+
+    init(base: any SecretStore, onBeforeSecretRead: @escaping () -> Void) {
+        self.base = base
+        self.onBeforeSecretRead = onBeforeSecretRead
+    }
+
+    func secret(named name: String) throws -> String? {
+        onBeforeSecretRead()
+        return try base.secret(named: name)
+    }
+
+    func setSecret(_ value: String, named name: String) throws {
+        try base.setSecret(value, named: name)
+    }
+
+    func deleteSecret(named name: String) throws {
+        try base.deleteSecret(named: name)
     }
 }
 

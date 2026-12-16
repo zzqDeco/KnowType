@@ -19,12 +19,14 @@ revisioned runtime source used by the input method.
   an explicitly emptied store (`revision > 0 && profiles.isEmpty`) resolves to
   `provider: nil` without resurrecting default templates.
 - `loadDefaultProviderRuntime()` stays strictly read-only: existing profiles
-  apply retired-template migration in memory via
-  `ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(from:)`
+  apply retired-template migration in memory inside `profileStore.withSharedLock`
   without calling `transactProfiles(...)`, writing `providers.v2.json`, or
   emitting revision notifications. Persistent transactional migration stays on
   explicit settings/storage save paths.
-- `secretName` values resolve through `SecretStore`.
+- `secretName` values resolve through `SecretStore` inside
+  `profileStore.withSharedLock` so endpoint metadata and Keychain credentials
+  are read atomically under the same `flock(LOCK_SH)` lock that serializes
+  concurrent `transactProfiles` writers.
 - IMK cold-start paths use `loadDefaultProvider(createProfileDirectory: false)`
   through lazy AI runtimes. This reads an existing profile when present but does
   not create `Application Support/KnowType` only because the host was launched.

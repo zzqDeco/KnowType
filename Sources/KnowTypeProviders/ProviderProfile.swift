@@ -100,6 +100,7 @@ public struct ProviderProfilesFile: Codable, Sendable, Equatable {
 
 public protocol ProviderProfileStore: Sendable {
     func loadProfiles() throws -> ProviderProfilesFile
+    func withSharedLock<T>(_ body: (ProviderProfilesFile) throws -> T) throws -> T
     func saveProfiles(_ profiles: ProviderProfilesFile) throws
     func transactProfiles(
         expectedRevision: UInt64,
@@ -117,6 +118,10 @@ public protocol ProviderProfileStore: Sendable {
 }
 
 public extension ProviderProfileStore {
+    func withSharedLock<T>(_ body: (ProviderProfilesFile) throws -> T) throws -> T {
+        try body(try loadProfiles())
+    }
+
     func transactProfiles(
         expectedRevision: UInt64,
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
@@ -437,12 +442,18 @@ public struct FileProviderProfileStore: ProviderProfileStore {
     }
 
     public func loadProfiles() throws -> ProviderProfilesFile {
+        try withSharedLock { $0 }
+    }
+
+    public func withSharedLock<T>(
+        _ body: (ProviderProfilesFile) throws -> T
+    ) throws -> T {
         let directory = lockFileURL.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: directory.path) else {
-            return ProviderProfilesFile()
+            return try body(ProviderProfilesFile())
         }
         return try withFileLock(operation: LOCK_SH, createDirectory: false) {
-            try loadProfilesWithoutLock()
+            try body(try loadProfilesWithoutLock())
         }
     }
 

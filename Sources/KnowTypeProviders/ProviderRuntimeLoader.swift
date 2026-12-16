@@ -193,18 +193,32 @@ public struct ProviderRuntimeLoader: Sendable {
         try? profileStore.loadProfiles().revision
     }
 
+    private enum LockedLoadSnapshot {
+        case needsRetiredModelMigration
+        case resolved(
+            revision: UInt64,
+            defaultProfile: ProviderProfile?,
+            usingSeededDefaults: Bool,
+            configurationResult: Result<ProviderConfiguration, Error>?
+        )
+    }
+
     public func loadDefaultProviderRuntime() -> ProviderRuntimeLoadResult? {
         do {
-            let profilesFile = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(
-                from: profileStore
-            )
-            let usingSeededDefaults = profilesFile.isUninitializedEmpty && loadDefaultsWhenEmpty
-            let profiles = usingSeededDefaults
-                ? ProviderProfileTemplates.defaultProfiles()
-                : profilesFile.profiles
-            guard let defaultProfile = profiles.first(where: \.isDefault) else {
+            let snapshot = try loadLockedSnapshot(allowRetiredModelMigration: false)
+
+            guard case .resolved(
+                let revision,
+                let defaultProfile,
+                let usingSeededDefaults,
+                let configurationResult
+            ) = snapshot else {
+                return nil
+            }
+
+            guard let defaultProfile, let configurationResult else {
                 return ProviderRuntimeLoadResult(
-                    revision: profilesFile.revision,
+                    revision: revision,
                     fingerprint: Self.fingerprint(for: nil),
                     provider: nil,
                     isUnconfigured: true
@@ -212,10 +226,9 @@ public struct ProviderRuntimeLoader: Sendable {
             }
 
             do {
-                let configuration = try ProviderProfileResolver(secretStore: secretStore)
-                    .configuration(for: defaultProfile)
+                let configuration = try configurationResult.get()
                 return ProviderRuntimeLoadResult(
-                    revision: profilesFile.revision,
+                    revision: revision,
                     fingerprint: Self.fingerprint(for: configuration),
                     provider: try providerBuilder(configuration),
                     isUnconfigured: false
@@ -226,7 +239,7 @@ public struct ProviderRuntimeLoader: Sendable {
                     profileForFingerprint.id = "seeded-default"
                 }
                 return ProviderRuntimeLoadResult(
-                    revision: profilesFile.revision,
+                    revision: revision,
                     fingerprint: Self.fingerprint(for: profileForFingerprint),
                     provider: nil,
                     isUnconfigured: false
@@ -234,6 +247,41 @@ public struct ProviderRuntimeLoader: Sendable {
             }
         } catch {
             return nil
+        }
+    }
+
+    private func loadLockedSnapshot(allowRetiredModelMigration: Bool) throws -> LockedLoadSnapshot {
+        try profileStore.withSharedLock { profilesFile in
+            let migratedProfiles = ProviderProfileTemplates.migratingRetiredModels(
+                in: profilesFile.profiles
+            )
+            if allowRetiredModelMigration && migratedProfiles != profilesFile.profiles {
+                return .needsRetiredModelMigration
+            }
+
+            let usingSeededDefaults = profilesFile.isUninitializedEmpty && loadDefaultsWhenEmpty
+            let profiles = usingSeededDefaults
+                ? ProviderProfileTemplates.defaultProfiles()
+                : migratedProfiles
+            guard let defaultProfile = profiles.first(where: \.isDefault) else {
+                return .resolved(
+                    revision: profilesFile.revision,
+                    defaultProfile: nil,
+                    usingSeededDefaults: usingSeededDefaults,
+                    configurationResult: nil
+                )
+            }
+
+            let configurationResult = Result {
+                try ProviderProfileResolver(secretStore: secretStore)
+                    .configuration(for: defaultProfile)
+            }
+            return .resolved(
+                revision: profilesFile.revision,
+                defaultProfile: defaultProfile,
+                usingSeededDefaults: usingSeededDefaults,
+                configurationResult: configurationResult
+            )
         }
     }
 

@@ -21,9 +21,11 @@
   that was explicitly emptied by deleting all profiles (`revision > 0 &&
   profiles.isEmpty`).
 - `FileProviderProfileStore` coordinates readers and writers with the
-  `providers.v2.json.lock` sidecar. Read-only `loadProfiles()` opens `.lock`
-  with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` (double-checked on `ENOENT`) so cold
-  reads never create `.lock` and succeed in `0500` read-only directories.
+  `providers.v2.json.lock` sidecar. Read-only `loadProfiles()` and
+  `withSharedLock(_:)` open `.lock` with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW`
+  (double-checked on `ENOENT`) so cold reads never create `.lock` and succeed in
+  `0500` read-only directories while keeping `flock(LOCK_SH)` held across paired
+  metadata + Keychain secret resolution.
   Mutations reload under an exclusive `flock`, compare the expected revision,
   write mode-`0600` temp files plus atomic rename (eliminating any `0644`
   window), and increment the revision exactly once. `transactProfiles(_:_:onCommitFailure:)`
