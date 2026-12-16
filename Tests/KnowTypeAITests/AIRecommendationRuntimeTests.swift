@@ -1838,14 +1838,17 @@ final class AIRecommendationRuntimeTests: XCTestCase {
 
     func testWithTimeoutAlwaysResumesContinuationOnceAcrossRaces() async throws {
         // 1. onTimeout claims timeout and returns false -> operation completion must still resume continuation.
+        let gate1 = AsyncStream<Void>.makeStream()
         let valueWhenClaimedFalse = try await withTimeout(
             nanoseconds: 5_000_000,
             onTimeout: { claim in
                 XCTAssertTrue(claim())
+                gate1.continuation.yield()
+                gate1.continuation.finish()
                 return false
             },
             operation: {
-                try await Task.sleep(nanoseconds: 25_000_000)
+                for await _ in gate1.stream { break }
                 return 42
             }
         )
@@ -1871,14 +1874,17 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         }
 
         // 3. onTimeout claims timeout and throws CancellationError -> operation completion still resolves.
+        let gate3 = AsyncStream<Void>.makeStream()
         let valueAfterCallbackCancel = try await withTimeout(
             nanoseconds: 5_000_000,
             onTimeout: { claim in
                 XCTAssertTrue(claim())
+                gate3.continuation.yield()
+                gate3.continuation.finish()
                 throw CancellationError()
             },
             operation: {
-                try await Task.sleep(nanoseconds: 25_000_000)
+                for await _ in gate3.stream { break }
                 return 99
             }
         )
