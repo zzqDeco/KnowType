@@ -52,7 +52,15 @@ reporting `structured_schema_unsupported` (or `structured_schema_unsupported_cac
 `LLMResponse.diagnostics`. Gemini strips `additionalProperties` from `generationConfig.responseSchema`,
 sends system prompts via top-level `systemInstruction`, authenticates with the `x-goog-api-key` header,
 and skips `thought: true` response parts. Anthropic sends `output_config.format = { type, schema }` and
-collects only `type == "text"` content blocks (skipping `thinking`/`redacted_thinking`). Ollama and
+collects only `type == "text"` content blocks (skipping `thinking`/`redacted_thinking`).
+For Volcengine Ark / BytePlus ModelArk hosts (`ark.*.volces.com`, `ark.*.volcengine.com`,
+`ark.*.bytepluses.com`), OpenAI Chat, OpenAI Responses, and Anthropic Messages adapters send
+`thinking: { type: "disabled" }` by default for low-latency completion and fall back with
+session-cached capability detection (`thinking_disable_unsupported` /
+`thinking_disable_unsupported_cached`) when a specific model rejects disabling thinking.
+`ProviderConfiguration.endpoint(path:)` also avoids appending `/v1/` onto base URLs that
+already end in a versioned API path segment (such as `/api/v3`, `/api/plan/v3`, or `/api/paas/v4`).
+Ollama and
 custom HTTP do not claim provider-enforced schema; custom HTTP throws when an explicit
 `customResponsePath` is missing and supports plain markdown strings for `contextDigest` while preserving
 JSON-in-string schema validation. All six adapters and model discovery map HTTP 200 non-JSON bodies to

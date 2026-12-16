@@ -23,6 +23,9 @@ provider interface.
 - Requests use dynamic `max_output_tokens` from
   `LLMOutputContract.maxOutputTokens(for:)` and cascade through
   `.jsonSchema -> .jsonObject -> .promptOnly` (omitting `text` in `.promptOnly`).
+- For Volcengine Ark / BytePlus ModelArk hosts, requests send
+  `thinking: { type: "disabled" }` by default and fall back (with per-endpoint
+  capability caching) if a specific model rejects disabling thinking.
 - HTTP 404 and model-not-found errors invalidate any cached discovered model ID
   without retrying in place, and HTTP 200 non-JSON responses map to
   `ProviderError.invalidResponse`.

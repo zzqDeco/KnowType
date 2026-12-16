@@ -33,6 +33,14 @@ outputs.
 - Fallback capability keys hash URL userinfo/query, API keys, and headers via
   `ProviderCredentialFingerprint`. Raw secrets are never written into the cache
   key.
+- `ProviderThinkingPolicy`, `ThinkingDisableCapabilityCache`, and
+  `ThinkingDisableFallback` request `thinking: { type: "disabled" }` by default
+  for Volcengine Ark / BytePlus ModelArk hosts (`ark.*.volces.com`,
+  `ark.*.volcengine.com`, `ark.*.bytepluses.com`) so real-time IME completion
+  does not burn latency or output token budgets on chain-of-thought. If a
+  specific model rejects `thinking` with HTTP 400/422 capability errors, the
+  cache records the hashed capability key and retries without `thinking`;
+  `ProviderRuntimeCapabilityState.reset()` clears both caches.
 
 ## Tests
 

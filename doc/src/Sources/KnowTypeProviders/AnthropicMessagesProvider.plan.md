@@ -21,6 +21,9 @@
 - Structured-output attempts, fallback attempts (scoped with `providerName`),
   ordinary completion, and connection diagnostics all use the same request
   builder.
+- For Volcengine Ark / BytePlus ModelArk hosts, requests send
+  `thinking: { type: "disabled" }` by default and fall back (with per-endpoint
+  capability caching) if a specific model rejects disabling thinking.
 - Response extraction traverses `content` blocks, collects and concatenates only
   `type == "text"` blocks (skipping `thinking` and `redacted_thinking`), and
   maps HTTP 200 non-JSON bodies to `ProviderError.invalidResponse`.
