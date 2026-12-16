@@ -1,12 +1,12 @@
-import Foundation
 import CryptoKit
+import Foundation
 import KnowTypeCore
 import KnowTypeProviders
 import XCTest
 @testable import KnowTypeSettingsUI
 
 final class InstallationDiagnosticsStatusTests: XCTestCase {
-    func testStatusShowsInstallRuntimeAIUserDataAndRollbackRows() throws {
+    func testStatusShowsInstallRuntimeAIUserDataAndBackupRowsWithoutDeveloperCommands() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-install-status-\(UUID().uuidString)", isDirectory: true)
         defer {
@@ -142,20 +142,8 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "sourceVersion": "0.1.0",
                 "sourceBuild": "1",
                 "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
-                "appBundleIdentifier": "com.knowtype.inputmethod.KnowType",
-                "appShortVersion": "0.1.0",
-                "appBuildVersion": "1",
                 "appChecksum": "checksum",
-                "appSigningRequirement": "identifier \"com.knowtype.inputmethod.KnowType\"",
-                "appSigningIdentity": "identifier=com.knowtype.inputmethod.KnowType",
-                "includedPrefPane": true,
-                "prefPaneChecksum": "prefpane-checksum",
-                "prefPaneBundleIdentifier": "com.knowtype.preferencepane",
-                "prefPaneShortVersion": "0.1.0",
-                "prefPaneBuildVersion": "1",
-                "prefPaneSigningRequirement": "identifier \"com.knowtype.preferencepane\"",
-                "prefPaneSigningIdentity": "identifier=com.knowtype.preferencepane",
-                "restoreCommand": "./scripts/rollback-inputmethod.sh --to \(backup.lastPathComponent)"
+                "includedPrefPane": true
             ],
             to: backup.appendingPathComponent("manifest.json")
         )
@@ -175,8 +163,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "sourceBuild": "1",
                 "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
                 "appChecksum": "legacy-checksum",
-                "includedPrefPane": false,
-                "restoreCommand": "./scripts/rollback-inputmethod.sh --to \(legacyUnpackedBackup.lastPathComponent)"
+                "includedPrefPane": false
             ],
             to: legacyUnpackedBackup.appendingPathComponent("manifest.json")
         )
@@ -199,8 +186,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "sourceBuild": "1",
                 "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
                 "appChecksum": "ambiguous-checksum",
-                "includedPrefPane": false,
-                "restoreCommand": "./scripts/rollback-inputmethod.sh --to \(ambiguousBackup.lastPathComponent)"
+                "includedPrefPane": false
             ],
             to: ambiguousBackup.appendingPathComponent("manifest.json")
         )
@@ -219,10 +205,10 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             runtimePreferences: InputMethodRuntimePreferences(
                 cloudContinuationEnabled: true,
                 localContinuationEnabledWhenNoProvider: false
-            ),
-            preferredLanguages: ["zh-Hans-CN"]
+            )
         )
 
+        XCTAssertEqual(status.bundleStatus, .installed(version: "0.2.0 (2026052401)"))
         XCTAssertEqual(value("版本", in: status.installRows), "0.2.0 (2026052401)")
         XCTAssertEqual(value("来源", in: status.installRows), "开发者预览 DMG")
         XCTAssertEqual(value("Commit", in: status.installRows), "abc123")
@@ -243,9 +229,15 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(value("强反馈", in: status.acceptedFeedbackRows), "1")
         XCTAssertEqual(value("降权词条", in: status.acceptedFeedbackRows), "1")
         XCTAssertEqual(value("ACCEPTED_AI_FEEDBACK.md", in: status.acceptedFeedbackRows), "存在")
-        XCTAssertTrue(status.acceptedLearningCommands.contains("./scripts/accepted-learning.sh rebuild"))
         XCTAssertEqual(value("备份数量", in: status.backupRows), "2")
-        XCTAssertEqual(status.rollbackCommand, "./scripts/rollback-inputmethod.sh --to 20260524T000000Z-0000-0.1.0-1")
+
+        let reflected = String(reflecting: status)
+        XCTAssertFalse(reflected.contains("./scripts/"))
+        XCTAssertFalse(reflected.contains("rollback-inputmethod.sh"))
+        XCTAssertFalse(reflected.contains("accepted-learning.sh"))
+
+        // All rows carry stable semantic IDs rather than relying on localized labels alone.
+        XCTAssertEqual(status.installRows.first?.id, "settings.diagnostics.install.version")
     }
 
     func testAcceptedLearningCorruptSummaryIsShownAsStale() throws {
@@ -270,10 +262,10 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: support,
             homeDirectoryURL: home,
             inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true),
-            preferredLanguages: ["zh-Hans-CN"]
+            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
         )
 
+        XCTAssertEqual(status.bundleStatus, .missing)
         XCTAssertEqual(value("Summary 状态", in: status.acceptedLearningRows), "过期")
     }
 
@@ -298,8 +290,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: support,
             homeDirectoryURL: root,
             inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true),
-            preferredLanguages: ["zh-Hans-CN"]
+            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
         )
 
         let summary = value("默认 provider", in: status.aiRows)
@@ -342,8 +333,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: support,
             homeDirectoryURL: root,
             inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true),
-            preferredLanguages: ["zh-Hans-CN"]
+            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
         )
 
         XCTAssertEqual(value("配置存储", in: status.aiRows), "检测到旧版本写入")
@@ -351,9 +341,9 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertFalse(value("默认 provider", in: status.aiRows).contains("Stale"))
     }
 
-    func testProviderDiagnosticReportsExpectedCanonicalAsMissing() throws {
+    func testProviderDiagnosticTreatsLeftoverLegacyTombstoneWithoutCanonicalAsMissing() throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-provider-diagnostic-missing-canonical-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("knowtype-provider-diagnostic-tombstone-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
@@ -367,11 +357,10 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: support,
             homeDirectoryURL: root,
             inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true),
-            preferredLanguages: ["zh-Hans-CN"]
+            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
         )
 
-        XCTAssertEqual(value("配置存储", in: status.aiRows), "迁移后配置缺失")
+        XCTAssertEqual(value("配置存储", in: status.aiRows), "未创建")
     }
 
     @MainActor
@@ -385,8 +374,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: root.appendingPathComponent("Support1", isDirectory: true),
             homeDirectoryURL: root,
             inputMethodBundleURL: root.appendingPathComponent("Missing1.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("Missing1.prefPane", isDirectory: true),
-            preferredLanguages: ["zh-Hans-CN"]
+            preferencePaneURL: root.appendingPathComponent("Missing1.prefPane", isDirectory: true)
         )
         let secondBundle = root.appendingPathComponent("Installed2.app", isDirectory: true)
         try makeBundle(at: secondBundle, version: "2.0.0", build: "200")
@@ -394,8 +382,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: root.appendingPathComponent("Support2", isDirectory: true),
             homeDirectoryURL: root,
             inputMethodBundleURL: secondBundle,
-            preferencePaneURL: root.appendingPathComponent("Missing2.prefPane", isDirectory: true),
-            preferredLanguages: ["zh-Hans-CN"]
+            preferencePaneURL: root.appendingPathComponent("Missing2.prefPane", isDirectory: true)
         )
 
         actor Coordinator {

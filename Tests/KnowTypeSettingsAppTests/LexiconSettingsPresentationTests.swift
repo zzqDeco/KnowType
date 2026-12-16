@@ -1,6 +1,6 @@
 import Foundation
-import XCTest
 import KnowTypeCore
+import XCTest
 @testable import KnowTypeSettingsUI
 
 final class LexiconSettingsPresentationTests: XCTestCase {
@@ -18,41 +18,35 @@ final class LexiconSettingsPresentationTests: XCTestCase {
             totalLoadedEntryCount: 0,
             lastRefreshDate: Date(timeIntervalSince1970: 123),
             directories: [status],
-            lastActionMessage: "Created 1 lexicon directory.",
-            preferredLanguages: ["zh-Hans-CN"]
+            lastActionMessage: "Created 1 lexicon directory."
         )
 
-        XCTAssertEqual(presentation.loadedEntries, SettingsKeyValuePresentation(label: "已载入词条", value: "0"))
+        XCTAssertEqual(
+            presentation.loadedEntries,
+            SettingsKeyValuePresentation(id: "lexicon.loadedEntries", label: "已载入词条", value: "0")
+        )
         XCTAssertEqual(presentation.lastRefreshLabel, "上次刷新")
         XCTAssertEqual(presentation.lastRefreshDate, Date(timeIntervalSince1970: 123))
         XCTAssertEqual(presentation.refreshActionLabel, "刷新")
         XCTAssertEqual(presentation.createSampleActionLabel, "创建示例 TSV")
         XCTAssertEqual(presentation.installRecommendedPackActionLabel, "安装推荐词库")
         XCTAssertFalse(presentation.isInstallingRecommendedPack)
+        XCTAssertFalse(presentation.isLoading)
         XCTAssertEqual(presentation.createMissingDirectoriesActionLabel, "创建缺失目录")
         XCTAssertTrue(presentation.showsCreateMissingDirectoriesAction)
         XCTAssertEqual(presentation.lastActionMessage, "Created 1 lexicon directory.")
 
         let directoryPresentation = try XCTUnwrap(presentation.directories.first)
         XCTAssertEqual(directoryPresentation.sectionTitle, "目录")
-        XCTAssertEqual(directoryPresentation.status, SettingsKeyValuePresentation(label: "状态", value: "缺失"))
-        XCTAssertEqual(directoryPresentation.resourceFiles, SettingsKeyValuePresentation(label: "资源文件", value: "0"))
-        XCTAssertEqual(directoryPresentation.loadedEntries, SettingsKeyValuePresentation(label: "已载入词条", value: "0"))
+        XCTAssertEqual(directoryPresentation.status.label, "状态")
+        XCTAssertEqual(directoryPresentation.status.value, "缺失")
+        XCTAssertEqual(directoryPresentation.resourceFiles.label, "资源文件")
+        XCTAssertEqual(directoryPresentation.resourceFiles.value, "0")
+        XCTAssertEqual(directoryPresentation.loadedEntries.label, "已载入词条")
+        XCTAssertEqual(directoryPresentation.loadedEntries.value, "0")
         XCTAssertEqual(directoryPresentation.pathLabel, "路径")
         XCTAssertEqual(directoryPresentation.path, "/tmp/KnowType/Lexicons")
         XCTAssertTrue(directoryPresentation.diagnostics.isEmpty)
-
-        let englishPreferredPresentation = LexiconSettingsPresentation(
-            totalLoadedEntryCount: 0,
-            lastRefreshDate: nil,
-            directories: [status],
-            lastActionMessage: nil,
-            preferredLanguages: ["en-US"]
-        )
-        XCTAssertEqual(englishPreferredPresentation.loadedEntries.label, "已载入词条")
-        XCTAssertEqual(englishPreferredPresentation.refreshActionLabel, "刷新")
-        XCTAssertEqual(englishPreferredPresentation.directories.first?.status.label, "状态")
-        XCTAssertEqual(englishPreferredPresentation.directories.first?.status.value, "缺失")
     }
 
     func testPresentationHidesMissingDirectoryActionAndMapsDiagnostics() throws {
@@ -73,9 +67,11 @@ final class LexiconSettingsPresentationTests: XCTestCase {
             lastRefreshDate: nil,
             directories: [status],
             lastActionMessage: nil,
-            preferredLanguages: ["zh-Hans-CN"]
+            isLoading: true
         )
 
+        XCTAssertTrue(presentation.isLoading)
+        XCTAssertEqual(presentation.loadingLabel, "正在扫描词库目录...")
         XCTAssertEqual(presentation.loadedEntries.value, "1")
         XCTAssertNil(presentation.lastRefreshDate)
         XCTAssertFalse(presentation.showsCreateMissingDirectoriesAction)
@@ -83,8 +79,8 @@ final class LexiconSettingsPresentationTests: XCTestCase {
         XCTAssertEqual(
             presentation.formatRows,
             [
-                SettingsKeyValuePresentation(label: "TSV", value: "pinyin<TAB>text<TAB>confidence"),
-                SettingsKeyValuePresentation(label: "JSON", value: "TraditionalInputLexiconEntry array")
+                SettingsKeyValuePresentation(id: "lexicon.format.tsv", label: "TSV", value: "pinyin<TAB>text<TAB>confidence"),
+                SettingsKeyValuePresentation(id: "lexicon.format.json", label: "JSON", value: "TraditionalInputLexiconEntry array")
             ]
         )
 
@@ -128,8 +124,7 @@ final class LexiconSettingsPresentationTests: XCTestCase {
             lastRefreshDate: nil,
             directories: [status],
             lastActionMessage: nil,
-            isInstallingRecommendedPack: true,
-            preferredLanguages: ["zh-Hans-CN"]
+            isInstallingRecommendedPack: true
         )
 
         XCTAssertEqual(presentation.installRecommendedPackActionLabel, "正在安装推荐词库...")
@@ -137,8 +132,11 @@ final class LexiconSettingsPresentationTests: XCTestCase {
         let pack = try XCTUnwrap(presentation.directories.first?.installedPacks.first)
         XCTAssertEqual(pack.id, "fixture")
         XCTAssertEqual(pack.title, "Fixture Pack")
-        XCTAssertEqual(pack.entries, SettingsKeyValuePresentation(label: "词条", value: "1"))
-        XCTAssertEqual(pack.license, SettingsKeyValuePresentation(label: "许可证", value: "Apache-2.0"))
-        XCTAssertEqual(pack.source, SettingsKeyValuePresentation(label: "来源", value: "https://example.com/source"))
+        XCTAssertEqual(pack.entries.label, "词条")
+        XCTAssertEqual(pack.entries.value, "1")
+        XCTAssertEqual(pack.license.label, "许可证")
+        XCTAssertEqual(pack.license.value, "Apache-2.0")
+        XCTAssertEqual(pack.source.label, "来源")
+        XCTAssertEqual(pack.source.value, "https://example.com/source")
     }
 }

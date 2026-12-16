@@ -1,6 +1,6 @@
 import Combine
-import Foundation
 import CryptoKit
+import Foundation
 import KnowTypeCore
 import KnowTypeProviders
 
@@ -73,16 +73,20 @@ final class InstallationDiagnosticsViewModel: ObservableObject {
     }
 }
 
+enum InstallationBundleStatus: Equatable, Sendable {
+    case installed(version: String)
+    case missing
+}
+
 struct InstallationDiagnosticsStatus: Equatable, Sendable {
+    var bundleStatus: InstallationBundleStatus
     var installRows: [SettingsKeyValuePresentation]
     var runtimeRows: [SettingsKeyValuePresentation]
     var aiRows: [SettingsKeyValuePresentation]
     var userDataRows: [SettingsKeyValuePresentation]
     var acceptedLearningRows: [SettingsKeyValuePresentation]
     var acceptedFeedbackRows: [SettingsKeyValuePresentation]
-    var acceptedLearningCommands: [String]
     var backupRows: [SettingsKeyValuePresentation]
-    var rollbackCommand: String?
 
     init(
         fileManager: FileManager = .default,
@@ -90,8 +94,7 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         homeDirectoryURL: URL? = nil,
         inputMethodBundleURL: URL? = nil,
         preferencePaneURL: URL? = nil,
-        runtimePreferences: InputMethodRuntimePreferences = UserDefaultsInputMethodRuntimePreferenceStore.defaultStore().loadPreferences(),
-        preferredLanguages: [String] = Locale.preferredLanguages
+        runtimePreferences: InputMethodRuntimePreferences = UserDefaultsInputMethodRuntimePreferenceStore.defaultStore().loadPreferences()
     ) {
         let homeURL = homeDirectoryURL ?? fileManager.homeDirectoryForCurrentUser
         let supportURL = applicationSupportURL ?? homeURL
@@ -104,77 +107,74 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         let bundleInfo = Self.bundleInfo(at: bundleURL)
         let providerStorage = Self.providerStorageSummary(
             supportURL: supportURL,
-            fileManager: fileManager,
-            preferredLanguages: preferredLanguages
+            fileManager: fileManager
         )
         let backupSummary = Self.backupSummary(
             in: supportURL.appendingPathComponent("Backups", isDirectory: true),
             fileManager: fileManager
         )
 
+        if let versionBuild = bundleInfo.versionBuild {
+            bundleStatus = .installed(version: versionBuild)
+        } else {
+            bundleStatus = .missing
+        }
+
         installRows = [
-            Self.row("settings.diagnostics.install.version", bundleInfo.versionBuild ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.install.source", Self.installSourceDisplay(installState?.source, preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.install.commit", installState?.gitCommit ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.install.tag", installState?.gitTag ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.install.manifest", installState?.releaseManifestDigest ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.install.installedAt", installState?.installedAt ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.install.path", bundleURL.path, preferredLanguages)
+            Self.row("settings.diagnostics.install.version", bundleInfo.versionBuild ?? Self.missing()),
+            Self.row("settings.diagnostics.install.source", Self.installSourceDisplay(installState?.source)),
+            Self.row("settings.diagnostics.install.commit", installState?.gitCommit ?? Self.missing()),
+            Self.row("settings.diagnostics.install.tag", installState?.gitTag ?? Self.missing()),
+            Self.row("settings.diagnostics.install.manifest", installState?.releaseManifestDigest ?? Self.missing()),
+            Self.row("settings.diagnostics.install.installedAt", installState?.installedAt ?? Self.missing()),
+            Self.row("settings.diagnostics.install.path", bundleURL.path)
         ]
 
         runtimeRows = [
-            Self.row("settings.diagnostics.runtime.bundle", Self.exists(fileManager.fileExists(atPath: bundleURL.path), preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.runtime.prefpane", Self.exists(fileManager.fileExists(atPath: prefPaneURL.path), preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.runtime.rimeDylib", Self.exists(fileManager.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Frameworks/librime.1.dylib").path), preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.runtime.rimeData", Self.exists(fileManager.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Resources/rime-data").path), preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.runtime.rimeUserData", supportURL.appendingPathComponent("Rime", isDirectory: true).path, preferredLanguages)
+            Self.row("settings.diagnostics.runtime.bundle", Self.exists(fileManager.fileExists(atPath: bundleURL.path))),
+            Self.row("settings.diagnostics.runtime.prefpane", Self.exists(fileManager.fileExists(atPath: prefPaneURL.path))),
+            Self.row("settings.diagnostics.runtime.rimeDylib", Self.exists(fileManager.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Frameworks/librime.1.dylib").path))),
+            Self.row("settings.diagnostics.runtime.rimeData", Self.exists(fileManager.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Resources/rime-data").path))),
+            Self.row("settings.diagnostics.runtime.rimeUserData", supportURL.appendingPathComponent("Rime", isDirectory: true).path)
         ]
 
         aiRows = [
-            Self.row("settings.diagnostics.ai.cloud", runtimePreferences.cloudContinuationEnabled ? Self.enabled(preferredLanguages) : Self.disabled(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.ai.localFallback", runtimePreferences.localContinuationEnabledWhenNoProvider ? Self.enabled(preferredLanguages) : Self.disabled(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.ai.provider", providerStorage.defaultProvider ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.ai.storage", providerStorage.state, preferredLanguages)
+            Self.row("settings.diagnostics.ai.cloud", runtimePreferences.cloudContinuationEnabled ? Self.enabled() : Self.disabled()),
+            Self.row("settings.diagnostics.ai.localFallback", runtimePreferences.localContinuationEnabledWhenNoProvider ? Self.enabled() : Self.disabled()),
+            Self.row("settings.diagnostics.ai.provider", providerStorage.defaultProvider ?? Self.missing()),
+            Self.row("settings.diagnostics.ai.storage", providerStorage.state)
         ]
 
         userDataRows = [
-            Self.fileRow("settings.diagnostics.userData.lexicalJSON", supportURL.appendingPathComponent("AI/lexical-profile.json"), fileManager, preferredLanguages),
-            Self.fileRow("settings.diagnostics.userData.env", homeURL.appendingPathComponent(".knowtype/ENV.md"), fileManager, preferredLanguages),
-            Self.fileRow("settings.diagnostics.userData.correction", homeURL.appendingPathComponent(".knowtype/CORRECTION.md"), fileManager, preferredLanguages),
-            Self.fileRow("settings.diagnostics.userData.lexicalMarkdown", homeURL.appendingPathComponent(".knowtype/LEXICAL_PROFILE.md"), fileManager, preferredLanguages)
+            Self.fileRow("settings.diagnostics.userData.lexicalJSON", supportURL.appendingPathComponent("AI/lexical-profile.json"), fileManager),
+            Self.fileRow("settings.diagnostics.userData.env", homeURL.appendingPathComponent(".knowtype/ENV.md"), fileManager),
+            Self.fileRow("settings.diagnostics.userData.correction", homeURL.appendingPathComponent(".knowtype/CORRECTION.md"), fileManager),
+            Self.fileRow("settings.diagnostics.userData.lexicalMarkdown", homeURL.appendingPathComponent(".knowtype/LEXICAL_PROFILE.md"), fileManager)
         ]
 
-        let acceptedLearning = Self.acceptedLearningSummary(
+        acceptedLearningRows = Self.acceptedLearningSummary(
             supportURL: supportURL,
             homeURL: homeURL,
-            fileManager: fileManager,
-            preferredLanguages: preferredLanguages
+            fileManager: fileManager
         )
-        acceptedLearningRows = acceptedLearning
         acceptedFeedbackRows = Self.acceptedFeedbackSummary(
             supportURL: supportURL,
             homeURL: homeURL,
-            fileManager: fileManager,
-            preferredLanguages: preferredLanguages
+            fileManager: fileManager
         )
-        acceptedLearningCommands = [
-            "./scripts/accepted-learning.sh status",
-            "./scripts/accepted-learning.sh rebuild",
-            "./scripts/accepted-learning.sh clear --yes"
-        ]
 
         backupRows = [
-            Self.row("settings.diagnostics.backup.count", "\(backupSummary.count)", preferredLanguages),
-            Self.row("settings.diagnostics.backup.latest", backupSummary.latestID ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.backup.version", backupSummary.latestVersionBuild ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.backup.path", supportURL.appendingPathComponent("Backups", isDirectory: true).path, preferredLanguages)
+            Self.row("settings.diagnostics.backup.count", "\(backupSummary.count)"),
+            Self.row("settings.diagnostics.backup.latest", backupSummary.latestID ?? Self.missing()),
+            Self.row("settings.diagnostics.backup.version", backupSummary.latestVersionBuild ?? Self.missing()),
+            Self.row("settings.diagnostics.backup.path", supportURL.appendingPathComponent("Backups", isDirectory: true).path)
         ]
-        rollbackCommand = backupSummary.latestID.map { "./scripts/rollback-inputmethod.sh --to \($0)" }
     }
 
-    private static func row(_ key: String, _ value: String, _ preferredLanguages: [String]) -> SettingsKeyValuePresentation {
+    private static func row(_ key: String, _ value: String) -> SettingsKeyValuePresentation {
         SettingsKeyValuePresentation(
-            label: SettingsLocalization.string(key, preferredLanguages: preferredLanguages),
+            id: key,
+            label: SettingsLocalization.string(key),
             value: value
         )
     }
@@ -182,23 +182,21 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
     private static func fileRow(
         _ key: String,
         _ url: URL,
-        _ fileManager: FileManager,
-        _ preferredLanguages: [String]
+        _ fileManager: FileManager
     ) -> SettingsKeyValuePresentation {
         guard fileManager.fileExists(atPath: url.path) else {
-            return Self.row(key, Self.missing(preferredLanguages), preferredLanguages)
+            return Self.row(key, Self.missing())
         }
         let attributes = try? fileManager.attributesOfItem(atPath: url.path)
         let modifiedAt = (attributes?[.modificationDate] as? Date)
-            .map(Self.dateString(_:)) ?? Self.exists(true, preferredLanguages)
-        return Self.row(key, modifiedAt, preferredLanguages)
+            .map(Self.dateString(_:)) ?? Self.exists(true)
+        return Self.row(key, modifiedAt)
     }
 
     private static func acceptedLearningSummary(
         supportURL: URL,
         homeURL: URL,
-        fileManager: FileManager,
-        preferredLanguages: [String]
+        fileManager: FileManager
     ) -> [SettingsKeyValuePresentation] {
         let historyURL = supportURL.appendingPathComponent("AI/accepted-ai-learning.jsonl")
         let summaryURL = supportURL.appendingPathComponent("AI/accepted-ai-summary.json")
@@ -209,42 +207,29 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         let summaryExists = fileManager.fileExists(atPath: summaryURL.path)
         let summaryState: String
         if history.recordCount == 0, summary == nil, !summaryExists {
-            summaryState = SettingsLocalization.string(
-                "settings.diagnostics.acceptedLearning.summary.current",
-                preferredLanguages: preferredLanguages
-            )
+            summaryState = SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.current")
         } else if let summary,
                   summary.acceptedCount == history.recordCount,
                   summary.historyHash == history.historyHash {
-            summaryState = SettingsLocalization.string(
-                "settings.diagnostics.acceptedLearning.summary.current",
-                preferredLanguages: preferredLanguages
-            )
+            summaryState = SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.current")
         } else if summary == nil, !summaryExists {
-            summaryState = Self.missing(preferredLanguages)
+            summaryState = Self.missing()
         } else {
-            summaryState = SettingsLocalization.string(
-                "settings.diagnostics.acceptedLearning.summary.stale",
-                preferredLanguages: preferredLanguages
-            )
+            summaryState = SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.stale")
         }
 
         let lexicalInjected = (try? String(contentsOf: lexicalMarkdownURL, encoding: .utf8))
             .map { $0.contains("accepted-ai-summary:") } ?? false
 
         return [
-            Self.row("settings.diagnostics.acceptedLearning.records", "\(history.recordCount)", preferredLanguages),
-            Self.row("settings.diagnostics.acceptedLearning.summary", summaryState, preferredLanguages),
-            Self.row("settings.diagnostics.acceptedLearning.generatedAt", summary?.generatedAt ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.acceptedLearning.terms", "\(summary?.termCount ?? 0)", preferredLanguages),
-            Self.row("settings.diagnostics.acceptedLearning.recentCommits", "\(summary?.recentCommitCount ?? 0)", preferredLanguages),
+            Self.row("settings.diagnostics.acceptedLearning.records", "\(history.recordCount)"),
+            Self.row("settings.diagnostics.acceptedLearning.summary", summaryState),
+            Self.row("settings.diagnostics.acceptedLearning.generatedAt", summary?.generatedAt ?? Self.missing()),
+            Self.row("settings.diagnostics.acceptedLearning.terms", "\(summary?.termCount ?? 0)"),
+            Self.row("settings.diagnostics.acceptedLearning.recentCommits", "\(summary?.recentCommitCount ?? 0)"),
             Self.row(
                 "settings.diagnostics.acceptedLearning.lexicalInjected",
-                SettingsLocalization.string(
-                    lexicalInjected ? "settings.diagnostics.status.yes" : "settings.diagnostics.status.no",
-                    preferredLanguages: preferredLanguages
-                ),
-                preferredLanguages
+                SettingsLocalization.string(lexicalInjected ? "settings.diagnostics.status.yes" : "settings.diagnostics.status.no")
             )
         ]
     }
@@ -252,8 +237,7 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
     private static func acceptedFeedbackSummary(
         supportURL: URL,
         homeURL: URL,
-        fileManager: FileManager,
-        preferredLanguages: [String]
+        fileManager: FileManager
     ) -> [SettingsKeyValuePresentation] {
         let historyURL = supportURL.appendingPathComponent("AI/accepted-ai-feedback.jsonl")
         let summaryURL = supportURL.appendingPathComponent("AI/accepted-ai-feedback-summary.json")
@@ -263,36 +247,26 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         let summaryExists = fileManager.fileExists(atPath: summaryURL.path)
         let summaryState: String
         if history.recordCount == 0, summary == nil, !summaryExists {
-            summaryState = SettingsLocalization.string(
-                "settings.diagnostics.acceptedLearning.summary.current",
-                preferredLanguages: preferredLanguages
-            )
+            summaryState = SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.current")
         } else if let summary,
                   summary.feedbackCount == history.recordCount,
                   summary.historyHash == history.historyHash {
-            summaryState = SettingsLocalization.string(
-                "settings.diagnostics.acceptedLearning.summary.current",
-                preferredLanguages: preferredLanguages
-            )
+            summaryState = SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.current")
         } else if summary == nil, !summaryExists {
-            summaryState = Self.missing(preferredLanguages)
+            summaryState = Self.missing()
         } else {
-            summaryState = SettingsLocalization.string(
-                "settings.diagnostics.acceptedLearning.summary.stale",
-                preferredLanguages: preferredLanguages
-            )
+            summaryState = SettingsLocalization.string("settings.diagnostics.acceptedLearning.summary.stale")
         }
 
         return [
-            Self.row("settings.diagnostics.acceptedFeedback.records", "\(history.recordCount)", preferredLanguages),
-            Self.row("settings.diagnostics.acceptedFeedback.summary", summaryState, preferredLanguages),
-            Self.row("settings.diagnostics.acceptedFeedback.generatedAt", summary?.generatedAt ?? Self.missing(preferredLanguages), preferredLanguages),
-            Self.row("settings.diagnostics.acceptedFeedback.strong", "\(summary?.strongCount ?? 0)", preferredLanguages),
-            Self.row("settings.diagnostics.acceptedFeedback.avoidTerms", "\(summary?.avoidTermCount ?? 0)", preferredLanguages),
+            Self.row("settings.diagnostics.acceptedFeedback.records", "\(history.recordCount)"),
+            Self.row("settings.diagnostics.acceptedFeedback.summary", summaryState),
+            Self.row("settings.diagnostics.acceptedFeedback.generatedAt", summary?.generatedAt ?? Self.missing()),
+            Self.row("settings.diagnostics.acceptedFeedback.strong", "\(summary?.strongCount ?? 0)"),
+            Self.row("settings.diagnostics.acceptedFeedback.avoidTerms", "\(summary?.avoidTermCount ?? 0)"),
             Self.row(
                 "settings.diagnostics.acceptedFeedback.mirror",
-                Self.exists(fileManager.fileExists(atPath: mirrorURL.path), preferredLanguages),
-                preferredLanguages
+                Self.exists(fileManager.fileExists(atPath: mirrorURL.path))
             )
         ]
     }
@@ -381,28 +355,25 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         )
     }
 
-    private static func exists(_ value: Bool, _ preferredLanguages: [String]) -> String {
-        SettingsLocalization.string(
-            value ? "settings.diagnostics.status.exists" : "settings.diagnostics.status.missing",
-            preferredLanguages: preferredLanguages
-        )
+    private static func exists(_ value: Bool) -> String {
+        SettingsLocalization.string(value ? "settings.diagnostics.status.exists" : "settings.diagnostics.status.missing")
     }
 
-    private static func enabled(_ preferredLanguages: [String]) -> String {
-        SettingsLocalization.string("settings.diagnostics.status.enabled", preferredLanguages: preferredLanguages)
+    private static func enabled() -> String {
+        SettingsLocalization.string("settings.diagnostics.status.enabled")
     }
 
-    private static func disabled(_ preferredLanguages: [String]) -> String {
-        SettingsLocalization.string("settings.diagnostics.status.disabled", preferredLanguages: preferredLanguages)
+    private static func disabled() -> String {
+        SettingsLocalization.string("settings.diagnostics.status.disabled")
     }
 
-    private static func missing(_ preferredLanguages: [String]) -> String {
-        SettingsLocalization.string("settings.diagnostics.status.missing", preferredLanguages: preferredLanguages)
+    private static func missing() -> String {
+        SettingsLocalization.string("settings.diagnostics.status.missing")
     }
 
-    private static func installSourceDisplay(_ source: String?, _ preferredLanguages: [String]) -> String {
+    private static func installSourceDisplay(_ source: String?) -> String {
         guard let source, !source.isEmpty else {
-            return Self.missing(preferredLanguages)
+            return Self.missing()
         }
         let key: String
         switch source {
@@ -417,7 +388,7 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         default:
             return source
         }
-        return SettingsLocalization.string(key, preferredLanguages: preferredLanguages)
+        return SettingsLocalization.string(key)
     }
 
     private static func dateString(_ date: Date) -> String {
@@ -456,12 +427,10 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
     private static func providerStorageSummary(
         supportURL: URL,
-        fileManager: FileManager,
-        preferredLanguages: [String]
+        fileManager: FileManager
     ) -> ProviderStorageSummary {
         let canonicalURL = supportURL.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
         let legacyURL = supportURL.appendingPathComponent(FileProviderProfileStore.legacyFilename)
-        let snapshotURL = supportURL.appendingPathComponent(FileProviderProfileStore.legacySnapshotFilename)
         let legacyData = try? Data(contentsOf: legacyURL)
         let legacyObject = legacyData.flatMap {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
@@ -470,8 +439,6 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
             == FileProviderProfileStore.legacyTombstoneSchemaVersion
             && legacyObject?["canonicalFile"] as? String
             == FileProviderProfileStore.canonicalFilename
-        let legacyExpectsCanonical = (legacyObject?["canonicalExpected"] as? Bool)
-            ?? fileManager.fileExists(atPath: snapshotURL.path)
         let legacyExists = fileManager.fileExists(atPath: legacyURL.path)
         let legacyIsConfiguration = legacyExists && !legacyIsTombstone
 
@@ -485,12 +452,6 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         } else if legacyIsConfiguration {
             providerURL = legacyURL
             stateKey = "settings.diagnostics.ai.storage.legacyUnmigrated"
-        } else if legacyIsTombstone, legacyExpectsCanonical {
-            providerURL = canonicalURL
-            stateKey = "settings.diagnostics.ai.storage.canonicalMissing"
-        } else if legacyIsTombstone {
-            providerURL = canonicalURL
-            stateKey = "settings.diagnostics.ai.storage.initialized"
         } else {
             providerURL = canonicalURL
             stateKey = "settings.diagnostics.ai.storage.missing"
@@ -498,7 +459,7 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
         return ProviderStorageSummary(
             defaultProvider: Self.defaultProviderSummary(from: providerURL),
-            state: SettingsLocalization.string(stateKey, preferredLanguages: preferredLanguages)
+            state: SettingsLocalization.string(stateKey)
         )
     }
 
@@ -613,7 +574,7 @@ private struct BackupManifest: Decodable, Equatable, Sendable {
     var bundleIdentifier: String
     var appChecksum: String
     var includedPrefPane: Bool
-    var restoreCommand: String
+    var restoreCommand: String?
 }
 
 private struct BundleInfo: Equatable, Sendable {

@@ -1,6 +1,6 @@
 import Foundation
-import XCTest
 import KnowTypeCore
+import XCTest
 @testable import KnowTypeSettingsUI
 
 @MainActor
@@ -34,7 +34,113 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         )
     }
 
-    func testRefreshLoadsEntriesAndReportsDiagnostics() throws {
+    func testInitIsLazyAndRefreshLoadsOffMainThreadDroppingStaleResults() async throws {
+        let dir1 = URL(fileURLWithPath: "/tmp/lex-1")
+        let dir2 = URL(fileURLWithPath: "/tmp/lex-2")
+        let firstSnapshot = [
+            LexiconDirectoryStatus(
+                directory: dir1,
+                exists: true,
+                resourceFileCount: 1,
+                loadedEntryCount: 10,
+                diagnostics: []
+            )
+        ]
+        let secondSnapshot = [
+            LexiconDirectoryStatus(
+                directory: dir2,
+                exists: true,
+                resourceFileCount: 2,
+                loadedEntryCount: 25,
+                diagnostics: []
+            )
+        ]
+
+        actor Coordinator {
+            var callCount = 0
+            var ranOffMainThread: [Bool] = []
+            var firstContinuation: CheckedContinuation<[LexiconDirectoryStatus], Never>?
+            var firstStartedContinuation: CheckedContinuation<Void, Never>?
+
+            func waitForFirstStart() async {
+                if callCount >= 1 {
+                    return
+                }
+                await withCheckedContinuation { continuation in
+                    firstStartedContinuation = continuation
+                }
+            }
+
+            func nextResult(
+                ranOffMain: Bool,
+                secondSnapshot: [LexiconDirectoryStatus]
+            ) async -> [LexiconDirectoryStatus] {
+                callCount += 1
+                ranOffMainThread.append(ranOffMain)
+                if callCount == 1 {
+                    firstStartedContinuation?.resume()
+                    firstStartedContinuation = nil
+                    return await withCheckedContinuation { continuation in
+                        firstContinuation = continuation
+                    }
+                }
+                return secondSnapshot
+            }
+
+            func finishFirst(with snapshot: [LexiconDirectoryStatus]) {
+                firstContinuation?.resume(returning: snapshot)
+                firstContinuation = nil
+            }
+
+            func recordedState() -> (Int, [Bool]) {
+                (callCount, ranOffMainThread)
+            }
+        }
+
+        let coordinator = Coordinator()
+        let viewModel = LexiconSettingsViewModel(
+            directoryURLs: [dir1],
+            directoryScanner: { _ in
+                let offMain = Self.isRunningOffMainThread()
+                return await coordinator.nextResult(ranOffMain: offMain, secondSnapshot: secondSnapshot)
+            }
+        )
+
+        // Init must remain completely lazy with zero synchronous scanning.
+        XCTAssertTrue(viewModel.directories.isEmpty)
+        XCTAssertEqual(viewModel.totalLoadedEntryCount, 0)
+        XCTAssertNil(viewModel.lastRefreshDate)
+        XCTAssertFalse(viewModel.isLoading)
+        let initialState = await coordinator.recordedState()
+        XCTAssertEqual(initialState.0, 0)
+
+        let firstTask = Task {
+            await viewModel.refresh()
+        }
+        await coordinator.waitForFirstStart()
+        XCTAssertTrue(viewModel.isLoading)
+
+        // Newer refresh finishes before the first one.
+        await viewModel.refresh()
+        XCTAssertEqual(viewModel.directories, secondSnapshot)
+        XCTAssertEqual(viewModel.totalLoadedEntryCount, 25)
+        XCTAssertFalse(viewModel.isLoading)
+
+        // Stale first load finishes later; generation guard must ignore it.
+        await coordinator.finishFirst(with: firstSnapshot)
+        await firstTask.value
+        XCTAssertEqual(viewModel.directories, secondSnapshot)
+        XCTAssertEqual(viewModel.totalLoadedEntryCount, 25)
+        XCTAssertFalse(viewModel.isLoading)
+
+        // refreshIfNeeded must not trigger a redundant load once refreshed.
+        await viewModel.refreshIfNeeded()
+        let finalState = await coordinator.recordedState()
+        XCTAssertEqual(finalState.0, 2)
+        XCTAssertEqual(finalState.1, [true, true])
+    }
+
+    func testRefreshLoadsEntriesAndReportsDiagnostics() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("ce shi ci\t测试词\t0.99\n".utf8)
@@ -46,6 +152,7 @@ final class LexiconSettingsViewModelTests: XCTestCase {
             directoryURLs: [directory],
             dateProvider: { Date(timeIntervalSince1970: 1_234) }
         )
+        await viewModel.refresh()
 
         XCTAssertEqual(viewModel.totalLoadedEntryCount, 1)
         XCTAssertEqual(viewModel.lastRefreshDate, Date(timeIntervalSince1970: 1_234))
@@ -57,7 +164,7 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.directories.first?.diagnostics.first?.resourceID, "invalid.tsv")
     }
 
-    func testRefreshReportsInstalledManagedPackMetadataWithoutCountingItAsResource() throws {
+    func testRefreshReportsInstalledManagedPackMetadataWithoutCountingItAsResource() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("ce shi ci\t测试词\t0.99\n".utf8)
@@ -79,6 +186,7 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         try Data(metadata.utf8).write(to: directory.appendingPathComponent("rime-pinyin-simp.metadata.json"))
 
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory])
+        await viewModel.refresh()
 
         XCTAssertEqual(viewModel.directories.first?.resourceFileCount, 1)
         XCTAssertEqual(viewModel.directories.first?.loadedEntryCount, 1)
@@ -86,12 +194,13 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.directories.first?.installedPacks.first?.entryCount, 1)
     }
 
-    func testMissingDirectoryIsSilent() {
+    func testMissingDirectoryIsSilent() async {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeMissingLexicon-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory])
+        await viewModel.refresh()
 
         XCTAssertEqual(viewModel.totalLoadedEntryCount, 0)
         XCTAssertEqual(viewModel.directories.count, 1)
@@ -101,38 +210,42 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.directories.first?.diagnostics, [])
     }
 
-    func testCreateMissingDirectoriesCreatesAndRefreshesStatus() {
+    func testCreateMissingDirectoriesCreatesAndRefreshesStatus() async {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeCreateLexicon-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory])
+        await viewModel.refresh()
 
         XCTAssertEqual(viewModel.directories.first?.exists, false)
 
-        XCTAssertTrue(viewModel.createMissingDirectories())
+        let created = await viewModel.createMissingDirectories()
+        XCTAssertTrue(created)
 
         XCTAssertEqual(viewModel.directories.first?.exists, true)
         XCTAssertEqual(viewModel.lastActionMessage, "已创建 1 个词库目录。")
     }
 
-    func testCreateMissingDirectoriesReportsNoopWhenAllExist() throws {
+    func testCreateMissingDirectoriesReportsNoopWhenAllExist() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory])
 
-        XCTAssertTrue(viewModel.createMissingDirectories())
+        let created = await viewModel.createMissingDirectories()
+        XCTAssertTrue(created)
 
         XCTAssertEqual(viewModel.directories.first?.exists, true)
         XCTAssertEqual(viewModel.lastActionMessage, "所有词库目录都已存在。")
     }
 
-    func testCreateSampleLexiconResourceCreatesDirectoryAndRefreshesStatus() {
+    func testCreateSampleLexiconResourceCreatesDirectoryAndRefreshesStatus() async {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeSampleLexicon-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory])
 
-        XCTAssertTrue(viewModel.createSampleLexiconResource())
+        let created = await viewModel.createSampleLexiconResource()
+        XCTAssertTrue(created)
 
         let file = directory.appendingPathComponent(LexiconSettingsViewModel.sampleResourceFileName)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
@@ -142,14 +255,15 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.lastActionMessage, "已创建 knowtype-sample.tsv。")
     }
 
-    func testCreateSampleLexiconResourceDoesNotOverwriteExistingFile() throws {
+    func testCreateSampleLexiconResourceDoesNotOverwriteExistingFile() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent(LexiconSettingsViewModel.sampleResourceFileName)
         try Data("zi zao ci\t已有词\t0.5\n".utf8).write(to: file)
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory])
 
-        XCTAssertTrue(viewModel.createSampleLexiconResource())
+        let created = await viewModel.createSampleLexiconResource()
+        XCTAssertTrue(created)
 
         XCTAssertEqual(
             String(decoding: try Data(contentsOf: file), as: UTF8.self),
@@ -218,11 +332,12 @@ final class LexiconSettingsViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.isInstallingRecommendedPack)
     }
 
-    func testDuplicateDirectoriesAreShownOnce() throws {
+    func testDuplicateDirectoriesAreShownOnce() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let viewModel = LexiconSettingsViewModel(directoryURLs: [directory, directory])
+        await viewModel.refresh()
 
         XCTAssertEqual(viewModel.directories.map(\.directory.path), [directory.path])
     }
@@ -312,5 +427,9 @@ final class LexiconSettingsViewModelTests: XCTestCase {
             .appendingPathComponent("KnowTypeLexiconSettingsViewModelTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    nonisolated private static func isRunningOffMainThread() -> Bool {
+        !Thread.isMainThread
     }
 }

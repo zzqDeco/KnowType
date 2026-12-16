@@ -3,7 +3,6 @@ import KnowTypeProviders
 
 enum ProviderProfileEditingPolicy {
     typealias SecretResolver = (String) throws -> String?
-    typealias CredentialReferenceGenerator = (String) -> String
 
     static var defaultProviderValidationError: String {
         SettingsLocalization.string("settings.provider.validation.defaultProviderRequired")
@@ -20,8 +19,7 @@ enum ProviderProfileEditingPolicy {
 
     enum SecretMutation: Equatable {
         case none
-        case set(value: String, secretName: String, oldSecretName: String?)
-        case delete(secretName: String)
+        case set(value: String, secretName: String, supersededSecretName: String?)
 
         var newSecret: (value: String, name: String)? {
             guard case .set(let value, let secretName, _) = self else {
@@ -30,15 +28,11 @@ enum ProviderProfileEditingPolicy {
             return (value, secretName)
         }
 
-        var retiredSecretName: String? {
-            switch self {
-            case .none:
+        var supersededSecretName: String? {
+            guard case .set(_, _, let supersededSecretName) = self else {
                 return nil
-            case .set(_, _, let oldSecretName):
-                return oldSecretName
-            case .delete(let secretName):
-                return secretName
             }
+            return supersededSecretName
         }
     }
 
@@ -46,16 +40,16 @@ enum ProviderProfileEditingPolicy {
         "knowtype.provider.\(profileID).apiKey"
     }
 
-    static func credentialSecretName(for profileID: String, credentialID: UUID = UUID()) -> String {
-        "knowtype.provider.\(profileID).credential.\(credentialID.uuidString)"
-    }
-
-    private static func isCredentialSecretName(_ name: String, for profileID: String) -> Bool {
-        let prefix = "knowtype.provider.\(profileID).credential."
-        guard name.hasPrefix(prefix) else {
+    static func areKindsSecretCompatible(_ lhs: ProviderKind, _ rhs: ProviderKind) -> Bool {
+        if lhs == rhs {
+            return true
+        }
+        switch (lhs, rhs) {
+        case (.openAIChat, .openAIResponses), (.openAIResponses, .openAIChat):
+            return true
+        default:
             return false
         }
-        return UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
     }
 
     static func profileScopedSecrets(_ profiles: [ProviderProfile]) -> [ProviderProfile] {
@@ -126,25 +120,15 @@ enum ProviderProfileEditingPolicy {
         draft: ProviderProfileDraft,
         profiles: [ProviderProfile],
         file: ProviderProfilesFile,
-        secretResolver: SecretResolver,
-        credentialReferenceGenerator: CredentialReferenceGenerator = {
-            credentialSecretName(for: $0)
-        }
+        secretResolver: SecretResolver
     ) throws -> SavePlan {
         var profile = try draft.makeProfile()
         let existingProfile = profiles.first(where: { $0.id == profile.id })
         let mutation = secretMutation(
             for: profile,
             existingProfile: existingProfile,
-            draftAPIKey: draft.apiKey,
-            credentialReferenceGenerator: credentialReferenceGenerator
+            draftAPIKey: draft.apiKey
         )
-        if case .set(_, let secretName, _) = mutation {
-            guard isCredentialSecretName(secretName, for: profile.id),
-                  !profiles.contains(where: { $0.secretName == secretName }) else {
-                throw ProviderProfilesViewModelError.invalidCredentialReference
-            }
-        }
         try validateSecretAvailability(
             for: profile,
             existingProfile: existingProfile,
@@ -155,8 +139,6 @@ enum ProviderProfileEditingPolicy {
         switch mutation {
         case .set(_, let secretName, _):
             profile.secretName = secretName
-        case .delete:
-            profile.secretName = nil
         case .none:
             if requiresSecret(profile) {
                 profile.secretName = existingProfile?.secretName ?? profile.secretName ?? secretName(for: profile.id)
@@ -208,9 +190,7 @@ enum ProviderProfileEditingPolicy {
         let trimmedAPIKey = draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let apiKey: String?
         if trimmedAPIKey.isEmpty {
-            if shouldClearBlankOptionalSecret(for: profile, existingProfile: existingProfile) {
-                apiKey = nil
-            } else if canReuseExistingSecret(for: profile, existingProfile: existingProfile) {
+            if canReuseExistingSecret(for: profile, existingProfile: existingProfile) {
                 apiKey = try resolvedExistingSecret(for: profile, secretResolver: secretResolver)
             } else {
                 apiKey = nil
@@ -218,8 +198,10 @@ enum ProviderProfileEditingPolicy {
             if requiresSecret(profile), apiKey == nil {
                 throw ProviderProfilesViewModelError.missingAPIKey
             }
-        } else {
+        } else if requiresSecret(profile) || acceptsOptionalSecret(profile) {
             apiKey = trimmedAPIKey
+        } else {
+            apiKey = nil
         }
 
         profile.secretName = apiKey == nil ? nil : profile.secretName
@@ -263,8 +245,7 @@ enum ProviderProfileEditingPolicy {
               profile.secretName == existingSecretName else {
             return false
         }
-        return profile.kind == existingProfile.kind
-            && credentialEndpointScope(profile.baseURL) == credentialEndpointScope(existingProfile.baseURL)
+        return areKindsSecretCompatible(profile.kind, existingProfile.kind)
     }
 
     private static func validateSecretAvailability(
@@ -315,48 +296,29 @@ enum ProviderProfileEditingPolicy {
     private static func secretMutation(
         for profile: ProviderProfile,
         existingProfile: ProviderProfile?,
-        draftAPIKey: String,
-        credentialReferenceGenerator: CredentialReferenceGenerator
+        draftAPIKey: String
     ) -> SecretMutation {
         let trimmedAPIKey = draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if requiresSecret(profile) || acceptsOptionalSecret(profile) {
-            guard !trimmedAPIKey.isEmpty else {
-                if shouldClearBlankOptionalSecret(for: profile, existingProfile: existingProfile),
-                   let oldSecretName = existingProfile?.secretName {
-                    return .delete(secretName: oldSecretName)
-                }
-                if acceptsOptionalSecret(profile),
-                   !canReuseExistingSecret(for: profile, existingProfile: existingProfile),
-                   let oldSecretName = existingProfile?.secretName {
-                    return .delete(secretName: oldSecretName)
-                }
-                return .none
-            }
-            let secretName = credentialReferenceGenerator(profile.id)
-            return .set(value: trimmedAPIKey, secretName: secretName, oldSecretName: existingProfile?.secretName)
-        }
-
-        guard let oldSecretName = existingProfile?.secretName else {
+        guard !trimmedAPIKey.isEmpty,
+              requiresSecret(profile) || acceptsOptionalSecret(profile) else {
+            // Never silently delete a stored Keychain secret on blank API key input;
+            // deletion only occurs via explicit clearAPIKey() or deleteProfile().
             return .none
         }
-        return .delete(secretName: oldSecretName)
-    }
 
-    private static func shouldClearBlankOptionalSecret(
-        for profile: ProviderProfile,
-        existingProfile: ProviderProfile?
-    ) -> Bool {
-        guard let existingProfile else {
-            return false
+        let targetSecretName = secretName(for: profile.id)
+        let superseded: String?
+        if let existingSecretName = existingProfile?.secretName,
+           existingSecretName != targetSecretName {
+            superseded = existingSecretName
+        } else {
+            superseded = nil
         }
-        switch profile.kind {
-        case .openAIChat, .openAIResponses:
-            return isLocalBaseURL(profile.baseURL)
-                && (profile.kind != existingProfile.kind || !isLocalBaseURL(existingProfile.baseURL))
-        case .anthropicMessages, .geminiNative, .ollamaNative, .customHTTP:
-            return false
-        }
+        return .set(
+            value: trimmedAPIKey,
+            secretName: targetSecretName,
+            supersededSecretName: superseded
+        )
     }
 
     private static func requiresModel(kind: ProviderKind, baseURL: URL?) -> Bool {
@@ -398,25 +360,6 @@ enum ProviderProfileEditingPolicy {
             || host == "127.0.0.1"
             || host == "::1"
             || host.hasSuffix(".local")
-    }
-
-    private static func credentialEndpointScope(_ url: URL) -> String {
-        let scheme = url.scheme?.lowercased() ?? ""
-        let host = url.host(percentEncoded: false)?.lowercased() ?? ""
-        let port = url.port ?? defaultPort(for: scheme)
-        let portValue = port.map(String.init) ?? ""
-        return "\(scheme)://\(host):\(portValue)"
-    }
-
-    private static func defaultPort(for scheme: String) -> Int? {
-        switch scheme {
-        case "http":
-            return 80
-        case "https":
-            return 443
-        default:
-            return nil
-        }
     }
 
     static func isSecretReferenced(_ secretName: String, in profiles: [ProviderProfile]) -> Bool {

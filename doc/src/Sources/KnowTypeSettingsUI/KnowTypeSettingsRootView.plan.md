@@ -3,24 +3,28 @@
 ## Responsibility
 
 `KnowTypeSettingsRootView` composes the shared SwiftUI settings surface used by
-the standalone app, preference pane, and IMK preferences window.
+the standalone settings app and IMK preferences window.
 
 ## Boundaries
 
-- View composition stays here; business rules belong in ViewModels and shared
-  models.
+- View composition and root ViewModel ownership stay here; business rules belong
+  in ViewModels and shared models.
 - Host-specific AppKit wrappers should not fork settings behavior.
 
 ## Behavior Notes
 
-- The root view should keep provider, input behavior, privacy, lexicon, and
-  debug install areas available from all settings hosts.
-- Default ViewModel parameters use `= nil` so default instances are created
-  lazily inside `@StateObject(wrappedValue:)` autoclosures rather than eagerly
-  at parent call sites.
-- Keep user-facing copy concise and current-state focused.
+- `KnowTypeSettingsRootView()` delegates to `OwnedSettingsRootView`, which owns
+  `ProviderProfilesViewModel`, `RuntimePreferencesViewModel`,
+  `LexiconSettingsViewModel`, and `InputModePreferencesViewModel` as plain
+  default-initialized `@StateObject` properties.
+- `KnowTypeSettingsRootView(viewModel:runtimePreferencesViewModel:lexiconViewModel:inputModeViewModel:)`
+  passes caller-owned ViewModels directly to `ProviderProfilesView` as
+  `@ObservedObject` without wrapping injected instances in `@StateObject`.
+- If default `FileProviderProfileStore` initialization fails, a fallback
+  `FailingProviderProfileStore` puts `ProviderProfilesViewModel` into
+  `isPersistenceBlocked` with explicit recovery UI.
 
 ## Tests
 
-- ViewModel tests for each settings area
-- Manual local settings launch when UI layout changes
+- `ProviderProfilesPresentationTests`
+- `ProviderProfilesViewModelTests`
