@@ -4,6 +4,12 @@ import XCTest
 @testable import KnowTypeProviders
 @testable import KnowTypeSettingsUI
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 @MainActor
 final class ProviderProfilesViewModelTests: XCTestCase {
     func testLoadsProviderDefaultsWhenStoreIsEmpty() throws {
@@ -1443,6 +1449,176 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertTrue(deleteSecrets.deleteSecretCalls.isEmpty)
     }
 
+    func testSavedProfileConnectionResolvesLatestPersistedProfileAndSecretUnderSharedLock() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-saved-conn-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+
+        let secretName = "knowtype.provider.work.apiKey"
+        let oldURL = URL(string: "https://old.example.com/v1")!
+        let newURL = URL(string: "https://new.example.com/v1")!
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: oldURL,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [initial]
+            return updated
+        }
+
+        let backingSecrets = InMemorySecretStore(values: [secretName: "sk-old"])
+        var observedSharedLockHeld = false
+        let probingSecrets = SharedLockProbingSecretStore(
+            base: backingSecrets,
+            lockFileURL: storeB.lockFileURL,
+            onSharedLockObserved: { observedSharedLockHeld = true }
+        )
+        let capture = ConfigurationRecorder()
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: backingSecrets)
+        let viewModelB = ProviderProfilesViewModel(
+            profileStore: storeB,
+            secretStore: probingSecrets,
+            connectionTester: { configuration in
+                await capture.append(configuration)
+                return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
+            }
+        )
+
+        // Window A atomically updates both endpoint URL and stable Keychain API key.
+        viewModelA.draft.baseURL = newURL.absoluteString
+        viewModelA.draft.apiKey = "sk-new"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        // Window B tests the saved service without reloading first: must resolve the consistent
+        // updated (newURL, "sk-new") pair under flock(LOCK_SH), never (oldURL, "sk-new").
+        let didConnect = await viewModelB.testSavedProfileConnection()
+        XCTAssertTrue(didConnect)
+        XCTAssertTrue(observedSharedLockHeld)
+        let configurations = await capture.configurations
+        XCTAssertEqual(configurations.count, 1)
+        XCTAssertEqual(configurations.first?.baseURL, newURL)
+        XCTAssertEqual(configurations.first?.apiKey, "sk-new")
+
+        // If Window A deletes the profile, Window B fails cleanly with staleBaseline and makes no HTTP request.
+        XCTAssertTrue(viewModelA.deleteProfile(id: "work"))
+        let didConnectAfterDelete = await viewModelB.testSavedProfileConnection()
+        XCTAssertFalse(didConnectAfterDelete)
+        XCTAssertEqual(
+            viewModelB.savedConnectionStatus,
+            .failure(ProviderProfilesViewModelError.staleBaseline.localizedDescription)
+        )
+        let configurationsAfterDelete = await capture.configurations
+        XCTAssertEqual(configurationsAfterDelete.count, 1)
+    }
+
+    func testDraftConnectionRefusesStaleEndpointCredentialWhenReplacedConcurrently() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-draft-conn-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename)
+        let storeA = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        let storeB = FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+
+        let workSecret = "knowtype.provider.work.apiKey"
+        let otherSecret = "knowtype.provider.other.apiKey"
+        let originalWorkURL = URL(string: "https://api.openai.com/v1")!
+        let replacedWorkURL = URL(string: "https://replacement.example.com/v1")!
+        let work = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: originalWorkURL,
+            model: "gpt-4.1-mini",
+            secretName: workSecret,
+            isDefault: true
+        )
+        let other = ProviderProfile(
+            id: "other",
+            displayName: "Other",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://other.example.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: otherSecret,
+            isDefault: false
+        )
+        _ = try storeA.transactProfiles(expectedRevision: 0) { current in
+            var updated = current
+            updated.profiles = [work, other]
+            return updated
+        }
+
+        let backingSecrets = InMemorySecretStore(values: [
+            workSecret: "sk-openai",
+            otherSecret: "sk-other"
+        ])
+        var observedSharedLockHeld = false
+        let probingSecrets = SharedLockProbingSecretStore(
+            base: backingSecrets,
+            lockFileURL: storeB.lockFileURL,
+            onSharedLockObserved: { observedSharedLockHeld = true }
+        )
+        let capture = ConfigurationRecorder()
+        let viewModelA = ProviderProfilesViewModel(profileStore: storeA, secretStore: backingSecrets)
+        let viewModelB = ProviderProfilesViewModel(
+            profileStore: storeB,
+            secretStore: probingSecrets,
+            connectionTester: { configuration in
+                await capture.append(configuration)
+                return ProviderConnectionDiagnosticResult(providerName: "openai_chat", candidateCount: 1)
+            }
+        )
+
+        // 1. Unrelated edit to another profile in Window A MUST NOT block Window B's draft test of "work".
+        viewModelA.selectProfile(id: "other")
+        viewModelA.draft.baseURL = "https://other-updated.example.com/v1"
+        viewModelA.draft.apiKey = "sk-other-updated"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        let unrelatedResult = await viewModelB.testDraftConnection()
+        XCTAssertTrue(unrelatedResult)
+        XCTAssertTrue(observedSharedLockHeld)
+        let afterUnrelated = await capture.configurations
+        XCTAssertEqual(afterUnrelated.count, 1)
+        XCTAssertEqual(afterUnrelated.first?.baseURL, originalWorkURL)
+        XCTAssertEqual(afterUnrelated.first?.apiKey, "sk-openai")
+
+        // 2. Concurrent replacement of "work"'s endpoint origin + Keychain key in Window A:
+        //    Window B (with blank draft.apiKey) MUST refuse to send "sk-replacement" to originalWorkURL.
+        viewModelA.selectProfile(id: "work")
+        viewModelA.draft.baseURL = replacedWorkURL.absoluteString
+        viewModelA.draft.apiKey = "sk-replacement"
+        XCTAssertTrue(viewModelA.saveDraft())
+
+        let staleOriginResult = await viewModelB.testDraftConnection()
+        XCTAssertFalse(staleOriginResult)
+        XCTAssertEqual(
+            viewModelB.draftConnectionStatus,
+            .failure(ProviderProfilesViewModelError.staleBaseline.localizedDescription)
+        )
+        let afterStaleOrigin = await capture.configurations
+        XCTAssertEqual(afterStaleOrigin.count, 1)
+
+        // 3. Concurrent deletion of "work" in Window A also refuses to send any HTTP request.
+        XCTAssertTrue(viewModelA.deleteProfile(id: "work"))
+        let deletedResult = await viewModelB.testDraftConnection()
+        XCTAssertFalse(deletedResult)
+        XCTAssertEqual(
+            viewModelB.draftConnectionStatus,
+            .failure(ProviderProfilesViewModelError.staleBaseline.localizedDescription)
+        )
+        let afterDelete = await capture.configurations
+        XCTAssertEqual(afterDelete.count, 1)
+    }
+
     func testResetToDefaultProfilesUsesMonotonicRevisionAcrossBaselineAndCorruptFile() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("provider-vm-monotonic-reset-\(UUID().uuidString)", isDirectory: true)
@@ -2687,6 +2863,44 @@ private final class ConcurrentReplacementProfileStore: ProviderProfileStore, @un
         onAfterCommit = nil
         lock.unlock()
         try hook?(self)
+    }
+}
+
+private final class SharedLockProbingSecretStore: SecretStore, @unchecked Sendable {
+    private let base: any SecretStore
+    private let lockFileURL: URL
+    private let onSharedLockObserved: () -> Void
+
+    init(
+        base: any SecretStore,
+        lockFileURL: URL,
+        onSharedLockObserved: @escaping () -> Void
+    ) {
+        self.base = base
+        self.lockFileURL = lockFileURL
+        self.onSharedLockObserved = onSharedLockObserved
+    }
+
+    func secret(named name: String) throws -> String? {
+        let fd = open(lockFileURL.path, O_RDONLY | O_CLOEXEC)
+        if fd >= 0 {
+            let result = flock(fd, LOCK_EX | LOCK_NB)
+            if result != 0 && errno == EWOULDBLOCK {
+                onSharedLockObserved()
+            } else if result == 0 {
+                _ = flock(fd, LOCK_UN)
+            }
+            _ = close(fd)
+        }
+        return try base.secret(named: name)
+    }
+
+    func setSecret(_ value: String, named name: String) throws {
+        try base.setSecret(value, named: name)
+    }
+
+    func deleteSecret(named name: String) throws {
+        try base.deleteSecret(named: name)
     }
 }
 
