@@ -4,11 +4,9 @@ import KnowTypeCore
 @testable import KnowTypeProviders
 
 private let liveSmokeEnabledVariable = "KNOWTYPE_PROVIDER_LIVE_SMOKE"
+private let liveSmokeBaseURLVariable = "KNOWTYPE_PROVIDER_LIVE_BASE_URL"
 private let liveSmokeAPIKeyVariable = "KNOWTYPE_PROVIDER_LIVE_API_KEY"
 private let liveSmokeModelVariable = "KNOWTYPE_PROVIDER_LIVE_MODEL"
-private let defaultLiveSmokeAPIKey = "local-544c98478806455ae2c63d54830cc3d3"
-private let defaultLiveSmokeModel = "gpt-5.3-codex-spark"
-private let liveSmokeBaseURL = URL(string: "http://127.0.0.1:8317/v1")!
 private let liveSmokeProviderTimeoutSeconds: TimeInterval = 12
 private let expectedRuntimeBudgetSeconds: TimeInterval = 10
 
@@ -34,6 +32,7 @@ private actor LiveRecordingHTTPClient: HTTPClient {
 
 private actor FixtureRecordingHTTPClient: HTTPClient {
     private var requestedPaths: [String] = []
+    private let fallbackURL = URL(string: "http://127.0.0.1:18080/v1")!
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         if let path = request.url?.path {
@@ -48,7 +47,7 @@ private actor FixtureRecordingHTTPClient: HTTPClient {
         let escaped = content.replacingOccurrences(of: "\"", with: "\\\"")
         let data = Data(#"{"choices":[{"message":{"content":"\#(escaped)"}}]}"#.utf8)
         let response = HTTPURLResponse(
-            url: request.url ?? liveSmokeBaseURL,
+            url: request.url ?? fallbackURL,
             statusCode: 200,
             httpVersion: nil,
             headerFields: nil
@@ -69,60 +68,42 @@ private struct ThrowingContinuationProvider: LLMProvider {
     }
 }
 
-private struct LiveSmokeModelResolution: Equatable {
-    var model: String
-    var source: String
-
-    var overrideHint: String {
-        "Set \(liveSmokeModelVariable)=<model-id> to override the live smoke model."
-    }
+private struct LiveSmokeConfiguration: Equatable {
+    var baseURL: URL
+    var apiKey: String?
+    var model: String?
 }
 
-private enum LiveSmokeModelResolver {
-    static func resolveFromDefaultStore(
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> LiveSmokeModelResolution {
-        resolve(
-            environment: environment,
-            profilesFile: (try? FileProviderProfileStore.defaultStore().loadProfiles())
-        )
+private enum LiveSmokeConfigurationResolver {
+    enum Resolution: Equatable {
+        case ready(LiveSmokeConfiguration)
+        case skip(String)
     }
 
     static func resolve(
-        environment: [String: String],
-        profilesFile: ProviderProfilesFile?
-    ) -> LiveSmokeModelResolution {
-        if let override = trimmed(environment[liveSmokeModelVariable]) {
-            return LiveSmokeModelResolution(
-                model: override,
-                source: "environment \(liveSmokeModelVariable)"
-            )
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        requireModel: Bool
+    ) -> Resolution {
+        guard trimmed(environment[liveSmokeEnabledVariable]) == "1" else {
+            return .skip("Set \(liveSmokeEnabledVariable)=1 to run live provider smoke tests.")
         }
-
-        if let profile = profilesFile?.profiles.first(where: isLiveSmokeLocalDefaultProfile),
-           let model = trimmed(profile.model) {
-            return LiveSmokeModelResolution(
-                model: model,
-                source: "default local provider profile \(profile.id)"
-            )
+        guard let rawBaseURL = trimmed(environment[liveSmokeBaseURLVariable]),
+              let baseURL = URL(string: rawBaseURL),
+              ProviderEndpointURLPolicy.isAllowedRuntimeURL(baseURL) else {
+            return .skip("Set \(liveSmokeBaseURLVariable)=<http(s)-endpoint-url> to run live provider smoke tests.")
         }
-
-        return LiveSmokeModelResolution(
-            model: defaultLiveSmokeModel,
-            source: "built-in fallback \(defaultLiveSmokeModel)"
+        let model = trimmed(environment[liveSmokeModelVariable])
+        if requireModel, model == nil {
+            return .skip("Set \(liveSmokeModelVariable)=<model-id> to run continuation live smoke tests.")
+        }
+        let apiKey = trimmed(environment[liveSmokeAPIKeyVariable])
+        return .ready(
+            LiveSmokeConfiguration(
+                baseURL: baseURL,
+                apiKey: apiKey,
+                model: model
+            )
         )
-    }
-
-    private static func isLiveSmokeLocalDefaultProfile(_ profile: ProviderProfile) -> Bool {
-        profile.isDefault
-            && profile.kind == .openAIChat
-            && normalizedBaseURL(profile.baseURL) == normalizedBaseURL(liveSmokeBaseURL)
-    }
-
-    private static func normalizedBaseURL(_ url: URL) -> String {
-        url.absoluteString
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
     }
 
     private static func trimmed(_ value: String?) -> String? {
@@ -135,65 +116,84 @@ private enum LiveSmokeModelResolver {
 }
 
 final class ProviderLiveSmokeTests: XCTestCase {
-    func testLiveSmokeModelResolutionUsesEnvironmentOverride() {
-        let profilesFile = ProviderProfilesFile(profiles: [
-            localProfile(model: "profile-model")
-        ])
-
-        let resolution = LiveSmokeModelResolver.resolve(
-            environment: [liveSmokeModelVariable: " env-model \n"],
-            profilesFile: profilesFile
+    func testLiveSmokeConfigurationSkipsWhenUnsetWithoutHardcodedCredentialsOrDiskReads() {
+        XCTAssertEqual(
+            LiveSmokeConfigurationResolver.resolve(environment: [:], requireModel: false),
+            .skip("Set \(liveSmokeEnabledVariable)=1 to run live provider smoke tests.")
         )
-
-        XCTAssertEqual(resolution.model, "env-model")
-        XCTAssertEqual(resolution.source, "environment \(liveSmokeModelVariable)")
-    }
-
-    func testLiveSmokeModelResolutionUsesLocalDefaultProfileModel() {
-        let profilesFile = ProviderProfilesFile(profiles: [
-            ProviderProfile(
-                displayName: "Remote",
-                kind: .openAIChat,
-                baseURL: URL(string: "https://api.example.com")!,
-                model: "remote-model",
-                isDefault: true
+        XCTAssertEqual(
+            LiveSmokeConfigurationResolver.resolve(
+                environment: [liveSmokeEnabledVariable: "1"],
+                requireModel: false
             ),
-            localProfile(model: "gpt-5.3-codex-spark")
-        ])
-
-        let resolution = LiveSmokeModelResolver.resolve(
-            environment: [:],
-            profilesFile: profilesFile
+            .skip("Set \(liveSmokeBaseURLVariable)=<http(s)-endpoint-url> to run live provider smoke tests.")
         )
-
-        XCTAssertEqual(resolution.model, "gpt-5.3-codex-spark")
-        XCTAssertTrue(resolution.source.contains("default local provider profile"))
+        XCTAssertEqual(
+            LiveSmokeConfigurationResolver.resolve(
+                environment: [
+                    liveSmokeEnabledVariable: "1",
+                    liveSmokeBaseURLVariable: "http://127.0.0.1:18080/v1"
+                ],
+                requireModel: true
+            ),
+            .skip("Set \(liveSmokeModelVariable)=<model-id> to run continuation live smoke tests.")
+        )
     }
 
-    func testLiveSmokeModelResolutionFallsBackWhenProfileMissingOrBlank() {
-        XCTAssertEqual(
-            LiveSmokeModelResolver.resolve(environment: [:], profilesFile: nil).model,
-            defaultLiveSmokeModel
+    func testLiveSmokeConfigurationUsesExplicitEnvironmentVariablesOnly() {
+        let resolution = LiveSmokeConfigurationResolver.resolve(
+            environment: [
+                liveSmokeEnabledVariable: "1",
+                liveSmokeBaseURLVariable: " https://example.invalid/v1 \n",
+                liveSmokeModelVariable: " test-model ",
+                liveSmokeAPIKeyVariable: " test-token "
+            ],
+            requireModel: true
         )
+
         XCTAssertEqual(
-            LiveSmokeModelResolver.resolve(
-                environment: [:],
-                profilesFile: ProviderProfilesFile(profiles: [localProfile(model: " ")])
-            ).model,
-            defaultLiveSmokeModel
+            resolution,
+            .ready(
+                LiveSmokeConfiguration(
+                    baseURL: URL(string: "https://example.invalid/v1")!,
+                    apiKey: "test-token",
+                    model: "test-model"
+                )
+            )
+        )
+    }
+
+    func testLiveSmokeConfigurationAllowsOptionalAPIKeyWhenOmitted() {
+        let resolution = LiveSmokeConfigurationResolver.resolve(
+            environment: [
+                liveSmokeEnabledVariable: "1",
+                liveSmokeBaseURLVariable: "http://127.0.0.1:18080/v1"
+            ],
+            requireModel: false
+        )
+
+        XCTAssertEqual(
+            resolution,
+            .ready(
+                LiveSmokeConfiguration(
+                    baseURL: URL(string: "http://127.0.0.1:18080/v1")!,
+                    apiKey: nil,
+                    model: nil
+                )
+            )
         )
     }
 
     func testContinuationLiveSmokeConfigurationUsesExplicitModelAndSkipsDiscovery() async throws {
-        let resolution = LiveSmokeModelResolver.resolve(
-            environment: [:],
-            profilesFile: ProviderProfilesFile(profiles: [
-                localProfile(model: "gpt-5.3-codex-spark")
-            ])
-        )
         let client = FixtureRecordingHTTPClient()
         let provider = OpenAIChatProvider(
-            configuration: continuationLiveSmokeConfiguration(modelResolution: resolution),
+            configuration: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: URL(string: "http://127.0.0.1:18080/v1")!,
+                apiKey: nil,
+                model: "fixture-model",
+                timeoutSeconds: liveSmokeProviderTimeoutSeconds
+            ),
             httpClient: client
         )
 
@@ -213,18 +213,26 @@ final class ProviderLiveSmokeTests: XCTestCase {
     }
 
     func testLocalOpenAICompatibleModelDiscoveryLiveSmoke() async throws {
-        try requireLiveSmokeEnabled()
+        let smokeConfig = try requireLiveSmokeConfiguration(requireModel: false)
         let discovery = OpenAICompatibleModelDiscovery()
 
-        let model = try await discovery.resolvedModel(for: modelDiscoveryLiveSmokeConfiguration())
+        let model = try await discovery.resolvedModel(
+            for: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: smokeConfig.baseURL,
+                apiKey: smokeConfig.apiKey,
+                model: "",
+                timeoutSeconds: liveSmokeProviderTimeoutSeconds
+            )
+        )
 
         XCTAssertFalse(model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     func testLocalOpenAICompatibleContinuationLiveSmoke() async throws {
-        try requireLiveSmokeEnabled()
+        let smokeConfig = try requireLiveSmokeConfiguration(requireModel: true)
+        let model = try XCTUnwrap(smokeConfig.model)
         let client = LiveRecordingHTTPClient()
-        let modelResolution = LiveSmokeModelResolver.resolveFromDefaultStore()
         let lockedPrefix = "我觉得这个方案"
         let request = LLMRequest(
             task: .continuation,
@@ -235,7 +243,13 @@ final class ProviderLiveSmokeTests: XCTestCase {
             lengthLevel: .short
         )
         let provider = OpenAIChatProvider(
-            configuration: continuationLiveSmokeConfiguration(modelResolution: modelResolution),
+            configuration: ProviderConfiguration(
+                kind: .openAIChat,
+                baseURL: smokeConfig.baseURL,
+                apiKey: smokeConfig.apiKey,
+                model: model,
+                timeoutSeconds: liveSmokeProviderTimeoutSeconds
+            ),
             httpClient: client
         )
 
@@ -244,14 +258,14 @@ final class ProviderLiveSmokeTests: XCTestCase {
         do {
             response = try await provider.complete(request)
         } catch let error as URLError where error.code == .timedOut {
-            XCTFail("transport timeout: model=\(modelResolution.model) source=\(modelResolution.source) did not respond within \(liveSmokeProviderTimeoutSeconds)s. \(modelResolution.overrideHint) Error: \(error)")
+            XCTFail("transport timeout: model=\(model) did not respond within \(liveSmokeProviderTimeoutSeconds)s. Error: \(error)")
             return
         } catch {
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorTimedOut {
-                XCTFail("transport timeout: model=\(modelResolution.model) source=\(modelResolution.source) did not respond within \(liveSmokeProviderTimeoutSeconds)s. \(modelResolution.overrideHint) Error: \(error)")
+                XCTFail("transport timeout: model=\(model) did not respond within \(liveSmokeProviderTimeoutSeconds)s. Error: \(error)")
             } else {
-                XCTFail("local provider failure before live smoke could validate runtime budget: model=\(modelResolution.model) source=\(modelResolution.source). \(modelResolution.overrideHint) Error: \(error)")
+                XCTFail("provider failure before live smoke could validate runtime budget: model=\(model). Error: \(error)")
             }
             return
         }
@@ -264,18 +278,18 @@ final class ProviderLiveSmokeTests: XCTestCase {
         XCTAssertEqual(
             paths,
             ["/v1/chat/completions"],
-            "continuation live smoke must use explicit model \(modelResolution.model) and skip /v1/models discovery"
+            "continuation live smoke must use explicit model \(model) and skip /v1/models discovery"
         )
         XCTAssertLessThanOrEqual(
             elapsedSeconds,
             expectedRuntimeBudgetSeconds,
-            "runtime budget exceeded: model=\(modelResolution.model) source=\(modelResolution.source) returned in \(elapsedSeconds)s, slower than KnowType's \(expectedRuntimeBudgetSeconds)s AI runtime hard timeout. \(modelResolution.overrideHint)"
+            "runtime budget exceeded: model=\(model) returned in \(elapsedSeconds)s, slower than KnowType's \(expectedRuntimeBudgetSeconds)s AI runtime hard timeout."
         )
-        XCTAssertFalse(response.candidates.isEmpty, "invalid continuation: model=\(modelResolution.model) provider returned no candidates")
-        XCTAssertFalse(sanitized.isEmpty, "invalid continuation: model=\(modelResolution.model) provider candidates did not pass the locked-prefix sanitizer")
+        XCTAssertFalse(response.candidates.isEmpty, "invalid continuation: model=\(model) provider returned no candidates")
+        XCTAssertFalse(sanitized.isEmpty, "invalid continuation: model=\(model) provider candidates did not pass the locked-prefix sanitizer")
         XCTAssertTrue(
             sanitized.allSatisfy { !$0.hasPrefix(lockedPrefix) },
-            "invalid continuation: model=\(modelResolution.model) sanitized suffix must not repeat lockedPrefix"
+            "invalid continuation: model=\(model) sanitized suffix must not repeat lockedPrefix"
         )
     }
 
@@ -301,59 +315,16 @@ final class ProviderLiveSmokeTests: XCTestCase {
         XCTAssertTrue(failedProviderCandidates.isEmpty)
     }
 
-    private func requireLiveSmokeEnabled(
+    private func requireLiveSmokeConfiguration(
+        requireModel: Bool,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) throws {
-        let enabled = ProcessInfo.processInfo.environment[liveSmokeEnabledVariable]
-        try XCTSkipUnless(
-            enabled == "1",
-            "Set \(liveSmokeEnabledVariable)=1 to run local provider live smoke tests.",
-            file: file,
-            line: line
-        )
-    }
-
-    private func modelDiscoveryLiveSmokeConfiguration() -> ProviderConfiguration {
-        let rawAPIKey = ProcessInfo.processInfo.environment[liveSmokeAPIKeyVariable]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let apiKey = rawAPIKey?.isEmpty == false ? rawAPIKey : defaultLiveSmokeAPIKey
-        return ProviderConfiguration(
-            kind: .openAIChat,
-            baseURL: liveSmokeBaseURL,
-            apiKey: apiKey,
-            model: "",
-            timeoutSeconds: liveSmokeProviderTimeoutSeconds
-        )
-    }
-
-    private func continuationLiveSmokeConfiguration(
-        modelResolution: LiveSmokeModelResolution
-    ) -> ProviderConfiguration {
-        let rawAPIKey = ProcessInfo.processInfo.environment[liveSmokeAPIKeyVariable]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let apiKey = rawAPIKey?.isEmpty == false ? rawAPIKey : defaultLiveSmokeAPIKey
-        return ProviderConfiguration(
-            kind: .openAIChat,
-            baseURL: liveSmokeBaseURL,
-            apiKey: apiKey,
-            model: modelResolution.model,
-            timeoutSeconds: liveSmokeProviderTimeoutSeconds
-        )
-    }
-
-    private func localProfile(
-        model: String,
-        id: String = "local-openai-compatible",
-        isDefault: Bool = true
-    ) -> ProviderProfile {
-        ProviderProfile(
-            id: id,
-            displayName: "Local OpenAI Compatible",
-            kind: .openAIChat,
-            baseURL: liveSmokeBaseURL,
-            model: model,
-            isDefault: isDefault
-        )
+    ) throws -> LiveSmokeConfiguration {
+        switch LiveSmokeConfigurationResolver.resolve(requireModel: requireModel) {
+        case .ready(let configuration):
+            return configuration
+        case .skip(let message):
+            throw XCTSkip(message, file: file, line: line)
+        }
     }
 }

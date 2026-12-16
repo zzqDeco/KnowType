@@ -4,19 +4,19 @@ import KnowTypeCore
 import KnowTypeProviders
 
 public enum AIRequestBudget {
-    public static let recommendationLogicalPayload = 32 * 1_024
-    public static let recommendationHTTPBody = 64 * 1_024
-    public static let digestEvents = 48 * 1_024
-    public static let digestEnvironmentProjection = 8 * 1_024
-    public static let digestLogicalPayload = 64 * 1_024
-    public static let digestHTTPBody = 96 * 1_024
-    public static let generated = 4 * 1_024
-    public static let userNotes = 4 * 1_024
-    public static let correction = 4 * 1_024
-    public static let lexical = 6 * 1_024
-    public static let feedback = 4 * 1_024
-    public static let rawInput = 4 * 1_024
-    public static let lockedPrefix = 4 * 1_024
+    public static var recommendationLogicalPayload: Int { ProviderRequestBudget.recommendationLogicalPayload }
+    public static var recommendationHTTPBody: Int { ProviderRequestBudget.recommendationHTTPBody }
+    public static var digestEvents: Int { ProviderRequestBudget.digestEvents }
+    public static var digestEnvironmentProjection: Int { ProviderRequestBudget.digestEnvironmentProjection }
+    public static var digestLogicalPayload: Int { ProviderRequestBudget.digestLogicalPayload }
+    public static var digestHTTPBody: Int { ProviderRequestBudget.digestHTTPBody }
+    public static var generated: Int { ProviderRequestBudget.generated }
+    public static var userNotes: Int { ProviderRequestBudget.userNotes }
+    public static var correction: Int { ProviderRequestBudget.correction }
+    public static var lexical: Int { ProviderRequestBudget.lexical }
+    public static var feedback: Int { ProviderRequestBudget.feedback }
+    public static var rawInput: Int { ProviderRequestBudget.rawInput }
+    public static var lockedPrefix: Int { ProviderRequestBudget.lockedPrefix }
 
     public static func fingerprint(for request: LLMRequest) throws -> String {
         let data = try ProviderRequestBudget.encodedPayload(for: request)

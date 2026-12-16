@@ -12,56 +12,17 @@ public struct AnthropicMessagesProvider: LLMProvider {
     }
 
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
-        let cacheKey = StructuredOutputFallback.capabilityKey(
+        try await ProviderCapabilityFallbackExecutor.execute(
             providerName: providerName,
             configuration: configuration,
             model: configuration.model
-        )
-        var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
-        let defaultDisableThinking = ProviderThinkingPolicy.shouldDisableThinkingByDefault(for: configuration.baseURL)
-        let thinkingDisableCachedUnsupported: Bool
-        if defaultDisableThinking {
-            thinkingDisableCachedUnsupported = await ThinkingDisableCapabilityCache.shared.isUnsupported(for: cacheKey)
-        } else {
-            thinkingDisableCachedUnsupported = false
-        }
-        var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
-        var structuredDiagnostic: String? = outputMode == .jsonSchema
-            ? nil
-            : StructuredOutputFallback.unsupportedCachedDiagnostic
-        var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
-            ? ThinkingDisableFallback.unsupportedCachedDiagnostic
-            : nil
-
-        while true {
-            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
-            do {
-                return try await complete(
-                    request,
-                    structuredOutput: outputMode == .jsonSchema,
-                    disableThinking: disableThinking,
-                    diagnostics: diagnostics
-                )
-            } catch {
-                if disableThinking && ThinkingDisableFallback.isThinkingDisableUnsupported(error) {
-                    await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
-                    disableThinking = false
-                    thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
-                    continue
-                }
-                if outputMode == .jsonSchema,
-                   let fallbackMode = StructuredOutputFallback.nextFallbackMode(
-                       after: .jsonSchema,
-                       from: error,
-                       providerName: providerName
-                   ) {
-                    await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: fallbackMode)
-                    outputMode = fallbackMode
-                    structuredDiagnostic = StructuredOutputFallback.unsupportedDiagnostic
-                    continue
-                }
-                throw error
-            }
+        ) { attempt in
+            try await complete(
+                request,
+                structuredOutput: attempt.outputMode == .jsonSchema,
+                disableThinking: attempt.disableThinking,
+                diagnostics: attempt.diagnostics
+            )
         }
     }
 

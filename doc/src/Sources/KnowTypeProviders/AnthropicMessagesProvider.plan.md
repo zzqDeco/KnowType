@@ -18,7 +18,8 @@
   configuration and sends `output_config.format = { type: "json_schema", schema }`.
 - Default requests omit `temperature`, `top_p`, and `top_k` for current-model
   compatibility.
-- Structured-output attempts, fallback attempts (scoped with `providerName`),
+- Structured-output attempts, fallback attempts (scoped with `providerName`
+  and executed via the shared `ProviderCapabilityFallbackExecutor`),
   ordinary completion, and connection diagnostics all use the same request
   builder.
 - For Volcengine Ark / BytePlus ModelArk hosts, requests send

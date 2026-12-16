@@ -253,75 +253,187 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         XCTAssertEqual(resetCountAfterDuplicateSignal, 2)
     }
 
-    func testSameRevisionFingerprintReplacementRecoversFromProvisionalLease() async {
-        let fingerprintF1 = String(repeating: "b", count: 64)
-        let fingerprintF2 = String(repeating: "c", count: 64)
+    func testColdStartAndConfigChangeLoadRuntimeOnlyOnceWithoutDoubleLoad() async {
+        let providerA = NamedLLMProvider(name: "provider-a", responseText: "A")
         let providerB = NamedLLMProvider(name: "provider-b", responseText: "B")
         let source = ProviderRuntimeTestSource(
             revision: 0,
-            fingerprint: fingerprintF2,
+            fingerprint: String(repeating: "a", count: 64),
+            provider: providerA
+        )
+        let registry = makeRegistry(source: source)
+
+        let first = await registry.leaseForEligibleDispatch()
+        XCTAssertEqual(first.generation, 1)
+        XCTAssertEqual(first.provider?.providerName, "provider-a")
+        XCTAssertEqual(source.runtimeLoadCount, 1)
+
+        // Repeated steady-state lookup uses fast-path with zero runtime loads.
+        _ = await registry.leaseForEligibleDispatch()
+        XCTAssertEqual(source.runtimeLoadCount, 1)
+
+        // Revision change reloads runtime only once.
+        source.set(
+            revision: 1,
+            fingerprint: String(repeating: "b", count: 64),
             provider: providerB
         )
-        source.setRuntimeOverride(
-            revision: 2,
-            fingerprint: fingerprintF2,
-            provider: providerB
-        )
-        source.setRuntimeSequence([
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF1,
-                provider: nil
-            ),
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF2,
-                provider: providerB
-            )
-        ])
-        let resetProbe = RegistryCapabilityResetPause()
-        let registry = makeRegistry(
-            source: source,
-            capabilityReset: { await resetProbe.reset() }
-        )
-
-        let lease = await registry.leaseForEligibleDispatch()
-
-        XCTAssertEqual(lease.revision, 2)
-        XCTAssertEqual(lease.generation, 2)
-        XCTAssertEqual(lease.fingerprint, fingerprintF2)
-        XCTAssertEqual(lease.provider?.providerName, "provider-b")
-        let resetCount = await resetProbe.resetCount
-        XCTAssertEqual(resetCount, 2)
-        XCTAssertEqual(source.runtimeLoadCount, 3)
+        let second = await registry.leaseForEligibleDispatch()
+        XCTAssertEqual(second.generation, 2)
+        XCTAssertEqual(second.provider?.providerName, "provider-b")
+        XCTAssertEqual(source.runtimeLoadCount, 2)
     }
 
-    func testSameRevisionFingerprintReplacementFencesOldLease() async throws {
+    func testSteadyStateNilProviderTakesFastPathWithoutRepeatedRuntimeLoads() async {
+        // 1. Genuinely unconfigured (no default profile -> isUnconfigured == true) stays on the fast path.
+        let unconfiguredStore = StaticProviderProfileStore(
+            file: ProviderProfilesFile(revision: 2, profiles: [])
+        )
+        let unconfiguredLoader = ProviderRuntimeLoader(
+            profileStore: unconfiguredStore,
+            secretStore: DictionarySecretStore(values: [:]),
+            loadDefaultsWhenEmpty: false
+        )
+        let unconfiguredLoadCounter = AtomicIntCounter()
+        let unconfiguredRegistry = ProviderRuntimeRegistry(
+            revisionLoader: { 2 },
+            runtimeLoader: {
+                unconfiguredLoadCounter.increment()
+                return unconfiguredLoader.loadDefaultProviderRuntime()
+            },
+            revisionUpdates: { AsyncStream { _ in } },
+            capabilityReset: {},
+            diagnosticSink: NoopProviderRuntimeDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+
+        let firstUnconfigured = await unconfiguredRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(firstUnconfigured.revision, 2)
+        XCTAssertEqual(firstUnconfigured.generation, 1)
+        XCTAssertNil(firstUnconfigured.provider)
+        XCTAssertTrue(firstUnconfigured.isUnconfigured)
+        XCTAssertEqual(unconfiguredLoadCounter.value, 1)
+
+        for _ in 0..<5 {
+            let cached = await unconfiguredRegistry.leaseForEligibleDispatch()
+            XCTAssertEqual(cached.generation, 1)
+            XCTAssertNil(cached.provider)
+            XCTAssertTrue(cached.isUnconfigured)
+        }
+        XCTAssertEqual(
+            unconfiguredLoadCounter.value,
+            1,
+            "Genuinely unconfigured setup must stay on the fast path at the same revision"
+        )
+
+        // 2. Transient credential/Keychain failure (default profile exists -> isUnconfigured == false)
+        // must retry runtimeLoader on subsequent dispatches and recover at the same revision.
+        let cloudProfile = ProviderProfile(
+            displayName: "Cloud",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.example.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: "cloud-secret",
+            isDefault: true
+        )
+        let flakySecrets = FlakySecretStore(
+            secretName: "cloud-secret",
+            value: "recovered-api-key",
+            failuresRemaining: 2
+        )
+        let recoveringLoader = ProviderRuntimeLoader(
+            profileStore: StaticProviderProfileStore(
+                file: ProviderProfilesFile(revision: 2, profiles: [cloudProfile])
+            ),
+            secretStore: flakySecrets,
+            loadDefaultsWhenEmpty: false,
+            providerBuilder: { configuration in
+                NamedLLMProvider(name: "recovered-\(configuration.model)", responseText: "ok")
+            }
+        )
+        let recoveringLoadCounter = AtomicIntCounter()
+        let recoveringRegistry = ProviderRuntimeRegistry(
+            revisionLoader: { 2 },
+            runtimeLoader: {
+                recoveringLoadCounter.increment()
+                return recoveringLoader.loadDefaultProviderRuntime()
+            },
+            revisionUpdates: { AsyncStream { _ in } },
+            capabilityReset: {},
+            diagnosticSink: NoopProviderRuntimeDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+
+        let failedFirst = await recoveringRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(failedFirst.revision, 2)
+        XCTAssertEqual(failedFirst.generation, 1)
+        XCTAssertNil(failedFirst.provider)
+        XCTAssertFalse(failedFirst.isUnconfigured)
+        XCTAssertEqual(recoveringLoadCounter.value, 1)
+
+        // Second lookup still fails Keychain -> retries runtimeLoader without bumping generation.
+        let failedSecond = await recoveringRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(failedSecond.revision, 2)
+        XCTAssertEqual(failedSecond.generation, 1)
+        XCTAssertNil(failedSecond.provider)
+        XCTAssertFalse(failedSecond.isUnconfigured)
+        XCTAssertEqual(recoveringLoadCounter.value, 2)
+
+        // Third lookup sees Keychain restored at the SAME revision -> recovers provider & advances generation.
+        let recovered = await recoveringRegistry.leaseForEligibleDispatch()
+        XCTAssertEqual(recovered.revision, 2)
+        XCTAssertEqual(recovered.generation, 2)
+        XCTAssertEqual(recovered.provider?.providerName, "recovered-gpt-4.1-mini")
+        XCTAssertFalse(recovered.isUnconfigured)
+        XCTAssertEqual(recoveringLoadCounter.value, 3)
+
+        // Once recovered, subsequent dispatches at the same revision take the fast path.
+        for _ in 0..<3 {
+            let cachedRecovered = await recoveringRegistry.leaseForEligibleDispatch()
+            XCTAssertEqual(cachedRecovered.generation, 2)
+            XCTAssertEqual(cachedRecovered.provider?.providerName, "recovered-gpt-4.1-mini")
+        }
+        XCTAssertEqual(recoveringLoadCounter.value, 3)
+
+        // 3. Revision bump on an unconfigured registry still loads a newly configured provider.
+        let source = ProviderRuntimeTestSource(
+            revision: 2,
+            fingerprint: String(repeating: "b", count: 64),
+            provider: nil,
+            isUnconfigured: true
+        )
+        let registry = makeRegistry(source: source)
+        let initial = await registry.leaseForEligibleDispatch()
+        XCTAssertEqual(initial.generation, 1)
+        XCTAssertNil(initial.provider)
+        XCTAssertEqual(source.runtimeLoadCount, 1)
+
+        let providerB = NamedLLMProvider(name: "provider-b", responseText: "B")
+        source.set(
+            revision: 3,
+            fingerprint: String(repeating: "c", count: 64),
+            provider: providerB
+        )
+        let updated = await registry.leaseForEligibleDispatch()
+        XCTAssertEqual(updated.generation, 2)
+        XCTAssertEqual(updated.provider?.providerName, "provider-b")
+        XCTAssertEqual(source.runtimeLoadCount, 2)
+    }
+
+    func testSameRevisionFingerprintReplacementFencesOldLeaseOnRevisionBump() async throws {
         let fingerprintF1 = String(repeating: "b", count: 64)
         let fingerprintF2 = String(repeating: "c", count: 64)
         let providerB = NamedLLMProvider(name: "provider-b", responseText: "B")
         let source = ProviderRuntimeTestSource(
-            revision: 0,
+            revision: 2,
             fingerprint: fingerprintF1,
             provider: nil
         )
-        source.setRuntimeSequence([
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF1,
-                provider: nil
-            ),
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF1,
-                provider: nil
-            )
-        ])
         let registry = makeRegistry(source: source)
         let oldLease = await registry.leaseForEligibleDispatch()
 
-        source.setRuntimeOverride(
-            revision: 2,
+        source.set(
+            revision: 3,
             fingerprint: fingerprintF2,
             provider: providerB
         )
@@ -337,73 +449,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
 
         do {
             try await registry.commitIfCurrent(using: oldLease) {
-                XCTFail("old same-revision fingerprint lease must not commit")
-            }
-            XCTFail("expected stale generation")
-        } catch ProviderRuntimeRegistryError.staleGeneration {
-            // Expected.
-        }
-    }
-
-    func testSameRevisionFingerprintOscillationIsBoundedAndFailsClosed() async throws {
-        let fingerprintF1 = String(repeating: "b", count: 64)
-        let fingerprintF2 = String(repeating: "c", count: 64)
-        let providerB = NamedLLMProvider(name: "provider-b", responseText: "B")
-        let source = ProviderRuntimeTestSource(
-            revision: 0,
-            fingerprint: fingerprintF1,
-            provider: nil
-        )
-        source.setRuntimeOverride(
-            revision: 2,
-            fingerprint: fingerprintF2,
-            provider: providerB
-        )
-        source.setRuntimeSequence([
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF1,
-                provider: nil
-            ),
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF2,
-                provider: providerB
-            ),
-            ProviderRuntimeLoadResult(
-                revision: 2,
-                fingerprint: fingerprintF1,
-                provider: nil
-            )
-        ])
-        let resetProbe = RegistryCapabilityResetPause()
-        let registry = makeRegistry(
-            source: source,
-            capabilityReset: { await resetProbe.reset() }
-        )
-
-        let provisionalLease = await registry.leaseForEligibleDispatch()
-
-        XCTAssertEqual(provisionalLease.revision, 2)
-        XCTAssertEqual(provisionalLease.generation, 2)
-        XCTAssertEqual(provisionalLease.fingerprint, fingerprintF2)
-        XCTAssertNil(provisionalLease.provider)
-        let resetCountAfterOscillation = await resetProbe.resetCount
-        XCTAssertEqual(resetCountAfterOscillation, 2)
-        XCTAssertEqual(source.runtimeLoadCount, 3)
-
-        let recoveredLease = await registry.leaseForEligibleDispatch()
-
-        XCTAssertEqual(recoveredLease.generation, 2)
-        XCTAssertEqual(recoveredLease.fingerprint, fingerprintF2)
-        XCTAssertEqual(recoveredLease.provider?.providerName, "provider-b")
-        let resetCountAfterRecovery = await resetProbe.resetCount
-        XCTAssertEqual(resetCountAfterRecovery, 2)
-        XCTAssertEqual(source.runtimeLoadCount, 4)
-
-        do {
-            try await registry.commitIfCurrent(using: provisionalLease) {
-                XCTFail("provider-less oscillation lease must become stale on recovery")
+                XCTFail("old lease must not commit after revision bump")
             }
             XCTFail("expected stale generation")
         } catch ProviderRuntimeRegistryError.staleGeneration {
@@ -540,7 +586,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         XCTAssertNil(capability)
     }
 
-    func testGenerationChangeDoesNotCancelInFlightRecommendationAndDropsOldResult() async throws {
+    func testGenerationChangeCancelsInFlightRecommendationAndDropsOldResult() async throws {
         let providerA = SuspendedGenerationLLMProvider(name: "provider-a")
         let providerB = NamedLLMProvider(name: "provider-b", responseText: "B result")
         let source = ProviderRuntimeTestSource(
@@ -562,8 +608,9 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         )
         signal.send(2)
         try await waitUntil { await registry.currentGeneration() == 2 }
+        try await waitUntil { await providerA.cancellationCount == 1 }
         let cancellationCount = await providerA.cancellationCount
-        XCTAssertEqual(cancellationCount, 0)
+        XCTAssertEqual(cancellationCount, 1)
         await providerA.finish(responseText: "A stale result")
         let oldState = await oldRequest.value
 
@@ -763,7 +810,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         }
         let deadline = await gate.cooldownDeadline(providerIdentity: "provider-config-secret", generation: 1)
         let unwrappedDeadline = try XCTUnwrap(deadline)
-        XCTAssertEqual(unwrappedDeadline.timeIntervalSince(now), 15, accuracy: 0.001)
+        XCTAssertEqual(unwrappedDeadline.timeIntervalSince(now), 1, accuracy: 0.001)
         do {
             _ = try await gate.execute(providerIdentity: "provider-config-secret", generation: 1) {
                 LLMResponse(candidates: [])
@@ -787,7 +834,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         }
     }
 
-    func testRequestGateHonorsEightyFiveHourRateLimitHintAcrossRestart() async throws {
+    func testRequestGateClampsRateLimitHintToThirtyMinutesAcrossRestart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let stateURL = directory.appendingPathComponent("gate.json")
@@ -809,7 +856,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let deadline = try XCTUnwrap(loadedDeadline)
-        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 85 * 60 * 60, accuracy: 0.001)
+        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 30 * 60, accuracy: 0.001)
 
         let restarted = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
         let loadedRestartedDeadline = await restarted.cooldownDeadline(
@@ -819,29 +866,16 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         let restartedDeadline = try XCTUnwrap(loadedRestartedDeadline)
         XCTAssertEqual(
             restartedDeadline.timeIntervalSince(clock.now()),
-            85 * 60 * 60,
+            30 * 60,
             accuracy: 0.001
         )
     }
 
-    func testRequestGateUsesDedicatedBoundedRateLimitBackoffWithoutHint() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
+    func testRequestGateUsesBoundedRateLimitBackoffWithoutHintAndResetsAfterExpiry() async throws {
         let clock = ProviderGateClock()
         let identity = "rate-limit-without-hint"
-        var gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
-        let expected: [TimeInterval] = [
-            15 * 60,
-            30 * 60,
-            60 * 60,
-            2 * 60 * 60,
-            4 * 60 * 60,
-            8 * 60 * 60,
-            16 * 60 * 60,
-            24 * 60 * 60,
-            24 * 60 * 60
-        ]
+        let gate = ProviderRequestGate(now: clock.now)
+        let expected: [TimeInterval] = [15, 30, 60, 180, 300, 300]
 
         for delay in expected {
             await gate.recordFailure(
@@ -859,8 +893,21 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             let deadline = try XCTUnwrap(loadedDeadline)
             XCTAssertEqual(deadline.timeIntervalSince(clock.now()), delay, accuracy: 0.001)
             clock.advance(by: delay + 1)
-            gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
         }
+
+        // Hours later after cooldown naturally expires, rateLimitWithoutHintCount resets to 0 -> fresh 15s!
+        clock.advance(by: 2 * 60 * 60)
+        await gate.recordFailure(
+            providerIdentity: identity,
+            generation: 0,
+            failure: ProviderRateLimitError(
+                retryAfterSeconds: nil,
+                bodyByteCount: 0
+            )
+        )
+        let rawFreshDeadline = await gate.cooldownDeadline(providerIdentity: identity, generation: 0)
+        let freshDeadline = try XCTUnwrap(rawFreshDeadline)
+        XCTAssertEqual(freshDeadline.timeIntervalSince(clock.now()), 15, accuracy: 0.001)
     }
 
     func testRateLimitWithoutHintSequenceResetsAfterInterveningFailures() async throws {
@@ -893,7 +940,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
                 generation: 0
             )
             let deadline = try XCTUnwrap(loadedDeadline)
-            XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 15 * 60, accuracy: 0.001)
+            XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 15, accuracy: 0.001)
         }
 
         let hintedIdentity = "hinted-rate-limit"
@@ -903,11 +950,15 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0,
             failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
         )
+        // Advance past the 15s cooldown (still well within the 5-minute escalation decay window),
+        // then record a valid hinted 429 which resets the no-hint counter.
+        clock.advance(by: 16)
         await hintedGate.recordFailure(
             providerIdentity: hintedIdentity,
             generation: 0,
-            failure: ProviderRateLimitError(retryAfterSeconds: 85 * 60 * 60, bodyByteCount: 1)
+            failure: ProviderRateLimitError(retryAfterSeconds: 10, bodyByteCount: 1)
         )
+        clock.advance(by: 11)
         await hintedGate.recordFailure(
             providerIdentity: hintedIdentity,
             generation: 0,
@@ -918,28 +969,252 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let hintedDeadline = try XCTUnwrap(loadedHintedDeadline)
-        XCTAssertEqual(hintedDeadline.timeIntervalSince(clock.now()), 15 * 60, accuracy: 0.001)
+        XCTAssertEqual(hintedDeadline.timeIntervalSince(clock.now()), 15, accuracy: 0.001)
     }
 
-    func testNonRateLimitBackoffRemainsUnchanged() async throws {
+    func testRetryableAuthAndInvalidOutputFailureThresholdsAndBackoffs() async throws {
         let clock = ProviderGateClock()
-        let identity = "server-failure"
         let gate = ProviderRequestGate(now: clock.now)
-        let expected: [TimeInterval] = [60, 120, 240, 480, 900, 900]
 
-        for delay in expected {
+        // 1. Retryable (.server5xx / .timeout / .transport): threshold=3, then 15s -> 30s -> 60s -> 180s -> 180s.
+        let retryableID = "retryable-provider"
+        for _ in 0..<2 {
             await gate.recordFailure(
-                providerIdentity: identity,
+                providerIdentity: retryableID,
                 generation: 0,
                 failure: ProviderError.httpStatus(503, "unavailable")
             )
-            let loadedDeadline = await gate.cooldownDeadline(
-                providerIdentity: identity,
-                generation: 0
+            let noneYet = await gate.cooldownDeadline(providerIdentity: retryableID, generation: 0)
+            XCTAssertNil(noneYet)
+        }
+        let expectedRetryable: [TimeInterval] = [15, 30, 60, 180, 180]
+        for delay in expectedRetryable {
+            await gate.recordFailure(
+                providerIdentity: retryableID,
+                generation: 0,
+                failure: ProviderError.httpStatus(503, "unavailable")
             )
-            let deadline = try XCTUnwrap(loadedDeadline)
+            let rawDeadline = await gate.cooldownDeadline(providerIdentity: retryableID, generation: 0)
+            let deadline = try XCTUnwrap(rawDeadline)
             XCTAssertEqual(deadline.timeIntervalSince(clock.now()), delay, accuracy: 0.001)
         }
+
+        // 2. .invalidOutput NEVER triggers cooldown even after repeated failures.
+        let invalidOutputID = "invalid-output-provider"
+        for _ in 0..<10 {
+            await gate.recordFailure(
+                providerIdentity: invalidOutputID,
+                generation: 0,
+                failure: ProviderError.invalidResponse("structured_decode_error: invalid JSON object")
+            )
+            let deadline = await gate.cooldownDeadline(providerIdentity: invalidOutputID, generation: 0)
+            XCTAssertNil(deadline)
+        }
+
+        // 3. .auth (401/403/missingAPIKey): threshold=2 -> 60s shared cooldown, cleared immediately on generation bump.
+        let authID = "auth-provider"
+        await gate.recordFailure(
+            providerIdentity: authID,
+            generation: 0,
+            failure: ProviderError.httpStatus(401, "unauthorized")
+        )
+        let authAfterFirst = await gate.cooldownDeadline(providerIdentity: authID, generation: 0)
+        XCTAssertNil(authAfterFirst)
+
+        await gate.recordFailure(
+            providerIdentity: authID,
+            generation: 0,
+            failure: ProviderError.httpStatus(403, "forbidden")
+        )
+        let rawAuthInteractive = await gate.cooldownDeadline(providerIdentity: authID, generation: 0, lane: .interactive)
+        let authDeadlineInteractive = try XCTUnwrap(rawAuthInteractive)
+        let rawAuthBackground = await gate.cooldownDeadline(providerIdentity: authID, generation: 0, lane: .background)
+        let authDeadlineBackground = try XCTUnwrap(rawAuthBackground)
+        XCTAssertEqual(authDeadlineInteractive.timeIntervalSince(clock.now()), 60, accuracy: 0.001)
+        XCTAssertEqual(authDeadlineBackground.timeIntervalSince(clock.now()), 60, accuracy: 0.001)
+
+        await gate.invalidate(providerIdentity: authID, generation: 0)
+        let authAfterGenChange = await gate.preflight(providerIdentity: authID, generation: 1, lane: .interactive)
+        XCTAssertEqual(authAfterGenChange, .available)
+    }
+
+    func testLaneIsolationSeparatesInFlightAndRetryableCooldownWhileSharingRateLimitAndAuth() async throws {
+        let clock = ProviderGateClock()
+        let gate = ProviderRequestGate(now: clock.now)
+        let identity = "lane-isolated-provider"
+
+        // 1. Background in-flight attempt must NEVER block interactive lane with .busy.
+        let backgroundOp = SuspendedGateOperation()
+        let backgroundTask = Task {
+            try await gate.execute(providerIdentity: identity, generation: 0, lane: .background) {
+                await backgroundOp.run()
+                return "bg-ok"
+            }
+        }
+        try await waitUntil { await backgroundOp.started }
+
+        let bgPreflight = await gate.preflight(providerIdentity: identity, generation: 0, lane: .background)
+        let fgPreflight = await gate.preflight(providerIdentity: identity, generation: 0, lane: .interactive)
+        XCTAssertEqual(bgPreflight, .busy)
+        XCTAssertEqual(fgPreflight, .available)
+
+        let fgValue = try await gate.execute(providerIdentity: identity, generation: 0, lane: .interactive) {
+            "fg-ok"
+        }
+        XCTAssertEqual(fgValue, "fg-ok")
+        await backgroundOp.finish()
+        let bgValue = try await backgroundTask.value
+        XCTAssertEqual(bgValue, "bg-ok")
+
+        // 2. Retryable cooldown in .background does NOT cool down .interactive.
+        for _ in 0..<3 {
+            await gate.recordFailure(
+                providerIdentity: identity,
+                generation: 0,
+                lane: .background,
+                failure: TimeoutError()
+            )
+        }
+        guard case .cooldown(_, let bgClass) = await gate.preflight(
+            providerIdentity: identity,
+            generation: 0,
+            lane: .background
+        ) else {
+            return XCTFail("expected .background lane cooldown")
+        }
+        XCTAssertEqual(bgClass, .timeout)
+        let interactiveDuringBgCooldown = await gate.preflight(
+            providerIdentity: identity,
+            generation: 0,
+            lane: .interactive
+        )
+        XCTAssertEqual(interactiveDuringBgCooldown, .available)
+
+        // 3. Rate-limit (429) in .background IS shared with .interactive.
+        await gate.recordFailure(
+            providerIdentity: identity,
+            generation: 0,
+            lane: .background,
+            failure: ProviderRateLimitError(retryAfterSeconds: 45, bodyByteCount: 0)
+        )
+        guard case .cooldown(let fgDeadline, let fgClass) = await gate.preflight(
+            providerIdentity: identity,
+            generation: 0,
+            lane: .interactive
+        ) else {
+            return XCTFail("expected shared 429 cooldown on .interactive lane")
+        }
+        XCTAssertEqual(fgClass, .rateLimit)
+        XCTAssertEqual(fgDeadline.timeIntervalSince(clock.now()), 45, accuracy: 0.001)
+    }
+
+    func testConcurrentInteractiveAndBackgroundRateLimitsPreserveLongerSharedCooldown() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stateURL = directory.appendingPathComponent("concurrent-429-gate.json")
+        let clock = ProviderGateClock()
+        let gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
+        let identity = "concurrent-429-provider"
+
+        // Start both interactive and background requests concurrently before either fails.
+        let interactiveOp = SuspendedGateOperation()
+        let backgroundOp = SuspendedGateOperation()
+        let interactiveTask = Task {
+            try await gate.execute(providerIdentity: identity, generation: 0, lane: .interactive) {
+                await interactiveOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: 1_800, bodyByteCount: 16)
+            } as String
+        }
+        let backgroundTask = Task {
+            try await gate.execute(providerIdentity: identity, generation: 0, lane: .background) {
+                await backgroundOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
+            } as String
+        }
+        try await waitUntil {
+            let interactiveStarted = await interactiveOp.started
+            let backgroundStarted = await backgroundOp.started
+            return interactiveStarted && backgroundStarted
+        }
+
+        // Interactive fails first with a 30-minute Retry-After hint.
+        await interactiveOp.finish()
+        do {
+            _ = try await interactiveTask.value
+            XCTFail("expected interactive 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        // Background fails second with no hint (would compute 15s); must NOT shorten the 30-minute cooldown.
+        await backgroundOp.finish()
+        do {
+            _ = try await backgroundTask.value
+            XCTFail("expected background 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        for lane in ProviderRequestLane.allCases {
+            guard case .cooldown(let deadline, let failureClass) = await gate.preflight(
+                providerIdentity: identity,
+                generation: 0,
+                lane: lane
+            ) else {
+                return XCTFail("expected active shared cooldown on \(lane) lane")
+            }
+            XCTAssertEqual(failureClass, .rateLimit)
+            XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 1_800, accuracy: 0.001)
+        }
+
+        // Reload from disk to ensure persisted state also retained the longer 30-minute deadline.
+        let reloadedGate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
+        let reloadedDeadline = await reloadedGate.cooldownDeadline(
+            providerIdentity: identity,
+            generation: 0,
+            lane: .interactive
+        )
+        let persistedDeadline = try XCTUnwrap(reloadedDeadline)
+        XCTAssertEqual(persistedDeadline.timeIntervalSince(clock.now()), 1_800, accuracy: 0.001)
+
+        // Reverse order: shorter no-hint 429 first (15s), longer 30-minute hint second -> extends to 1,800s.
+        let reverseIdentity = "concurrent-429-reverse-provider"
+        let firstOp = SuspendedGateOperation()
+        let secondOp = SuspendedGateOperation()
+        let firstTask = Task {
+            try await gate.execute(providerIdentity: reverseIdentity, generation: 0, lane: .background) {
+                await firstOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
+            } as String
+        }
+        let secondTask = Task {
+            try await gate.execute(providerIdentity: reverseIdentity, generation: 0, lane: .interactive) {
+                await secondOp.run()
+                throw ProviderRateLimitError(retryAfterSeconds: 1_800, bodyByteCount: 16)
+            } as String
+        }
+        try await waitUntil {
+            let firstStarted = await firstOp.started
+            let secondStarted = await secondOp.started
+            return firstStarted && secondStarted
+        }
+
+        await firstOp.finish()
+        do {
+            _ = try await firstTask.value
+            XCTFail("expected background 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        await secondOp.finish()
+        do {
+            _ = try await secondTask.value
+            XCTFail("expected interactive 429 failure")
+        } catch is ProviderRateLimitError {}
+
+        let reverseRaw = await gate.cooldownDeadline(
+            providerIdentity: reverseIdentity,
+            generation: 0,
+            lane: .background
+        )
+        let reverseDeadline = try XCTUnwrap(reverseRaw)
+        XCTAssertEqual(reverseDeadline.timeIntervalSince(clock.now()), 1_800, accuracy: 0.001)
     }
 
     func testPersistedDistantFutureCooldownIsBoundedAndWaiterDoesNotTrap() async throws {
@@ -966,7 +1241,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let deadline = try XCTUnwrap(loadedDeadline)
-        let maximumCooldown: TimeInterval = 7 * 24 * 60 * 60
+        let maximumCooldown: TimeInterval = 30 * 60
         XCTAssertEqual(
             deadline.timeIntervalSince(clock.now()),
             maximumCooldown,
@@ -1091,7 +1366,10 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
                 fileManager: fileManager
             )
 
-            let preflight = await gate.persistencePreflight()
+            let preflight = await gate.preflight(
+                providerIdentity: "missing-file-provider-\(index)",
+                generation: 0
+            )
             XCTAssertEqual(
                 preflight,
                 .available,
@@ -1105,260 +1383,151 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         }
     }
 
-    func testPersistentGatePermissionFailureRecoversOnGenerationChange() async throws {
+    func testPersistentGateReadPathDoesNotCallChmodAndFailsOpenOnCorruptOversizedNonRegularOrReadWriteErrors() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
         let clock = ProviderGateClock()
-        let identity = "permission-secret-provider"
-        let seed = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
+
+        // 1. Valid file with failNextPermissionChanges(1): read path must NOT call chmod, so cooldown still loads cleanly.
+        let validURL = directory.appendingPathComponent("valid-gate.json")
+        let seed = ProviderRequestGate(now: clock.now, persistenceURL: validURL)
         await seed.recordFailure(
-            providerIdentity: identity,
+            providerIdentity: "read-no-chmod",
             generation: 0,
-            failure: ProviderError.httpStatus(503, "unavailable")
+            failure: ProviderRateLimitError(retryAfterSeconds: 60, bodyByteCount: 0)
         )
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextPermissionChanges(1)
-        let gate = ProviderRequestGate(
+        let readNoChmodProbe = ProviderRequestGateTestProbe()
+        readNoChmodProbe.failNextPermissionChanges(1)
+        let readNoChmodGate = ProviderRequestGate(
             now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
+            persistenceURL: validURL,
+            testProbe: readNoChmodProbe
         )
-        let operation = RequestGateProbe()
-
-        do {
-            _ = try await gate.execute(providerIdentity: identity, generation: 0) {
-                await operation.markStarted()
-                return 1
-            }
-            XCTFail("permission failure must block dispatch")
-        } catch ProviderRequestGatePersistenceError.blocked {
-            // Expected.
-        }
-
-        await gate.invalidate(providerIdentity: identity, generation: 0)
-        let value = try await gate.execute(providerIdentity: identity, generation: 1) {
-            await operation.markStarted()
-            return 2
-        }
-
-        XCTAssertEqual(value, 2)
-        let operationStartCount = await operation.startCount
-        XCTAssertEqual(operationStartCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
-    }
-
-    func testPersistentGateCorruptStateRecoversAfterAtomicReplacement() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let identity = "corrupt-secret-provider"
-        let clock = ProviderGateClock()
-        try Data("corrupt".utf8).write(to: stateURL)
-        let probe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        let operation = RequestGateProbe()
-
-        do {
-            _ = try await gate.execute(providerIdentity: identity, generation: 0) {
-                await operation.markStarted()
-                return 1
-            }
-            XCTFail("corrupt persistent state must block dispatch")
-        } catch ProviderRequestGatePersistenceError.blocked {
-            // Expected.
-        }
-
-        let operationStarted = await operation.hasStarted
-        XCTAssertFalse(operationStarted)
-        XCTAssertFalse(
-            String(decoding: try Data(contentsOf: stateURL), as: UTF8.self).contains(identity)
-        )
-
-        try Data(#"{"entries":[]}"#.utf8).write(to: stateURL, options: .atomic)
-        guard case .persistenceBlocked = await gate.preflight(
-            providerIdentity: identity,
+        guard case .cooldown = await readNoChmodGate.preflight(
+            providerIdentity: "read-no-chmod",
             generation: 0
         ) else {
-            return XCTFail("recovery must honor the initial retry deadline")
+            return XCTFail("read path must not fail when permission changes would fail")
         }
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 0)
+        XCTAssertEqual(readNoChmodProbe.persistenceResetCount, 0)
 
-        clock.advance(by: 5)
-        let recovered = await gate.preflight(providerIdentity: identity, generation: 0)
-        XCTAssertEqual(recovered, .available)
-        let value = try await gate.execute(providerIdentity: identity, generation: 0) {
-            await operation.markStarted()
-            return 2
-        }
-
-        XCTAssertEqual(value, 2)
-        let operationStartCount = await operation.startCount
-        XCTAssertEqual(operationStartCount, 1)
-        XCTAssertEqual(probe.persistenceBlockCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-    }
-
-    func testPersistentGateCorruptStateRecoversAfterSafeRemoval() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let clock = ProviderGateClock()
-        let identity = "removed-corrupt-provider"
-        try Data("corrupt".utf8).write(to: stateURL)
-        let probe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
+        // 2. Corrupt JSON fails open, removes corrupt file, records reset, and executes normally.
+        let corruptURL = directory.appendingPathComponent("corrupt-gate.json")
+        try Data("not-valid-json".utf8).write(to: corruptURL)
+        let corruptProbe = ProviderRequestGateTestProbe()
+        let corruptGate = ProviderRequestGate(
             now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
+            persistenceURL: corruptURL,
+            testProbe: corruptProbe
         )
+        let corruptResult = try await corruptGate.execute(providerIdentity: "corrupt-id", generation: 0) { 1 }
+        XCTAssertEqual(corruptResult, 1)
+        XCTAssertEqual(corruptProbe.persistenceResetCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: corruptURL.path))
 
-        guard case .persistenceBlocked = await gate.preflight(
-            providerIdentity: identity,
-            generation: 0
-        ) else {
-            return XCTFail("corrupt state must fail closed")
-        }
-        try FileManager.default.removeItem(at: stateURL)
-        clock.advance(by: 5)
-
-        let value = try await gate.execute(providerIdentity: identity, generation: 0) { 3 }
-        XCTAssertEqual(value, 3)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-    }
-
-    func testPersistentGateRecoveryBackoffGrowsAndCapsWithoutExtraIO() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt".utf8).write(to: stateURL)
-        let clock = ProviderGateClock()
-        let probe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
+        // 3. Oversized (>64KB) file fails open and removes oversized cache.
+        let oversizedURL = directory.appendingPathComponent("oversized-gate.json")
+        try Data(repeating: 0x20, count: 64 * 1_024 + 16).write(to: oversizedURL)
+        let oversizedProbe = ProviderRequestGateTestProbe()
+        let oversizedGate = ProviderRequestGate(
             now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
+            persistenceURL: oversizedURL,
+            testProbe: oversizedProbe
         )
-        let expectedDelays: [TimeInterval] = [5, 10, 20, 40, 60, 60]
+        let oversizedResult = try await oversizedGate.execute(providerIdentity: "oversized-id", generation: 0) { 2 }
+        XCTAssertEqual(oversizedResult, 2)
+        XCTAssertEqual(oversizedProbe.persistenceResetCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oversizedURL.path))
 
-        for expectedDelay in expectedDelays {
-            guard case .persistenceBlocked(let retryAt) = await gate.preflight(
-                providerIdentity: "backoff-provider",
-                generation: 0
-            ) else {
-                return XCTFail("corrupt persistence must remain fail-closed")
-            }
-            XCTAssertEqual(retryAt.timeIntervalSince(clock.now()), expectedDelay, accuracy: 0.001)
+        // 4. Non-regular symlink is safely unlinked without deleting target, and proceeds normally.
+        let targetURL = directory.appendingPathComponent("target-do-not-delete.txt")
+        try Data("keep".utf8).write(to: targetURL)
+        let symlinkURL = directory.appendingPathComponent("symlink-gate.json")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetURL)
+        let symlinkProbe = ProviderRequestGateTestProbe()
+        let symlinkGate = ProviderRequestGate(
+            now: clock.now,
+            persistenceURL: symlinkURL,
+            testProbe: symlinkProbe
+        )
+        let symlinkResult = try await symlinkGate.execute(providerIdentity: "symlink-id", generation: 0) { 3 }
+        XCTAssertEqual(symlinkResult, 3)
+        XCTAssertEqual(symlinkProbe.persistenceResetCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: symlinkURL.path))
 
-            let probeCount = probe.persistenceRecoveryProbeCount
-            guard case .persistenceBlocked(let repeatedRetryAt) = await gate.preflight(
-                providerIdentity: "backoff-provider",
-                generation: 0
-            ) else {
-                return XCTFail("preflight before the deadline must stay blocked")
-            }
-            XCTAssertEqual(repeatedRetryAt, retryAt)
-            XCTAssertEqual(probe.persistenceRecoveryProbeCount, probeCount)
-            clock.advance(by: expectedDelay)
-        }
+        // 5. Non-regular directory fails open without deleting the directory.
+        let dirURL = directory.appendingPathComponent("dir-gate.json")
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let dirProbe = ProviderRequestGateTestProbe()
+        let dirGate = ProviderRequestGate(
+            now: clock.now,
+            persistenceURL: dirURL,
+            testProbe: dirProbe
+        )
+        let dirResult = try await dirGate.execute(providerIdentity: "dir-id", generation: 0) { 4 }
+        XCTAssertEqual(dirResult, 4)
+        XCTAssertEqual(dirProbe.persistenceResetCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dirURL.path))
 
-        XCTAssertEqual(probe.persistenceBlockCount, expectedDelays.count)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, expectedDelays.count - 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 0)
-    }
+        // 6. Invalid entry schema fails open and removes invalid cache.
+        let invalidEntryURL = directory.appendingPathComponent("invalid-entry-gate.json")
+        try Data(#"{"entries":[{"identityHash":"bad","deadline":0,"failureClass":"429","failureCount":1}]}"#.utf8)
+            .write(to: invalidEntryURL)
+        let invalidEntryProbe = ProviderRequestGateTestProbe()
+        let invalidEntryGate = ProviderRequestGate(
+            now: clock.now,
+            persistenceURL: invalidEntryURL,
+            testProbe: invalidEntryProbe
+        )
+        let invalidEntryResult = try await invalidEntryGate.execute(providerIdentity: "invalid-entry-id", generation: 0) { 5 }
+        XCTAssertEqual(invalidEntryResult, 5)
+        XCTAssertEqual(invalidEntryProbe.persistenceResetCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: invalidEntryURL.path))
 
-    func testGenerationInvalidationDoesNotResurrectCooldownAfterRecoveryRetry() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let identity = "stale-cooldown-provider"
-        let clock = ProviderGateClock()
-        let seed = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
-        await seed.recordFailure(
-            providerIdentity: identity,
+        // 7. Read failure fails open and proceeds normally.
+        let readFailURL = directory.appendingPathComponent("read-fail-gate.json")
+        try Data(#"{"entries":[]}"#.utf8).write(to: readFailURL)
+        let readFailProbe = ProviderRequestGateTestProbe()
+        readFailProbe.failNextReads(1)
+        let readFailGate = ProviderRequestGate(
+            now: clock.now,
+            persistenceURL: readFailURL,
+            testProbe: readFailProbe
+        )
+        let readFailResult = try await readFailGate.execute(providerIdentity: "read-fail-id", generation: 0) { 6 }
+        XCTAssertEqual(readFailResult, 6)
+        XCTAssertEqual(readFailProbe.persistenceResetCount, 1)
+
+        // 8. Write failure does NOT block subsequent in-memory gate operations; active cooldown stays enforced in memory.
+        let writeFailURL = directory.appendingPathComponent("write-fail-gate.json")
+        let writeFailProbe = ProviderRequestGateTestProbe()
+        writeFailProbe.failNextWrites(1)
+        let writeFailGate = ProviderRequestGate(
+            now: clock.now,
+            persistenceURL: writeFailURL,
+            testProbe: writeFailProbe
+        )
+        await writeFailGate.recordFailure(
+            providerIdentity: "write-fail-id",
             generation: 0,
-            failure: ProviderError.httpStatus(503, "unavailable")
+            failure: ProviderRateLimitError(retryAfterSeconds: 30, bodyByteCount: 0)
         )
-
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextPermissionChanges(2)
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        guard case .persistenceBlocked = await gate.preflight(
-            providerIdentity: identity,
+        XCTAssertEqual(writeFailProbe.persistenceWriteFailureCount, 1)
+        guard case .cooldown(let deadline, let failureClass) = await writeFailGate.preflight(
+            providerIdentity: "write-fail-id",
             generation: 0
         ) else {
-            return XCTFail("initial permission failure must block dispatch")
+            return XCTFail("in-memory cooldown must remain active even when disk write fails")
         }
-
-        await gate.invalidate(providerIdentity: identity, generation: 0)
-        guard case .persistenceBlocked(let retryAt) = await gate.preflight(
-            providerIdentity: identity,
-            generation: 1
-        ) else {
-            return XCTFail("failed generation recovery must remain blocked")
-        }
-        XCTAssertEqual(retryAt.timeIntervalSince(clock.now()), 10, accuracy: 0.001)
-
-        clock.advance(by: 10)
-        let recovered = await gate.preflight(providerIdentity: identity, generation: 1)
-        XCTAssertEqual(recovered, .available)
-        let value = try await gate.execute(providerIdentity: identity, generation: 1) { 4 }
-
-        XCTAssertEqual(value, 4)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 2)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
+        XCTAssertEqual(failureClass, .rateLimit)
+        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 30, accuracy: 0.001)
+        let otherResult = try await writeFailGate.execute(providerIdentity: "other-healthy-id", generation: 0) { 7 }
+        XCTAssertEqual(otherResult, 7)
     }
 
-    func testStaleGenerationInvalidationDoesNotForcePersistenceRecovery() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let clock = ProviderGateClock()
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextWrites(1)
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        await gate.recordFailure(
-            providerIdentity: "stale-invalidation-provider",
-            generation: 5,
-            failure: ProviderError.httpStatus(503, "unavailable")
-        )
-        XCTAssertEqual(probe.persistenceBlockCount, 1)
-
-        await gate.invalidate(
-            providerIdentity: "stale-invalidation-provider",
-            expectedGeneration: 0,
-            newGeneration: 1
-        )
-        guard case .persistenceBlocked(let retryAt) = await gate.preflight(
-            providerIdentity: "stale-invalidation-provider",
-            generation: 5
-        ) else {
-            return XCTFail("stale invalidation must leave persistence backoff intact")
-        }
-
-        XCTAssertEqual(retryAt.timeIntervalSince(clock.now()), 5, accuracy: 0.001)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 0)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 0)
-    }
-
-    func testGatePreflightDistinguishesCooldownStaleAndPersistenceBlockedWithoutAdmission() async throws {
+    func testGatePreflightDistinguishesAvailableBusyCooldownAndStaleWithoutAdmission() async throws {
         let now = Date()
         let identity = "preflight-private-provider"
         let gate = ProviderRequestGate(now: { now })
@@ -1366,305 +1535,23 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         let available = await gate.preflight(providerIdentity: identity, generation: 0)
         XCTAssertEqual(available, .available)
 
-        await gate.recordFailure(
-            providerIdentity: identity,
-            generation: 0,
-            failure: ProviderError.httpStatus(503, "unavailable")
-        )
+        for _ in 0..<3 {
+            await gate.recordFailure(
+                providerIdentity: identity,
+                generation: 0,
+                failure: ProviderError.httpStatus(503, "unavailable")
+            )
+        }
         let coolingDown = await gate.preflight(providerIdentity: identity, generation: 0)
         guard case .cooldown(let deadline, let failureClass) = coolingDown else {
             return XCTFail("expected cooldown preflight")
         }
-        XCTAssertEqual(deadline.timeIntervalSince(now), 60, accuracy: 0.001)
+        XCTAssertEqual(deadline.timeIntervalSince(now), 15, accuracy: 0.001)
         XCTAssertEqual(failureClass, .server5xx)
 
         await gate.invalidate(providerIdentity: identity, generation: 0)
         let stale = await gate.preflight(providerIdentity: identity, generation: 0)
         XCTAssertEqual(stale, .staleGeneration)
-
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-value-only-state".utf8).write(to: stateURL)
-        let probe = ProviderRequestGateTestProbe()
-        let blockedGate = ProviderRequestGate(persistenceURL: stateURL, testProbe: probe)
-        for _ in 0..<10 {
-            let blocked = await blockedGate.preflight(
-                providerIdentity: identity,
-                generation: 0
-            )
-            guard case .persistenceBlocked = blocked else {
-                return XCTFail("expected persistence-blocked preflight")
-            }
-        }
-
-        XCTAssertEqual(probe.preflightCheckCount, 10)
-        XCTAssertEqual(probe.admittedAttemptCount, 0)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 0)
-        let persisted = String(decoding: try Data(contentsOf: stateURL), as: UTF8.self)
-        XCTAssertFalse(persisted.contains(identity))
-    }
-
-    func testPersistentGateCooldownWriteFailureBlocksSubsequentDispatch() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let identity = "write-secret-provider"
-        let clock = ProviderGateClock()
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextWrites(1)
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        let operation = RequestGateProbe()
-
-        do {
-            _ = try await gate.execute(providerIdentity: identity, generation: 0) {
-                await operation.markStarted()
-                throw ProviderError.httpStatus(503, "unavailable")
-            } as Int
-            XCTFail("expected provider failure")
-        } catch ProviderError.httpStatus(let status, _) {
-            XCTAssertEqual(status, 503)
-        }
-
-        do {
-            _ = try await gate.execute(providerIdentity: identity, generation: 0) {
-                await operation.markStarted()
-                return 2
-            }
-            XCTFail("failed cooldown persistence must block later dispatch")
-        } catch ProviderRequestGatePersistenceError.blocked {
-            // Expected.
-        }
-
-        let operationStartCount = await operation.startCount
-        XCTAssertEqual(operationStartCount, 1)
-        clock.advance(by: 5)
-        let recovered = await gate.preflight(providerIdentity: identity, generation: 0)
-        guard case .cooldown(let deadline, let failureClass) = recovered else {
-            return XCTFail("recovered write must preserve the active cooldown")
-        }
-        XCTAssertEqual(failureClass, .server5xx)
-        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 55, accuracy: 0.001)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-        let files = try FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        )
-        for file in files {
-            let data = try Data(contentsOf: file)
-            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(identity))
-        }
-    }
-
-    func testStartedTransportFailureDuringPersistenceBackoffDefersRewrite() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let clock = ProviderGateClock()
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextWrites(2)
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        let operation = SuspendedFailingGateOperation()
-        let request = Task {
-            try await gate.execute(providerIdentity: "started-provider", generation: 0) {
-                try await operation.run()
-            }
-        }
-        try await waitUntil { await operation.started }
-
-        await gate.recordFailure(
-            providerIdentity: "blocking-provider",
-            generation: 0,
-            failure: ProviderError.httpStatus(503, "unavailable")
-        )
-        XCTAssertEqual(probe.persistenceBlockCount, 1)
-
-        await operation.finish()
-        do {
-            _ = try await request.value
-            XCTFail("started provider must return its failure")
-        } catch ProviderError.httpStatus(let status, _) {
-            XCTAssertEqual(status, 503)
-        }
-        XCTAssertEqual(
-            probe.persistenceBlockCount,
-            1,
-            "started completion must update memory without touching disk during backoff"
-        )
-
-        clock.advance(by: 5)
-        guard case .persistenceBlocked(let retryAt) = await gate.preflight(
-            providerIdentity: "started-provider",
-            generation: 0
-        ) else {
-            return XCTFail("the first deferred rewrite retry is intentionally failed")
-        }
-        XCTAssertEqual(retryAt.timeIntervalSince(clock.now()), 10, accuracy: 0.001)
-
-        clock.advance(by: 10)
-        guard case .cooldown(_, let startedFailureClass) = await gate.preflight(
-            providerIdentity: "started-provider",
-            generation: 0
-        ) else {
-            return XCTFail("recovery must persist the started transport failure")
-        }
-        guard case .cooldown(_, let blockingFailureClass) = await gate.preflight(
-            providerIdentity: "blocking-provider",
-            generation: 0
-        ) else {
-            return XCTFail("recovery must retain the failure that entered backoff")
-        }
-        XCTAssertEqual(startedFailureClass, .server5xx)
-        XCTAssertEqual(blockingFailureClass, .server5xx)
-        XCTAssertEqual(probe.persistenceBlockCount, 2)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 2)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-    }
-
-    func testPersistenceRecoveryPreservesEveryProviderCooldownClass() async throws {
-        for failureClass in [
-            ProviderRequestFailureClass.auth,
-            .rateLimit,
-            .server5xx,
-            .timeout
-        ] {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let stateURL = directory.appendingPathComponent("gate.json")
-            let clock = ProviderGateClock()
-            let probe = ProviderRequestGateTestProbe()
-            probe.failNextWrites(1)
-            let gate = ProviderRequestGate(
-                now: clock.now,
-                persistenceURL: stateURL,
-                testProbe: probe
-            )
-            let identity = "cooldown-\(failureClass.rawValue)"
-
-            await gate.recordFailure(
-                providerIdentity: identity,
-                generation: 0,
-                failure: NSError(domain: "KnowTypeTests", code: 1),
-                forcedClass: failureClass
-            )
-            clock.advance(by: 5)
-            guard case .cooldown(let deadline, let recoveredClass) = await gate.preflight(
-                providerIdentity: identity,
-                generation: 0
-            ) else {
-                return XCTFail("recovery must retain the \(failureClass.rawValue) cooldown")
-            }
-
-            XCTAssertEqual(recoveredClass, failureClass)
-            let expectedRemaining: TimeInterval = failureClass == .rateLimit ? 895 : 55
-            XCTAssertEqual(
-                deadline.timeIntervalSince(clock.now()),
-                expectedRemaining,
-                accuracy: 0.001
-            )
-            XCTAssertEqual(probe.persistenceRecoveryProbeCount, 1)
-            XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-        }
-    }
-
-    func testPersistenceRecoveryDoesNotDuplicateStartedTransport() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let clock = ProviderGateClock()
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextWrites(1)
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        let operation = SuspendedGateOperation()
-        let request = Task {
-            try await gate.execute(providerIdentity: "in-flight-provider", generation: 0) {
-                await operation.run()
-                return 1
-            }
-        }
-        try await waitUntil { await operation.started }
-
-        await gate.recordFailure(
-            providerIdentity: "blocking-provider",
-            generation: 0,
-            failure: ProviderError.httpStatus(503, "unavailable")
-        )
-        clock.advance(by: 5)
-        let recoveredState = await gate.preflight(
-            providerIdentity: "in-flight-provider",
-            generation: 0
-        )
-        XCTAssertEqual(recoveredState, .busy)
-        do {
-            _ = try await gate.execute(providerIdentity: "in-flight-provider", generation: 0) { 2 }
-            XCTFail("recovery must not admit a duplicate transport")
-        } catch ProviderRequestGateError.busy {
-            // Expected.
-        }
-
-        XCTAssertEqual(probe.admittedAttemptCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
-        await operation.finish()
-        let value = try await request.value
-        XCTAssertEqual(value, 1)
-    }
-
-    func testPersistentGateReadFailureBlocksProviderDispatch() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stateURL = directory.appendingPathComponent("gate.json")
-        let clock = ProviderGateClock()
-        let identity = "read-secret-provider"
-        let seed = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
-        await seed.recordFailure(
-            providerIdentity: identity,
-            generation: 0,
-            failure: ProviderError.httpStatus(503, "unavailable")
-        )
-        let probe = ProviderRequestGateTestProbe()
-        probe.failNextReads(1)
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: stateURL,
-            testProbe: probe
-        )
-        let operation = RequestGateProbe()
-
-        do {
-            _ = try await gate.execute(providerIdentity: identity, generation: 0) {
-                await operation.markStarted()
-                return 1
-            }
-            XCTFail("read failure must block dispatch")
-        } catch ProviderRequestGatePersistenceError.blocked {
-            // Expected.
-        }
-
-        let operationStarted = await operation.hasStarted
-        XCTAssertFalse(operationStarted)
-        clock.advance(by: 61)
-        let value = try await gate.execute(providerIdentity: identity, generation: 0) {
-            await operation.markStarted()
-            return 2
-        }
-        XCTAssertEqual(value, 2)
-        let operationStartCount = await operation.startCount
-        XCTAssertEqual(operationStartCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(probe.persistenceRecoveryCount, 1)
     }
 
     func testRequestGateSerializesSameIdentityButAllowsDifferentIdentity() async throws {
@@ -1784,6 +1671,9 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         let now = Date()
         let identity = "timeout-owner"
         let gate = ProviderRequestGate(now: { now })
+        for _ in 0..<2 {
+            await gate.recordFailure(providerIdentity: identity, generation: 0, failure: TimeoutError())
+        }
         let operation = SuspendedFailingGateOperation()
         let owner = Task {
             do {
@@ -1809,7 +1699,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let unwrappedTimeoutDeadline = try XCTUnwrap(timeoutDeadline)
-        XCTAssertEqual(unwrappedTimeoutDeadline.timeIntervalSince(now), 60, accuracy: 0.001)
+        XCTAssertEqual(unwrappedTimeoutDeadline.timeIntervalSince(now), 15, accuracy: 0.001)
 
         await operation.finish()
         var releasedWithCooldown = false
@@ -1831,13 +1721,16 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let unwrappedFinalDeadline = try XCTUnwrap(finalDeadline)
-        XCTAssertEqual(unwrappedFinalDeadline.timeIntervalSince(now), 60, accuracy: 0.001)
+        XCTAssertEqual(unwrappedFinalDeadline.timeIntervalSince(now), 15, accuracy: 0.001)
     }
 
     func testTimeoutAttemptOwnsFailureBeforeCancellationTriggeredLateErrorReleasesLease() async throws {
         let now = Date()
         let identity = "timeout-release-race"
         let gate = ProviderRequestGate(now: { now })
+        for _ in 0..<2 {
+            await gate.recordFailure(providerIdentity: identity, generation: 0, failure: TimeoutError())
+        }
         let operation = CancellationTriggeredFailingGateOperation()
 
         do {
@@ -1859,7 +1752,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let unwrappedDeadline = try XCTUnwrap(deadline)
-        XCTAssertEqual(unwrappedDeadline.timeIntervalSince(now), 60, accuracy: 0.001)
+        XCTAssertEqual(unwrappedDeadline.timeIntervalSince(now), 15, accuracy: 0.001)
         do {
             _ = try await gate.execute(providerIdentity: identity, generation: 0) { 1 }
             XCTFail("late 5xx must retain the owning timeout cooldown")
@@ -1882,6 +1775,9 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
                 await admissionPause.suspendIfNeeded()
             }
         )
+        for _ in 0..<2 {
+            await gate.recordFailure(providerIdentity: identity, generation: 0, failure: TimeoutError())
+        }
         let request = Task<Int, Error> {
             try await gate.executeWithHardTimeout(
                 providerIdentity: identity,
@@ -1932,7 +1828,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         switch preflight {
         case .cooldown(let deadline, let failureClass):
             XCTAssertEqual(failureClass, .timeout)
-            XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 60, accuracy: 0.001)
+            XCTAssertEqual(deadline.timeIntervalSince(clock.now()), 15, accuracy: 0.001)
         default:
             XCTFail("pre-transport timeout must release busy ownership into cooldown")
         }
@@ -1946,7 +1842,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         XCTAssertEqual(providerStartsAfterRelease, 0)
         XCTAssertEqual(finalCompletionCount, 1)
 
-        clock.advance(by: 61)
+        clock.advance(by: 16)
         let replacementProbe = RequestGateProbe()
         let replacement = try await gate.execute(
             providerIdentity: identity,
@@ -2256,7 +2152,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             generation: 0
         )
         let unwrappedDeadline = try XCTUnwrap(deadline)
-        XCTAssertEqual(unwrappedDeadline.timeIntervalSince(now), 15 * 60, accuracy: 0.001)
+        XCTAssertEqual(unwrappedDeadline.timeIntervalSince(now), 180, accuracy: 0.001)
     }
 
     func testPersistentGateWriterTrimsDeterministicallyAndExpiresAcrossRestart() async throws {
@@ -2271,7 +2167,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
             await gate.recordFailure(
                 providerIdentity: identity,
                 generation: 0,
-                failure: ProviderError.httpStatus(503, "unavailable")
+                failure: ProviderRateLimitError(retryAfterSeconds: 60, bodyByteCount: 0)
             )
         }
 
@@ -2571,16 +2467,23 @@ final class ProviderRuntimeTestSource: @unchecked Sendable {
     private var revision: UInt64
     private var fingerprint: String
     private var provider: (any LLMProvider)?
+    private var isUnconfigured: Bool
     private var runtimeOverride: ProviderRuntimeLoadResult?
     private var runtimeSequence: [ProviderRuntimeLoadResult?] = []
     private var runtimeLoadEnabled = true
     private var revisionReads = 0
     private var runtimeLoads = 0
 
-    init(revision: UInt64, fingerprint: String, provider: (any LLMProvider)?) {
+    init(
+        revision: UInt64,
+        fingerprint: String,
+        provider: (any LLMProvider)?,
+        isUnconfigured: Bool = false
+    ) {
         self.revision = revision
         self.fingerprint = fingerprint
         self.provider = provider
+        self.isUnconfigured = provider == nil && isUnconfigured
     }
 
     func loadRevision() -> UInt64? {
@@ -2603,15 +2506,22 @@ final class ProviderRuntimeTestSource: @unchecked Sendable {
         return runtimeOverride ?? ProviderRuntimeLoadResult(
             revision: revision,
             fingerprint: fingerprint,
-            provider: provider
+            provider: provider,
+            isUnconfigured: isUnconfigured
         )
     }
 
-    func set(revision: UInt64, fingerprint: String, provider: (any LLMProvider)?) {
+    func set(
+        revision: UInt64,
+        fingerprint: String,
+        provider: (any LLMProvider)?,
+        isUnconfigured: Bool = false
+    ) {
         lock.lock()
         self.revision = revision
         self.fingerprint = fingerprint
         self.provider = provider
+        self.isUnconfigured = provider == nil && isUnconfigured
         lock.unlock()
     }
 
@@ -2814,4 +2724,49 @@ private final class ProviderGateAttributesErrorFileManager: FileManager, @unchec
         if path == targetPath { throw error }
         return try super.attributesOfItem(atPath: path)
     }
+}
+
+private final class AtomicIntCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+private final class FlakySecretStore: SecretStore, @unchecked Sendable {
+    private struct TransientKeychainError: Error {}
+
+    private let lock = NSLock()
+    private let secretName: String
+    private let value: String
+    private var failuresRemaining: Int
+
+    init(secretName: String, value: String, failuresRemaining: Int) {
+        self.secretName = secretName
+        self.value = value
+        self.failuresRemaining = failuresRemaining
+    }
+
+    func secret(named name: String) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if failuresRemaining > 0 {
+            failuresRemaining -= 1
+            throw TransientKeychainError()
+        }
+        return name == secretName ? value : nil
+    }
+
+    func setSecret(_ value: String, named name: String) throws {}
+    func deleteSecret(named name: String) throws {}
 }

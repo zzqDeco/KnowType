@@ -45,24 +45,13 @@
   Records during that backoff return before recovery reads or append, and the
   deadline permits one retry before another bounded backoff. Successful or
   missing-claim recovery clears the latch.
-- Gate persistence is preflighted before persisted-claim metadata, digest
-  snapshot, or ENV reads; a blocked result installs one deadline at the shared
-  gate's retry time. Its registry-backed append-only fallback obtains a usable
-  provider lease and applies its generation before `appendBounded`; a missing
-  or disabled provider returns before JSONL creation or append. An available
-  provider permits only the existing prefix-protected bounded append and starts
-  no network request. That fallback-specific generation application preserves
-  the gate retry deadline installed by the blocked preflight, so recovery still
-  runs without another record or manual process call. Direct-provider fallback
-  behavior is unchanged. Claim, digest snapshot, and ENV reads remain blocked.
-  After the registry await, record rechecks a newly installed claim-recovery
-  backoff before applying the lease, then reruns persisted-claim preparation. A
-  still-blocked episode preserves only its current gate retry and appends; a
-  recovered episode reuses the loaded lease in the normal append-and-process
-  path so the new backlog receives an eligibility deadline. An older retry is
-  never reinstalled.
-  Outside this fallback path, a new Provider generation can cancel the old
-  deadline and immediately revalidate the shared gate.
+- All `ProviderRequestGate` calls (`preflight`, `executeWithHardTimeout`,
+  `cooldownDeadline`, `waitForAvailability`) run on
+  `ProviderRequestLane.background`, isolating background digest concurrency and
+  retryable cooldowns from live `.interactive` recommendations. Local `ENV.md`
+  or file commit failures never pollute provider gate cooldowns. Because
+  `ProviderRequestGate` persistence is fail-open best-effort, there is no
+  gate-persistence-blocked fallback path.
 - Digest eligibility is evaluated from the path-shared inventory and persisted
   schedule before JSONL snapshot decoding. Production requires 50 pending
   events or a 24-hour pending age, at least 6 hours since the last successful
@@ -133,8 +122,9 @@
   valid through recovery and another restart.
 - Cadence deadline tasks sleep to the real eligibility deadline. Provider
   cooldown and busy states instead install the shared gate's
-  generation-aware availability waiter while retaining the real deadline for
-  diagnostics and tests. Multi-day 429 waits therefore wake immediately when
+  generation-aware availability waiter on `ProviderRequestLane.background` while
+  retaining the real deadline (up to the gate's 30-minute maximum 429 cooldown)
+  for diagnostics and tests. Cooldown waits wake immediately when
   the Provider generation changes, even without a new typing event; ordinary
   6-hour eligibility never becomes a gate waiter.
 - Persisted schedule dates must have valid ordering and a bounded future
@@ -158,8 +148,8 @@
 - `AIContextMemoryRuntimeTests` covers guarded claim creation, timeout claim
   protection through compaction, anchorless schedule repair, busy-waiter
   coalescing, processed-archive recovery states, semantic schedule repair,
-  bounded blocked-recovery retries, disk-free gate backoff and same-instance
-  recovery, first-record claim recovery single-flight interleavings,
+  bounded blocked-recovery retries, background/interactive lane isolation,
+  local-ENV-failure gate non-pollution, first-record claim recovery single-flight interleavings,
   cancellation-resistant timeout flow, and claim-blocked wake resumption after
   real transport completion. Cadence and recovery tests additionally cover
   receipt-write failure before archive, persisted-receipt archive failure across
@@ -171,7 +161,7 @@
   restoration without double-counting a semantically equivalent prior anchor,
   saturated-anchor failure before success mutation, 6-hour and rolling-day
   limits, 24-hour pending age, restart persistence, tail deferral,
-  direct scheduling to a fresh multi-day 429 deadline, long-cooldown no-decode
+  direct scheduling to a clamped 30-minute 429 deadline, long-cooldown no-decode
   behavior, generation-change wake without new input, exact one-slot recovery
   across schedule/receipt/cleanup failures, runtime-bound schedule-write
   recovery history, bounded-future receipt recovery with pending age anchored to
@@ -182,7 +172,4 @@
   bounded-future legacy recovery across an additional restart, bounded clock
   rollback across restart, conservative schedule-repair gating for record and
   process paths across restart, zero claim and snapshot reads before the repair
-  deadline, post-deadline legacy recovery, zero claim reads during
-  gate-persistence blockage with post-repair recovery, registry-provider
-  availability gating for fallback retention, append-only fallback without
-  transport, and realtime recommendation independence.
+  deadline, post-deadline legacy recovery, and realtime recommendation independence.

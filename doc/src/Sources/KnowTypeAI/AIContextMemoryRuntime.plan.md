@@ -36,17 +36,12 @@
 - Production injects one actor into every `KnowTypeInputController`, so
   `digestInFlight`, success time, and failure time are process-wide.
 - Registry-backed recording obtains a usable provider lease before appending an
-  event, including the gate-persistence-blocked append-only fallback, and
-  applies generation changes before append. A missing or disabled provider
-  leaves no new JSONL event; an available fallback lease preserves bounded
-  prefix-protected append without starting a provider request or cancelling the
-  current blocked preflight's gate-persistence retry deadline. The actor
-  revalidates recovery after the lease await: a new claim backoff remains
-  fail-closed, while completed recovery routes the event through normal
-  scheduling instead of fallback return. The normal path
-  reuses its lease for an immediately eligible digest. Batch, interval,
-  protected-only, and unchanged generation cooldown gates use inventory before
-  any digest snapshot decode.
+  event and applies generation changes before append. A missing or disabled
+  provider leaves no new JSONL event. The normal path reuses its lease for an
+  immediately eligible digest. All `ProviderRequestGate` calls run on
+  `ProviderRequestLane.background` so background digests never block interactive
+  typing recommendations. Batch, interval, protected-only, and unchanged
+  generation cooldown gates use inventory before any digest snapshot decode.
 - One actor-owned deadline task wakes batch, interval, provider-cooldown, and
   shared-gate availability events. The first below-batch pending event records
   a forced deadline. Registry-backed success samples wall time inside the final
@@ -58,12 +53,15 @@
   provider generation changes do not reset it.
   Gate-busy state suppresses additional snapshot decode until the one
   cancellable availability waiter wakes, is invalidated, or is cancelled.
-- Stale responses cannot write `ENV.md` or archive events. Shared gate cooldown
-  and max-one-in-flight identity state apply equally to recommendation and
-  digest. The caller-visible hard timeout wraps gate execution; it returns
-  immediately while cancellation-resistant provider work keeps the identity
-  lease until actual completion. The single-flight attempt owner records a hard
-  timeout once; cancellation-marked late failures only release that lease.
+- Stale responses cannot write `ENV.md` or archive events. Background digests
+  run on `ProviderRequestLane.background` (isolated single-flight and retryable
+  cooldowns from `.interactive` recommendations), while 429 rate-limit and
+  401/403 auth cooldowns remain shared per provider identity. The caller-visible
+  hard timeout wraps gate execution; it returns immediately while
+  cancellation-resistant provider work keeps the background lane lease until
+  actual completion. The single-flight attempt owner records a hard timeout
+  once; cancellation-marked late failures only release that lease. Local
+  `ENV.md` or file commit failures do not pollute provider gate cooldowns.
 - Direct provider-injected runtimes derive their gate identity from
   `provider.providerName` by default, matching direct recommendation runtimes;
   registry-backed runtimes continue to use the generation fingerprint.
@@ -71,9 +69,11 @@
   snapshot file claim. While transport is in flight, backlog compaction retains
   that exact claim plus the newest bounded tail. Events appended after the
   claimed prefix remain pending.
-- Failed and empty digests use the shared gate's 60-second exponential retry
-  (429 `Retry-After` is clamped to 15 seconds through 15 minutes), which is
-  separate from the 600-second successful-commit interval. Protected-only pending batches
+- Failed digests rely on `ProviderRequestGate`'s `.background` lane thresholds
+  and cooldowns (3 consecutive retryable failures for `[15s, 30s, 60s, 180s]`,
+  429 hints clamped to `[1s, 1800s]`, 429 without hint `[15s, 30s, 60s, 180s,
+  300s]`, invalid output diagnostic-only), separate from the successful-commit
+  interval. Protected-only pending batches
   archive locally without provider or provider-profile reads; a protected-only
   bounded prefix in a mixed backlog is also archived without a provider call.
   Neither path advances the provider-success timestamp; any unprotected tail is
@@ -145,13 +145,9 @@
   (otherwise it schedules a coalesced rerun).
 - Post-await reentrancy guards re-check `claimRecoveryRetryAt`,
   `digestInFlight`, and `digestRerunScheduled` in `processIfNeeded` after
-  fetching a lease for `gateWaitKey`, and unify post-await
-  `preparePersistedClaimForRecord` revalidation across both `.ready` and
-  `.appendWithoutProcessing` paths in `record(_:)`.
+  fetching a lease for `gateWaitKey`.
 - `(requestIdentity, requestGeneration)` is captured before `preflight` and
-  reused across `.busy`, `.cooldown`, and `markDigestFailure`. Transient gate
-  persistence recovery during `scheduleGatePersistenceRetryFromGate()` sets
-  `digestRerunRequested = true` so pending backlog is not stranded.
+  reused across `.busy`, `.cooldown`, and `markDigestFailure`.
 - `deadlineNanoseconds` guards `nanoseconds < Double(UInt64.max)` before
   converting to `UInt64` so `Date.distantFuture` saturates without trapping, and
   `deinit` cancels any active `deadlineTask`.

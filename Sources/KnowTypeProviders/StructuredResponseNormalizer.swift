@@ -7,11 +7,11 @@ enum StructuredResponseNormalizer {
         task: LLMTask,
         diagnostics: [String] = []
     ) throws -> LLMResponse {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        let unwrapped = unwrapMarkdownCodeFence(text)
+        guard !unwrapped.isEmpty else {
             throw structuredDecodeError("empty text content")
         }
-        guard let data = trimmed.data(using: .utf8) else {
+        guard let data = unwrapped.data(using: .utf8) else {
             throw structuredDecodeError("text content is not UTF-8")
         }
         let raw: Any
@@ -21,6 +21,46 @@ enum StructuredResponseNormalizer {
             throw structuredDecodeError("invalid JSON object")
         }
         return try normalizeValue(raw, task: task, diagnostics: diagnostics)
+    }
+
+    static func unwrapMarkdownCodeFence(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("```"), trimmed.count >= 6, trimmed.hasSuffix("```") else {
+            return trimmed
+        }
+        let afterOpening = trimmed.index(trimmed.startIndex, offsetBy: 3)
+        let beforeClosing = trimmed.index(trimmed.endIndex, offsetBy: -3)
+        guard afterOpening < beforeClosing else {
+            return ""
+        }
+        let inner = trimmed[afterOpening..<beforeClosing]
+        if let newlineIndex = inner.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+            let infoString = inner[..<newlineIndex].trimmingCharacters(in: .whitespaces)
+            if isFenceInfoString(infoString) {
+                let afterNewline = inner.index(after: newlineIndex)
+                return String(inner[afterNewline...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let innerTrimmed = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        if innerTrimmed.hasPrefix("{") || innerTrimmed.hasPrefix("[") {
+            return innerTrimmed
+        }
+        if let whitespaceIndex = innerTrimmed.firstIndex(where: \.isWhitespace) {
+            let infoString = innerTrimmed[..<whitespaceIndex]
+            if isFenceInfoString(infoString) {
+                let rest = innerTrimmed[whitespaceIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if rest.hasPrefix("{") || rest.hasPrefix("[") {
+                    return rest
+                }
+            }
+        }
+        return trimmed
+    }
+
+    private static func isFenceInfoString<S: StringProtocol>(_ value: S) -> Bool {
+        value.allSatisfy { character in
+            character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == "_")
+        }
     }
 
     static func normalizeValue(
@@ -41,9 +81,6 @@ enum StructuredResponseNormalizer {
 
         switch task {
         case .contextDigest:
-            guard object.keys.allSatisfy({ $0 == "markdown" }) else {
-                throw structuredDecodeError("unexpected contextDigest fields")
-            }
             guard let markdown = object["markdown"] as? String else {
                 throw structuredDecodeError("missing markdown")
             }
@@ -52,9 +89,6 @@ enum StructuredResponseNormalizer {
                 diagnostics: diagnostics
             )
         case .correction, .continuation:
-            guard object.keys.allSatisfy({ $0 == "candidates" }) else {
-                throw structuredDecodeError("unexpected candidate response fields")
-            }
             guard let rawCandidates = object["candidates"] as? [Any] else {
                 throw structuredDecodeError("missing candidates")
             }
@@ -66,9 +100,6 @@ enum StructuredResponseNormalizer {
     private static func candidate(from raw: Any) throws -> LLMCandidate {
         guard let object = raw as? [String: Any] else {
             throw structuredDecodeError("candidate is not an object")
-        }
-        guard object.keys.allSatisfy({ $0 == "text" || $0 == "confidence" || $0 == "reason" }) else {
-            throw structuredDecodeError("unexpected candidate fields")
         }
         guard let text = object["text"] as? String else {
             throw structuredDecodeError("candidate text is missing or not a string")

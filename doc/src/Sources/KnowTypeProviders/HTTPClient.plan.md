@@ -15,9 +15,14 @@ tests.
 
 - Mock clients keep adapter tests deterministic and offline.
 - `URLSessionHTTPClient` uses a single long-lived `.ephemeral` `URLSession`
-  (cookies and URL cache disabled, `timeoutIntervalForResource = 120`) with a
-  redirect-blocking delegate (`willPerformHTTPRedirection -> nil`) so 3xx
-  redirects cannot leak credentials or request payloads cross-origin.
+  (cookies and URL cache disabled, `timeoutIntervalForResource = 120`) with
+  `SameOriginRedirectSessionDelegate`, which allows at most 2 bounded
+  same-origin redirects per task (same scheme/host/port, or `http` -> `https`
+  upgrade on the same host) while blocking cross-origin redirects, port changes,
+  and `https` -> `http` downgrades so credentials and request payloads never
+  leak cross-origin. Redirect counters are keyed by `task.taskIdentifier` with
+  weak task reaping so state never leaks or collides across `URLSession.data`
+  tasks.
 - Thrown `URLError`s have query strings and userinfo scrubbed (including nested
   `NSUnderlyingErrorKey` entries) while preserving `URLError.code`.
 - Non-429 HTTP error bodies are truncated to at most 8 KiB on a valid UTF-8
@@ -41,8 +46,8 @@ tests.
   booleans, negative values, current or past absolute reset times, malformed
   JSON, and oversized bodies are ignored. Absolute `reset_time` is accepted
   only when it is strictly later than the injected current time. A valid hint
-  is normalized to 15 seconds through 7 days. The raw 429 body is never
-  propagated or diagnosed.
+  is normalized to 1 second through 30 minutes (`1...1800`s). The raw 429 body
+  is never propagated or diagnosed.
 - `ProviderRateLimitError` and `ProviderRequestBudgetError` conform to
   `LocalizedError`. `ProviderRateLimitError` remains a source-compatible carrier: its public
   `retryAfterSeconds` property is writable and its initializer preserves the

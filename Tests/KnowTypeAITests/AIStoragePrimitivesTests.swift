@@ -148,11 +148,13 @@ final class AIStoragePrimitivesTests: XCTestCase {
         let identity = "adopted-provider"
 
         let seed = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
-        await seed.recordFailure(
-            providerIdentity: identity,
-            generation: 1,
-            failure: ProviderError.httpStatus(503, "unavailable")
-        )
+        for _ in 0..<3 {
+            await seed.recordFailure(
+                providerIdentity: identity,
+                generation: 1,
+                failure: ProviderError.httpStatus(503, "unavailable")
+            )
+        }
 
         // Restarted gate adopts generation 5 and persists it in states[key].
         let restarted = ProviderRequestGate(now: clock.now, persistenceURL: stateURL)
@@ -179,7 +181,7 @@ final class AIStoragePrimitivesTests: XCTestCase {
         let probe = ProviderRequestGateTestProbe()
         let gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL, testProbe: probe)
 
-        // Budget, cancel, and stale errors must be ignored BEFORE probing/blocking persistence.
+        // Budget, cancel, and stale errors must be ignored BEFORE loading/resetting persistence.
         await gate.recordFailure(
             providerIdentity: "p",
             generation: 1,
@@ -187,10 +189,9 @@ final class AIStoragePrimitivesTests: XCTestCase {
         )
         await gate.recordFailure(providerIdentity: "p", generation: 1, failure: CancellationError())
         await gate.recordFailure(providerIdentity: "p", generation: 1, failure: ProviderRequestGateError.staleGeneration)
-        XCTAssertEqual(probe.persistenceBlockCount, 0)
-        XCTAssertEqual(probe.persistenceRecoveryProbeCount, 0)
+        XCTAssertEqual(probe.persistenceResetCount, 0)
 
-        // Persisted rate-limit without hint count must be adopted by recordFailure across restart.
+        // Active persisted rate-limit without hint count is adopted by recordFailure across restart.
         let cleanStateURL = directory.appendingPathComponent("gate-clean.json")
         let seed = ProviderRequestGate(now: clock.now, persistenceURL: cleanStateURL)
         await seed.recordFailure(
@@ -198,11 +199,11 @@ final class AIStoragePrimitivesTests: XCTestCase {
             generation: 1,
             failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 10)
         )
-        // First without-hint backoff = 15 min. Advance past cooldown so only backoff count remains.
-        clock.advance(by: 16 * 60)
+        // First without-hint backoff = 15s. Restart while cooldown is still active (5s elapsed).
+        clock.advance(by: 5)
 
         let restarted = ProviderRequestGate(now: clock.now, persistenceURL: cleanStateURL)
-        // Adopting generation 5 preserves rateLimitWithoutHintCount=1 -> next is 30 min (not reset to 15 min).
+        // Adopting generation 5 preserves active rateLimitWithoutHintCount=1 -> next is 30s.
         await restarted.recordFailure(
             providerIdentity: "rl-provider",
             generation: 5,
@@ -210,17 +211,29 @@ final class AIStoragePrimitivesTests: XCTestCase {
         )
         let secondDeadlineRaw = await restarted.cooldownDeadline(providerIdentity: "rl-provider", generation: 5)
         let secondDeadline = try XCTUnwrap(secondDeadlineRaw)
-        XCTAssertEqual(secondDeadline.timeIntervalSince(clock.now()), 30 * 60, accuracy: 0.5)
+        XCTAssertEqual(secondDeadline.timeIntervalSince(clock.now()), 30, accuracy: 0.5)
 
-        // Advancing to generation 6 clears previous count/cooldown -> next without-hint backoff resets to 15 min.
-        await restarted.recordFailure(
+        // Advancing past cooldown expiry drops expired persisted state on restart -> starts fresh at 15s.
+        clock.advance(by: 35)
+        let afterExpiry = ProviderRequestGate(now: clock.now, persistenceURL: cleanStateURL)
+        await afterExpiry.recordFailure(
+            providerIdentity: "rl-provider",
+            generation: 5,
+            failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 10)
+        )
+        let freshDeadlineRaw = await afterExpiry.cooldownDeadline(providerIdentity: "rl-provider", generation: 5)
+        let freshDeadline = try XCTUnwrap(freshDeadlineRaw)
+        XCTAssertEqual(freshDeadline.timeIntervalSince(clock.now()), 15, accuracy: 0.5)
+
+        // Advancing to generation 6 clears previous count/cooldown -> next without-hint backoff resets to 15s.
+        await afterExpiry.recordFailure(
             providerIdentity: "rl-provider",
             generation: 6,
             failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 10)
         )
-        let bumpedDeadlineRaw = await restarted.cooldownDeadline(providerIdentity: "rl-provider", generation: 6)
+        let bumpedDeadlineRaw = await afterExpiry.cooldownDeadline(providerIdentity: "rl-provider", generation: 6)
         let bumpedDeadline = try XCTUnwrap(bumpedDeadlineRaw)
-        XCTAssertEqual(bumpedDeadline.timeIntervalSince(clock.now()), 15 * 60, accuracy: 0.5)
+        XCTAssertEqual(bumpedDeadline.timeIntervalSince(clock.now()), 15, accuracy: 0.5)
     }
 
     func testProviderRequestGateWaitForAvailabilityImmediateOnHigherGenerationAndWaitsOnlyForInFlightTransport() async throws {
@@ -490,7 +503,8 @@ final class AIStoragePrimitivesTests: XCTestCase {
         await gate.recordFailure(
             providerIdentity: initialLease.fingerprint,
             generation: initialLease.generation,
-            failure: ProviderError.httpStatus(503, "down")
+            lane: .background,
+            failure: ProviderRateLimitError(retryAfterSeconds: 60, bodyByteCount: 0)
         )
         await runtime.record(
             AITypingEvent(
@@ -532,17 +546,16 @@ final class AIStoragePrimitivesTests: XCTestCase {
         XCTAssertEqual(try eventStore.inventory().eventCount, 0)
     }
 
-    func testContextMemoryGatePersistenceTransientRecoveryReschedulesBacklog() async throws {
+    func testContextMemoryCorruptGatePersistenceFailsOpenAndProcessesImmediately() async throws {
         let directory = makeTempDir()
         defer { try? FileManager.default.removeItem(at: directory) }
         let clock = TestGateClock()
         let stateURL = directory.appendingPathComponent("gate.json")
         let probe = ProviderRequestGateTestProbe()
-        // Seed a persisted entry so advancing generation or failing triggers a write; block first read/write transiently.
         try Data("corrupt".utf8).write(to: stateURL)
         let gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL, testProbe: probe)
 
-        let provider = ConcurrencyTrackingDigestProvider(name: "transient-recovery")
+        let provider = ConcurrencyTrackingDigestProvider(name: "fail-open-recovery")
         let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events", isDirectory: true))
         let envStore = EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md"))
         let runtime = AIContextMemoryRuntime(
@@ -556,7 +569,7 @@ final class AIStoragePrimitivesTests: XCTestCase {
             nowProvider: clock.now
         )
 
-        // Record while gate persistence is blocked -> appends without processing.
+        // Corrupt gate cache fails open: resets corrupt file and processes digest immediately.
         await runtime.record(
             AITypingEvent(
                 appBundleID: "com.apple.TextEdit",
@@ -567,15 +580,11 @@ final class AIStoragePrimitivesTests: XCTestCase {
                 candidateSource: "rime"
             )
         )
-        XCTAssertEqual(try eventStore.inventory().eventCount, 1)
-
-        // Repair the gate persistence file and advance clock past recovery backoff.
-        try FileManager.default.removeItem(at: stateURL)
-        clock.advance(by: 10)
-        await runtime.processIfNeeded(now: clock.now())
 
         let calls = await provider.totalCalls
         XCTAssertEqual(calls, 1)
+        XCTAssertEqual(probe.persistenceResetCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
         XCTAssertEqual(try eventStore.inventory().eventCount, 0)
     }
 

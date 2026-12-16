@@ -33,6 +33,9 @@ outputs.
 - Fallback capability keys hash URL userinfo/query, API keys, and headers via
   `ProviderCredentialFingerprint`. Raw secrets are never written into the cache
   key.
+- `ProviderCapabilityFallbackExecutor` consolidates the structured-output and
+  thinking-disable fallback retry loop shared across `OpenAIChatProvider`,
+  `OpenAIResponsesProvider`, and `AnthropicMessagesProvider`.
 - `ProviderThinkingPolicy`, `ThinkingDisableCapabilityCache`, and
   `ThinkingDisableFallback` request `thinking: { type: "disabled" }` by default
   for Volcengine Ark / BytePlus ModelArk hosts (`ark.*.volces.com`,

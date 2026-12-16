@@ -260,11 +260,12 @@ Keychain references. Base URLs may contain runtime query parameters, but not
 userinfo or fragments; diagnostics omit userinfo, query, and fragment.
 The running input-method host observes committed profile revisions. The next
 eligible recommendation or context digest uses the new provider without a host
-restart. Older results are generation-fenced; started transports remain tracked
-by the shared provider gate until they actually finish. A caller-visible hard
-timeout returns immediately, but cancellation-resistant transport retains that
-identity's gate lease until its real completion; the ordinary key path never
-polls provider files.
+restart. Older in-flight operations are cancelled and results are
+generation-fenced; cancellation-resistant transports remain tracked on their
+gate lane until they actually finish. A caller-visible hard timeout returns
+immediately, and the ordinary key path never polls provider files. Runtime
+profile loading stays strictly read-only (any retired default-model migration
+is applied in memory until an explicit settings save).
 
 ```text
 ~/Library/Application Support/KnowType/providers.v2.json
@@ -369,20 +370,24 @@ best-effort cleanup, including archives made by a provider digest claim or
 before a provider digest. Cleanup excludes the current archive, and deletion
 failures may temporarily leave the directory above those targets; startup and
 install never clean up or write history.
-Recommendation and digest requests use separate
-logical/body budgets but share one hashed provider gate, max one in-flight
-request per identity, and privacy-safe cooldown diagnostics. A valid 429
-`Retry-After` header takes precedence over bounded numeric recovery fields in a
-small structured JSON error body; hints are honored from 15 seconds through
-7 days. A 429 without a hint backs off from 15 minutes to a 24-hour cap. Raw
-error bodies are not logged or propagated into diagnostics. The digest success
-budget does not limit realtime recommendations, while the shared gate still
-applies provider health and cooldown to both paths. If the local gate
-state temporarily becomes unreadable or unwritable, requests remain fail-closed
-but the running input method revalidates it on a bounded 5-to-60-second backoff
-or after a Provider generation change; no restart is required after the state is
-verifiably repaired. Valid cooldowns and started requests remain enforced. The
-candidate panel reports `AI 状态异常，正在重试` during this recovery. Context and
+Recommendation and digest requests use separate logical/body budgets and
+separate single-flight lanes (`.interactive` vs `.background`) on one hashed
+provider gate, so background context digests never block live typing
+recommendations. Rate-limit (429) and authentication (401/403) cooldowns remain
+shared per provider identity. A valid 429 `Retry-After` header takes precedence
+over bounded numeric recovery fields in a small structured JSON error body;
+hints are clamped to 1 second through 30 minutes. A 429 without a hint backs
+off through 15s, 30s, 60s, 180s, and a 300s (5-minute) cap and resets once the
+cooldown expires. Retryable failures (timeout, 5xx, transport) require 3
+consecutive failures before entering a 15s-to-180s per-lane cooldown; invalid
+model output is diagnostic-only and never triggers global cooldown; auth
+failures require 2 consecutive failures for a 60s shared cooldown cleared on
+configuration change. Raw error bodies are not logged or propagated into
+diagnostics. The digest success budget does not limit realtime recommendations.
+The local gate cache (`provider-request-gate.json`) is best-effort and
+fail-open: if the file becomes corrupt or unreadable, KnowType logs a
+privacy-safe reset diagnostic (`provider_gate_persistence_reset`), clears the
+corrupt cache file, and continues normally without locking out AI. Context and
 gate diagnostics contain counts, durations, and shortened hashes only, not
 typed text, provider output, configuration, or keys.
 Real-time AI recommendations use a task-specific suffix-generation prompt, have

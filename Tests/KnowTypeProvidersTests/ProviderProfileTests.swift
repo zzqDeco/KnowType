@@ -1532,7 +1532,7 @@ final class ProviderProfileTests: XCTestCase {
         ])
     }
 
-    func testRuntimeLoaderMigratesRetiredOfficialModelBeforeBuildingProvider() throws {
+    func testRuntimeLoaderMigratesRetiredOfficialModelInMemoryWithoutDiskWrite() throws {
         let store = RecordingProfileStore(file: ProviderProfilesFile(
             revision: 3,
             profiles: [
@@ -1555,12 +1555,54 @@ final class ProviderProfileTests: XCTestCase {
             }
         )
 
-        let provider = loader.loadDefaultProvider()
+        let result = loader.loadDefaultProviderRuntime()
 
-        XCTAssertEqual(provider?.providerName, "stub")
+        XCTAssertEqual(result?.provider?.providerName, "stub")
+        XCTAssertEqual(result?.revision, 3)
         XCTAssertEqual(capture.configurations.first?.model, "claude-haiku-4-5-20251001")
-        XCTAssertEqual(store.file.revision, 4)
-        XCTAssertEqual(store.savedFiles.count, 1)
+        XCTAssertEqual(store.file.revision, 3)
+        XCTAssertTrue(store.savedFiles.isEmpty)
+    }
+
+    func testStatCachedProviderRevisionReaderAvoidsReloadUntilFileChanges() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KnowTypeStatRevision-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = try FileProviderProfileStore.defaultStore(
+            applicationSupportDirectory: directory,
+            createDirectory: true
+        )
+        let reader = StatCachedProviderRevisionReader(store: store)
+
+        XCTAssertEqual(reader.readRevision(), 0)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 1)
+
+        // Repeated reads while providers.v2.json is absent hit stat cache with zero full loads.
+        XCTAssertEqual(reader.readRevision(), 0)
+        XCTAssertEqual(reader.readRevision(), 0)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 1)
+
+        _ = try store.transactProfiles(expectedRevision: 0) { file in
+            var updated = file
+            updated.profiles = [ProviderProfileTemplates.defaultProfile(kind: .openAIChat, isDefault: true)]
+            return updated
+        }
+
+        XCTAssertEqual(reader.readRevision(), 1)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 2)
+
+        // Repeated reads while providers.v2.json is unchanged stay cached (zero flock/JSON decode).
+        for _ in 0..<10 {
+            XCTAssertEqual(reader.readRevision(), 1)
+        }
+        XCTAssertEqual(reader.fullLoadCountForTesting, 2)
+
+        // Writing a new revision atomically changes inode/mtime and triggers one fresh read.
+        _ = try store.transactProfiles(expectedRevision: 1) { $0 }
+        XCTAssertEqual(reader.readRevision(), 2)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 3)
     }
 
     func testRuntimeLoaderCanDisableSeededDefaultsForEmptyStore() throws {

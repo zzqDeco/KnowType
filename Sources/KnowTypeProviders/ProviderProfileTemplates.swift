@@ -118,7 +118,15 @@ public enum ProviderProfileTemplates {
         }
     }
 
-    static func migratingRetiredModels(in profiles: [ProviderProfile]) -> [ProviderProfile] {
+    public static func loadProfilesApplyingRetiredModelMigrationsInMemory(
+        from store: any ProviderProfileStore
+    ) throws -> ProviderProfilesFile {
+        var loaded = try store.loadProfiles()
+        loaded.profiles = migratingRetiredModels(in: loaded.profiles)
+        return loaded
+    }
+
+    public static func migratingRetiredModels(in profiles: [ProviderProfile]) -> [ProviderProfile] {
         profiles.map { profile in
             guard let migration = retiredModelMigrations.first(where: { migration in
                 profile.kind == migration.kind

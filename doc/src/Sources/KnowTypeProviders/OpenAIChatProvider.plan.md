@@ -19,7 +19,8 @@
   `LLMResponse`.
 - Requests use dynamic `max_tokens` from `LLMOutputContract.maxOutputTokens(for:)`
   and cascade through `.jsonSchema -> .jsonObject -> .promptOnly` (omitting
-  `response_format` in `.promptOnly`) on structured-output capability failures.
+  `response_format` in `.promptOnly`) on structured-output capability failures
+  via the shared `ProviderCapabilityFallbackExecutor`.
 - Fallback capability is cached by provider/base URL/model/auth fingerprint so
   the input method does not pay repeated failed schema preflights in a session
   without contaminating another API key or tenant on the same endpoint.

@@ -736,12 +736,13 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         let pendingEvents = try await eventStore.pendingEvents()
         let cooldown = await gate.cooldownDeadline(
             providerIdentity: provider.providerName,
-            generation: 0
+            generation: 0,
+            lane: .background
         )
 
         XCTAssertEqual(environment, originalEnvironment)
         XCTAssertEqual(pendingEvents.map(\.rawInput), ["nihao"])
-        XCTAssertNotNil(cooldown)
+        XCTAssertNil(cooldown)
     }
 
     func testTwoControllerReferencesIssueOneDigestForOnePendingSnapshot() async throws {
@@ -879,8 +880,9 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         )
         signal.send(2)
         try await waitUntil { await registry.currentGeneration() == 2 }
+        try await waitUntil { await providerA.cancellationCount == 1 }
         let cancellationCount = await providerA.cancellationCount
-        XCTAssertEqual(cancellationCount, 0)
+        XCTAssertEqual(cancellationCount, 1)
         await providerA.finish(responseText: "## Global Style\n- Provider A stale digest.")
         await oldDigest.value
         try await waitUntil {
@@ -3233,10 +3235,16 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(schedule.pendingEventCount, 1)
         let cooldown = await gate.cooldownDeadline(
             providerIdentity: provider.providerName,
-            generation: 0
+            generation: 0,
+            lane: .background
         )
-        XCTAssertNotNil(cooldown)
-        XCTAssertGreaterThan(try XCTUnwrap(cooldown), completionNow)
+        XCTAssertNil(cooldown)
+        let interactiveCooldown = await gate.cooldownDeadline(
+            providerIdentity: provider.providerName,
+            generation: 0,
+            lane: .interactive
+        )
+        XCTAssertNil(interactiveCooldown)
         let requests = await provider.requests
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requestStartedAt, priorSuccess.addingTimeInterval(sixHours))
@@ -3379,7 +3387,11 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(probe.digestSnapshotDecodeCount, 0)
         let loadedDeadline = await runtime.scheduledDeadlineForTesting()
         let deadline = try XCTUnwrap(loadedDeadline)
-        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), cooldown, accuracy: 0.001)
+        XCTAssertEqual(
+            deadline.timeIntervalSince(clock.now()),
+            ProviderRequestGate.maximumCooldownInterval,
+            accuracy: 0.001
+        )
     }
 
     func testRateLimitFailureImmediatelySchedulesTheFullGateDeadline() async throws {
@@ -3419,7 +3431,11 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(probe.digestSnapshotDecodeCount, 1)
         let loadedDeadline = await runtime.scheduledDeadlineForTesting()
         let deadline = try XCTUnwrap(loadedDeadline)
-        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), cooldown, accuracy: 0.001)
+        XCTAssertEqual(
+            deadline.timeIntervalSince(clock.now()),
+            ProviderRequestGate.maximumCooldownInterval,
+            accuracy: 0.001
+        )
 
         await runtime.processIfNeeded(now: clock.now())
         let requestsAfterExplicitCheck = await provider.requests
@@ -3487,7 +3503,11 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
 
         let observedDeadline = await runtime.scheduledDeadlineForTesting()
         let deadline = try XCTUnwrap(observedDeadline)
-        XCTAssertEqual(deadline.timeIntervalSince(clock.now()), cooldown, accuracy: 0.001)
+        XCTAssertEqual(
+            deadline.timeIntervalSince(clock.now()),
+            ProviderRequestGate.maximumCooldownInterval,
+            accuracy: 0.001
+        )
         let providerARequestsDuringCooldown = await providerA.requestCount
         let providerBRequestsDuringCooldown = await providerB.requestCount
         XCTAssertEqual(providerARequestsDuringCooldown, 0)
@@ -3663,7 +3683,11 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         let gate = ProviderRequestGate(testProbe: gateProbe)
         let blockerProbe = ContextGateProbe()
         let blocker = Task {
-            try await gate.execute(providerIdentity: provider.providerName, generation: 0) {
+            try await gate.execute(
+                providerIdentity: provider.providerName,
+                generation: 0,
+                lane: .background
+            ) {
                 await blockerProbe.markStarted()
                 await blockerProbe.waitForRelease()
             }
@@ -3719,662 +3743,121 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(gateProbe.admittedAttemptCount, 2)
     }
 
-    func testPersistenceBlockedGateRegistryMissingOrDisabledProviderDoesNotRetainEvent() async throws {
-        for runtimeLoaderReturnsNil in [true, false] {
-            let providerState = runtimeLoaderReturnsNil ? "missing" : "disabled"
-            let directory = makeTemporaryDirectory()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let gateStateURL = directory.appendingPathComponent("gate.json")
-            try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-            let gateProbe = ProviderRequestGateTestProbe()
-            let gate = ProviderRequestGate(
-                persistenceURL: gateStateURL,
-                testProbe: gateProbe
-            )
-            let eventsDirectory = directory.appendingPathComponent("events")
-            let pendingURL = eventsDirectory.appendingPathComponent("typing-events.jsonl")
-            let eventStore = TypingEventStore(eventsDirectoryURL: eventsDirectory)
-            let provider = DigestLLMProvider(
-                generatedMarkdown: "## Global Style\n- must not run"
-            )
-            let fingerprint = String(repeating: "a", count: 64)
-            let source = ProviderRuntimeTestSource(
-                revision: 1,
-                fingerprint: fingerprint,
-                provider: provider
-            )
-            if runtimeLoaderReturnsNil {
-                source.setRuntimeLoadEnabled(false)
-            } else {
-                source.setRuntimeOverride(
-                    revision: 1,
-                    fingerprint: fingerprint,
-                    provider: nil
-                )
-            }
-            let runtime = AIContextMemoryRuntime(
-                providerRegistry: makeRegistry(source: source, requestGate: gate),
-                eventStore: eventStore,
-                environmentStore: EnvironmentDocumentStore(
-                    fileURL: directory.appendingPathComponent("ENV.md")
-                ),
-                batchSize: 1,
-                minimumInterval: 600,
-                testProbe: AIContextMemoryRuntimeTestProbe()
-            )
-
-            await runtime.record(
-                makeContextEvent(
-                    rawInput: "blocked-\(providerState)-provider",
-                    committedText: "不得保留"
-                )
-            )
-
-            let requests = await provider.requests
-            XCTAssertTrue(requests.isEmpty, providerState)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: eventsDirectory.path), providerState)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: pendingURL.path), providerState)
-            XCTAssertEqual(source.revisionReadCount, 1, providerState)
-            XCTAssertEqual(source.runtimeLoadCount, 1, providerState)
-            XCTAssertEqual(gateProbe.admittedAttemptCount, 0, providerState)
-        }
-    }
-
-    func testPersistenceBlockedGateRegistryUsableProviderAppendsWithoutRequest() async throws {
+    func testBackgroundDigestInFlightDoesNotBlockInteractiveRecommendationOnSharedGate() async throws {
         let directory = makeTemporaryDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let gateProbe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            persistenceURL: gateStateURL,
-            testProbe: gateProbe
-        )
-        let eventsDirectory = directory.appendingPathComponent("events")
-        let pendingURL = eventsDirectory.appendingPathComponent("typing-events.jsonl")
-        let eventStore = TypingEventStore(eventsDirectoryURL: eventsDirectory)
-        let provider = DigestLLMProvider(
-            generatedMarkdown: "## Global Style\n- must not run"
-        )
-        let source = ProviderRuntimeTestSource(
-            revision: 1,
-            fingerprint: String(repeating: "b", count: 64),
-            provider: provider
-        )
-        let runtime = AIContextMemoryRuntime(
-            providerRegistry: makeRegistry(source: source, requestGate: gate),
-            eventStore: eventStore,
-            environmentStore: EnvironmentDocumentStore(
-                fileURL: directory.appendingPathComponent("ENV.md")
-            ),
-            batchSize: 1,
-            minimumInterval: 600,
-            testProbe: AIContextMemoryRuntimeTestProbe()
-        )
-
-        await runtime.record(
-            makeContextEvent(
-                rawInput: "blocked-usable-provider",
-                committedText: "保留但不请求"
-            )
-        )
-
-        let requests = await provider.requests
-        let pendingEvents = try await eventStore.pendingEvents()
-        XCTAssertTrue(requests.isEmpty)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingURL.path))
-        XCTAssertEqual(pendingEvents.map(\.rawInput), ["blocked-usable-provider"])
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-        XCTAssertEqual(gateProbe.admittedAttemptCount, 0)
-    }
-
-    func testPersistenceBlockedGateFallbackLeasePreservesAutomaticClaimRecoveryRetry() async throws {
-        let directory = makeTemporaryDirectory()
-        let clock = ManualContextClock()
-        let eventsDirectory = directory.appendingPathComponent("events")
-        let eventStore = TypingEventStore(eventsDirectoryURL: eventsDirectory)
-        try await eventStore.append(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "persisted-claim-prefix",
-                committedText: "已持久化前缀"
-            )
-        )
-        let claimedSnapshot = try eventStore.pendingDigestSnapshot()
-        let environmentStore = EnvironmentDocumentStore(
-            fileURL: directory.appendingPathComponent("ENV.md")
-        )
-        let generated = "## Global Style\n- recovered automatically"
-        _ = try environmentStore.replaceGeneratedSection(with: generated)
-        try environmentStore.saveDigestClaim(
-            EnvironmentDigestClaim(
-                claimedPrefixSHA256: AIDocumentSnapshot.hash(claimedSnapshot.rawContent),
-                claimedPrefixByteCount: claimedSnapshot.rawData.count,
-                claimedEventCount: claimedSnapshot.claimedEventCount,
-                generatedSHA256: AIDocumentSnapshot.hash(generated),
-                providerGeneration: 0
-            )
-        )
-
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let gateProbe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: gateStateURL,
-            testProbe: gateProbe
-        )
-        let provider = DigestLLMProvider(
-            generatedMarkdown: "## Global Style\n- must not run"
-        )
-        let source = ProviderRuntimeTestSource(
-            revision: 1,
-            fingerprint: String(repeating: "c", count: 64),
-            provider: provider
-        )
-        let runtimeProbe = AIContextMemoryRuntimeTestProbe()
-        let sleeper = ControlledContextDeadlineSleeper()
-        let runtime = AIContextMemoryRuntime(
-            providerRegistry: makeRegistry(source: source, requestGate: gate),
+        let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events"))
+        let environmentStore = EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md"))
+        let correctionStore = CorrectionInstructionStore(fileURL: directory.appendingPathComponent("CORRECTION.md"))
+        let sharedIdentity = "shared-provider-identity"
+        let gate = ProviderRequestGate()
+        let suspendedDigestProvider = SuspendedDigestLLMProvider()
+        let memoryRuntime = AIContextMemoryRuntime(
+            provider: suspendedDigestProvider,
             eventStore: eventStore,
             environmentStore: environmentStore,
             batchSize: 1,
             minimumInterval: 600,
-            nowProvider: clock.now,
-            testProbe: runtimeProbe,
-            claimRecoverySleeper: { nanoseconds in
-                await sleeper.suspend(nanoseconds: nanoseconds)
-            }
+            requestGate: gate,
+            providerIdentity: sharedIdentity
         )
-
-        await runtime.record(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "fallback-tail",
-                committedText: "阻断期间追加"
-            )
-        )
-
-        try await waitUntil { await sleeper.suspensionCount == 1 }
-        let blockedRequests = await provider.requests
-        XCTAssertNotNil(try environmentStore.loadDigestClaim())
-        XCTAssertEqual(try eventStore.inventory().eventCount, 2)
-        XCTAssertTrue(blockedRequests.isEmpty)
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-        XCTAssertEqual(gateProbe.admittedAttemptCount, 0)
-
-        try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-        clock.advance(by: 5)
-        await sleeper.releaseNext()
-
-        try await waitUntil { (try? environmentStore.loadDigestClaim()) == nil }
-        let pendingEvents = try await eventStore.pendingEvents()
-        let recoveredRequests = await provider.requests
-        let claimRecoveryClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        XCTAssertEqual(pendingEvents.map(\.rawInput), ["fallback-tail"])
-        XCTAssertTrue(recoveredRequests.isEmpty)
-        XCTAssertEqual(gateProbe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(gateProbe.persistenceRecoveryCount, 1)
-        XCTAssertEqual(claimRecoveryClaimLoadCount, 1)
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-    }
-
-    func testFallbackLeaseAwaitPreservesNewClaimRecoveryBackoffAndSkipsAppend() async throws {
-        let directory = makeTemporaryDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let clock = ManualContextClock()
-        let eventStore = TypingEventStore(
-            eventsDirectoryURL: directory.appendingPathComponent("events")
-        )
-        try await eventStore.append(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "claim-prefix",
-                committedText: "待恢复前缀"
-            )
-        )
-        let claimedSnapshot = try eventStore.pendingDigestSnapshot()
-        let environmentStore = EnvironmentDocumentStore(
-            fileURL: directory.appendingPathComponent("ENV.md")
-        )
-        let recoveredGenerated = "## Global Style\n- repaired after backoff"
-        try environmentStore.saveDigestClaim(
-            EnvironmentDigestClaim(
-                claimedPrefixSHA256: AIDocumentSnapshot.hash(claimedSnapshot.rawContent),
-                claimedPrefixByteCount: claimedSnapshot.rawData.count,
-                claimedEventCount: claimedSnapshot.claimedEventCount,
-                generatedSHA256: AIDocumentSnapshot.hash(recoveredGenerated),
-                providerGeneration: 0
-            )
-        )
-
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let gateProbe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: gateStateURL,
-            testProbe: gateProbe
-        )
-        let provider = DigestLLMProvider(
-            generatedMarkdown: "## Global Style\n- must not run"
-        )
-        let source = ProviderRuntimeTestSource(
-            revision: 1,
-            fingerprint: String(repeating: "d", count: 64),
-            provider: provider
-        )
-        let leasePause = ContextGateProbe()
-        let sleeper = ControlledContextDeadlineSleeper()
-        let runtimeProbe = AIContextMemoryRuntimeTestProbe()
-        let runtime = AIContextMemoryRuntime(
-            providerRegistry: makeRegistry(
-                source: source,
-                capabilityReset: {
-                    await leasePause.markStarted()
-                    await leasePause.waitForRelease()
-                },
-                requestGate: gate
-            ),
-            eventStore: eventStore,
+        let interactiveProvider = DigestLLMProvider(generatedMarkdown: "继续推进")
+        let recommendationRuntime = AIRecommendationRuntime(
+            provider: interactiveProvider,
             environmentStore: environmentStore,
-            batchSize: 2,
-            minimumInterval: 600,
-            nowProvider: clock.now,
-            testProbe: runtimeProbe,
-            claimRecoverySleeper: { nanoseconds in
-                await sleeper.suspend(nanoseconds: nanoseconds)
-            }
+            correctionStore: correctionStore,
+            debounceMilliseconds: 0,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: gate,
+            providerIdentity: sharedIdentity
         )
-        let record = Task {
-            await runtime.record(
-                makeContextEvent(
-                    timestamp: clock.now(),
-                    rawInput: "must-not-append",
-                    committedText: "不得追加"
-                )
-            )
+
+        let digestTask = Task {
+            await memoryRuntime.record(makeContextEvent(rawInput: "bgdigest", committedText: "后台摘要"))
         }
+        await suspendedDigestProvider.waitUntilRequestStarts()
 
-        do {
-            try await waitUntil { await leasePause.started }
-            try await waitUntil { await sleeper.suspensionCount == 1 }
-            try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-            clock.advance(by: 5)
-            await sleeper.releaseNext()
-            try await waitUntil { await runtimeProbe.claimRecoveryRetryScheduleCount == 1 }
-            try await waitUntil { await sleeper.suspensionCount == 2 }
-        } catch {
-            await leasePause.release()
-            await record.value
-            throw error
+        let interactiveState = await recommendationRuntime.recommendation(
+            for: AIRecommendationRequest(rawInput: "nihao", compositionID: 1)
+        )
+        guard case .ready(let candidate) = interactiveState else {
+            await suspendedDigestProvider.finish(generatedMarkdown: "## Global Style\n- done")
+            await digestTask.value
+            return XCTFail("background digest must not block live interactive recommendations, got \(interactiveState)")
         }
+        XCTAssertEqual(candidate.displayText, "继续推进")
 
-        await leasePause.release()
-        await record.value
-
-        let blockedPendingEvents = try await eventStore.pendingEvents()
-        let blockedRequests = await provider.requests
-        XCTAssertEqual(blockedPendingEvents.map(\.rawInput), ["claim-prefix"])
-        XCTAssertTrue(blockedRequests.isEmpty)
-        XCTAssertNotNil(try environmentStore.loadDigestClaim())
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-
-        _ = try environmentStore.replaceGeneratedSection(with: recoveredGenerated)
-        clock.advance(by: 60)
-        await sleeper.releaseNext()
-
-        try await waitUntil { (try? environmentStore.loadDigestClaim()) == nil }
-        let recoveredPendingEvents = try await eventStore.pendingEvents()
-        let recoveredRequests = await provider.requests
-        XCTAssertTrue(recoveredPendingEvents.isEmpty)
-        XCTAssertTrue(recoveredRequests.isEmpty)
-        XCTAssertEqual(gateProbe.persistenceRecoveryCount, 1)
+        await suspendedDigestProvider.finish(generatedMarkdown: "## Global Style\n- done")
+        await digestTask.value
+        XCTAssertEqual(try eventStore.inventory().eventCount, 0)
     }
 
-    func testFallbackLeaseAwaitRecoveryTransitionsRecordToNormalScheduling() async throws {
+    func testLocalEnvironmentFailureBeforeTransportDoesNotPolluteProviderGateCooldown() async throws {
         let directory = makeTemporaryDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let clock = ManualContextClock()
-        let eventStore = TypingEventStore(
-            eventsDirectoryURL: directory.appendingPathComponent("events")
-        )
-        try await eventStore.append(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "claim-prefix",
-                committedText: "待恢复前缀"
-            )
-        )
-        let claimedSnapshot = try eventStore.pendingDigestSnapshot()
-        let environmentStore = EnvironmentDocumentStore(
-            fileURL: directory.appendingPathComponent("ENV.md")
-        )
-        let recoveredGenerated = "## Global Style\n- recovered during lease"
-        _ = try environmentStore.replaceGeneratedSection(with: recoveredGenerated)
-        try environmentStore.saveDigestClaim(
-            EnvironmentDigestClaim(
-                claimedPrefixSHA256: AIDocumentSnapshot.hash(claimedSnapshot.rawContent),
-                claimedPrefixByteCount: claimedSnapshot.rawData.count,
-                claimedEventCount: claimedSnapshot.claimedEventCount,
-                generatedSHA256: AIDocumentSnapshot.hash(recoveredGenerated),
-                providerGeneration: 0
-            )
-        )
-
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let gateProbe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: gateStateURL,
-            testProbe: gateProbe
-        )
-        let provider = DigestLLMProvider(
-            generatedMarkdown: "## Global Style\n- must not run"
-        )
-        let source = ProviderRuntimeTestSource(
-            revision: 1,
-            fingerprint: String(repeating: "e", count: 64),
-            provider: provider
-        )
-        let leasePause = ContextGateProbe()
-        let sleeper = ControlledContextDeadlineSleeper()
-        let runtimeProbe = AIContextMemoryRuntimeTestProbe()
-        let runtime = AIContextMemoryRuntime(
-            providerRegistry: makeRegistry(
-                source: source,
-                capabilityReset: {
-                    await leasePause.markStarted()
-                    await leasePause.waitForRelease()
-                },
-                requestGate: gate
-            ),
-            eventStore: eventStore,
-            environmentStore: environmentStore,
-            batchSize: 2,
-            minimumInterval: 600,
-            nowProvider: clock.now,
-            testProbe: runtimeProbe,
-            claimRecoverySleeper: { nanoseconds in
-                await sleeper.suspend(nanoseconds: nanoseconds)
-            }
-        )
-        let record = Task {
-            await runtime.record(
-                makeContextEvent(
-                    timestamp: clock.now(),
-                    rawInput: "normal-tail",
-                    committedText: "恢复后正常调度"
-                )
-            )
-        }
-
-        do {
-            try await waitUntil { await leasePause.started }
-            try await waitUntil { await sleeper.suspensionCount == 1 }
-            try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-            clock.advance(by: 5)
-            await sleeper.releaseNext()
-            try await waitUntil { (try? environmentStore.loadDigestClaim()) == nil }
-            try await waitUntil { (try? eventStore.inventory().eventCount) == 0 }
-        } catch {
-            await leasePause.release()
-            await record.value
-            throw error
-        }
-
-        let deadlineBeforeLeaseReturns = await runtime.scheduledDeadlineForTesting()
-        XCTAssertNil(deadlineBeforeLeaseReturns)
-        await leasePause.release()
-        await record.value
-
-        let pendingEvents = try await eventStore.pendingEvents()
-        let requests = await provider.requests
-        let scheduledDeadline = await runtime.scheduledDeadlineForTesting()
-        XCTAssertEqual(pendingEvents.map(\.rawInput), ["normal-tail"])
-        XCTAssertTrue(requests.isEmpty)
-        XCTAssertGreaterThan(try XCTUnwrap(scheduledDeadline), clock.now())
-        XCTAssertEqual(gateProbe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(gateProbe.persistenceRecoveryCount, 1)
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-    }
-
-    func testPersistenceBlockedGateDefersClaimRecoveryWithoutRepeatedSensitiveReads() async throws {
-        let directory = makeTemporaryDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let clock = ManualContextClock()
-        let gateProbe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: gateStateURL,
-            testProbe: gateProbe
-        )
-        let eventStoreProbe = TypingEventStoreTestProbe()
-        let eventStore = TypingEventStore(
-            eventsDirectoryURL: directory.appendingPathComponent("events"),
-            retentionPolicy: .default,
-            testProbe: eventStoreProbe
-        )
-        try await eventStore.append(
-            makeContextEvent(
-                rawInput: "blocked-digest-private-input",
-                committedText: "阻断内容"
-            )
-        )
-        let claimedSnapshot = try eventStore.pendingDigestSnapshot()
-        let environmentProbe = EnvironmentDocumentStoreTestProbe()
-        let environmentURL = directory.appendingPathComponent("ENV.md")
-        let environmentStore = EnvironmentDocumentStore(
-            fileURL: environmentURL,
-            testProbe: environmentProbe
-        )
-        _ = try environmentStore.loadSnapshot()
-        let recoveredGenerated = "## Global Style\n- recovered claim"
-        try environmentStore.saveDigestClaim(
-            EnvironmentDigestClaim(
-                claimedPrefixSHA256: AIDocumentSnapshot.hash(claimedSnapshot.rawContent),
-                claimedPrefixByteCount: claimedSnapshot.rawData.count,
-                claimedEventCount: claimedSnapshot.claimedEventCount,
-                generatedSHA256: AIDocumentSnapshot.hash(recoveredGenerated),
-                providerGeneration: 0
-            )
-        )
-        let digestDecodesBeforeRuntime = eventStoreProbe.digestSnapshotDecodeCount
-        let environmentReadsBeforeRuntime = environmentProbe.environmentDocumentReadCount
-        let diagnostics = ContextMemoryDiagnosticProbe()
-        let runtimeProbe = AIContextMemoryRuntimeTestProbe()
-        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- must not run")
+        let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events"))
+        let envDirectory = directory.appendingPathComponent("ENV.md")
+        try FileManager.default.createDirectory(at: envDirectory, withIntermediateDirectories: true)
+        let gate = ProviderRequestGate()
+        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- ok")
         let runtime = AIContextMemoryRuntime(
             provider: provider,
             eventStore: eventStore,
-            environmentStore: environmentStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: envDirectory),
             batchSize: 1,
             minimumInterval: 600,
-            diagnosticSink: { diagnostics.record($0) },
-            requestGate: gate,
-            nowProvider: clock.now,
-            testProbe: runtimeProbe
+            requestGate: gate
         )
 
-        for _ in 0..<10 {
-            await runtime.processIfNeeded(now: clock.now())
-        }
+        await runtime.record(makeContextEvent(rawInput: "localfail", committedText: "本地失败"))
 
-        let blockedProviderRequests = await provider.requests
-        XCTAssertTrue(blockedProviderRequests.isEmpty)
-        XCTAssertEqual(gateProbe.preflightCheckCount, 10)
-        XCTAssertEqual(gateProbe.admittedAttemptCount, 0)
-        XCTAssertEqual(gateProbe.persistenceRecoveryProbeCount, 0)
-        let blockedClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        XCTAssertEqual(blockedClaimLoadCount, 0)
-        XCTAssertEqual(eventStoreProbe.digestSnapshotDecodeCount, digestDecodesBeforeRuntime)
-        XCTAssertEqual(environmentProbe.environmentDocumentReadCount, environmentReadsBeforeRuntime)
-        XCTAssertEqual(diagnostics.stageCount("context_gate_persistence_blocked"), 1)
-        XCTAssertFalse(diagnostics.lines.joined().contains("blocked-digest-private-input"))
-        XCTAssertFalse(diagnostics.lines.joined().contains("阻断内容"))
-
-        _ = try environmentStore.replaceGeneratedSection(with: recoveredGenerated)
-        try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-        clock.advance(by: 5)
-        await runtime.processIfNeeded(now: clock.now())
-
-        let recoveredClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        XCTAssertEqual(recoveredClaimLoadCount, 1)
-        XCTAssertNil(try environmentStore.loadDigestClaim())
-        XCTAssertEqual(try eventStore.inventory().eventCount, 0)
-        let requestsAfterClaimRecovery = await provider.requests
-        XCTAssertTrue(requestsAfterClaimRecovery.isEmpty)
-
-        await runtime.record(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "post-recovery",
-                committedText: "恢复后事件"
-            )
+        let bgCooldown = await gate.cooldownDeadline(
+            providerIdentity: provider.providerName,
+            generation: 0,
+            lane: .background
         )
-        XCTAssertEqual(try eventStore.inventory().eventCount, 1)
+        let fgCooldown = await gate.cooldownDeadline(
+            providerIdentity: provider.providerName,
+            generation: 0,
+            lane: .interactive
+        )
+        XCTAssertNil(bgCooldown)
+        XCTAssertNil(fgCooldown)
     }
 
-    func testPersistenceBlockedGateCompactionPreservesPersistedClaimPrefix() async throws {
+    func testCorruptGatePersistenceFailsOpenAndAllowsContextMemoryDigestImmediately() async throws {
         let directory = makeTemporaryDirectory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let clock = ManualContextClock()
-        let eventsDirectory = directory.appendingPathComponent("events")
-        let pendingURL = eventsDirectory.appendingPathComponent("typing-events.jsonl")
-        let eventStoreProbe = TypingEventStoreTestProbe()
-        let eventStore = TypingEventStore(
-            eventsDirectoryURL: eventsDirectory,
-            retentionPolicy: .default,
-            testProbe: eventStoreProbe
-        )
-        for index in 0..<500 {
-            _ = try eventStore.appendBounded(
-                makeContextEvent(
-                    timestamp: clock.now().addingTimeInterval(Double(index) / 1_000),
-                    rawInput: "claim-backlog-\(index)",
-                    committedText: "待恢复-\(index)"
-                )
-            )
-        }
-        let claimedSnapshot = try eventStore.pendingDigestSnapshot()
-        XCTAssertEqual(claimedSnapshot.claimedEventCount, 50)
-
-        let environmentProbe = EnvironmentDocumentStoreTestProbe()
-        let environmentStore = EnvironmentDocumentStore(
-            fileURL: directory.appendingPathComponent("ENV.md"),
-            testProbe: environmentProbe
-        )
-        let generated = "## Global Style\n- persisted before gate failure"
-        _ = try environmentStore.replaceGeneratedSection(with: generated)
-        let claim = EnvironmentDigestClaim(
-            claimedPrefixSHA256: AIDocumentSnapshot.hash(claimedSnapshot.rawContent),
-            claimedPrefixByteCount: claimedSnapshot.rawData.count,
-            claimedEventCount: claimedSnapshot.claimedEventCount,
-            generatedSHA256: AIDocumentSnapshot.hash(generated),
-            providerGeneration: 0
-        )
-        try environmentStore.saveDigestClaim(claim)
-
         let gateStateURL = directory.appendingPathComponent("gate.json")
         try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
+        let clock = ManualContextClock()
         let gateProbe = ProviderRequestGateTestProbe()
         let gate = ProviderRequestGate(
             now: clock.now,
             persistenceURL: gateStateURL,
             testProbe: gateProbe
         )
-        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- must not run")
-        let source = ProviderRuntimeTestSource(
-            revision: 1,
-            fingerprint: String(repeating: "a", count: 64),
-            provider: provider
-        )
-        let runtimeProbe = AIContextMemoryRuntimeTestProbe()
+        let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events"))
+        let environmentURL = directory.appendingPathComponent("ENV.md")
+        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- Fail-open digest.")
         let runtime = AIContextMemoryRuntime(
-            providerRegistry: makeRegistry(source: source, requestGate: gate),
+            provider: provider,
             eventStore: eventStore,
-            environmentStore: environmentStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: environmentURL),
             batchSize: 1,
             minimumInterval: 600,
-            nowProvider: clock.now,
-            testProbe: runtimeProbe
-        )
-        let digestDecodesBeforeRecord = eventStoreProbe.digestSnapshotDecodeCount
-        let environmentReadsBeforeRecord = environmentProbe.environmentDocumentReadCount
-
-        await runtime.record(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "claim-backlog-newest",
-                committedText: "阻断期间最新事件"
-            )
+            diagnosticSink: { _ in },
+            requestGate: gate,
+            nowProvider: clock.now
         )
 
-        let blockedProviderRequests = await provider.requests
-        let blockedClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        let compactedInventory = try eventStore.inventory()
-        let compactedData = try Data(contentsOf: pendingURL)
-        let retainedClaimPrefix = Data(
-            compactedData.prefix(claim.claimedPrefixByteCount)
-        )
-        XCTAssertTrue(blockedProviderRequests.isEmpty)
-        XCTAssertEqual(blockedClaimLoadCount, 0)
-        XCTAssertEqual(eventStoreProbe.digestSnapshotDecodeCount, digestDecodesBeforeRecord)
-        XCTAssertEqual(environmentProbe.environmentDocumentReadCount, environmentReadsBeforeRecord)
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-        XCTAssertEqual(gateProbe.admittedAttemptCount, 0)
-        XCTAssertEqual(eventStoreProbe.atomicRewriteCount, 1)
-        XCTAssertEqual(compactedInventory.eventCount, 450)
-        XCTAssertLessThanOrEqual(compactedInventory.eventCount, 500)
-        XCTAssertLessThanOrEqual(compactedInventory.byteCount, 786_432)
-        XCTAssertLessThanOrEqual(compactedInventory.byteCount, 1_048_576)
-        XCTAssertEqual(retainedClaimPrefix, claimedSnapshot.rawData)
-        XCTAssertEqual(
-            AIDocumentSnapshot.hash(String(decoding: retainedClaimPrefix, as: UTF8.self)),
-            claim.claimedPrefixSHA256
-        )
-        let compactedEvents = try await eventStore.pendingEvents()
-        XCTAssertEqual(
-            compactedEvents.prefix(50).map(\.rawInput),
-            (0..<50).map { Optional("claim-backlog-\($0)") }
-        )
-        XCTAssertEqual(compactedEvents.last?.rawInput, "claim-backlog-newest")
+        await runtime.record(makeContextEvent(rawInput: "failopen", committedText: "降级放行"))
 
-        try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-        clock.advance(by: 5)
-        await runtime.processIfNeeded(now: clock.now())
-
-        let recoveredClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        let requestsAfterRecovery = await provider.requests
-        let pendingAfterRecovery = try await eventStore.pendingEvents()
-        XCTAssertEqual(recoveredClaimLoadCount, 1)
-        XCTAssertNil(try environmentStore.loadDigestClaim())
-        XCTAssertEqual(
-            eventStore.processedArchiveValidation(
-                prefixSHA256: claim.claimedPrefixSHA256,
-                byteCount: claim.claimedPrefixByteCount
-            ),
-            .valid
-        )
-        XCTAssertTrue(requestsAfterRecovery.isEmpty)
-        XCTAssertEqual(
-            eventStoreProbe.digestSnapshotDecodeCount,
-            digestDecodesBeforeRecord + 1
-        )
-        XCTAssertEqual(source.revisionReadCount, 1)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-        XCTAssertEqual(pendingAfterRecovery.count, 400)
-        XCTAssertEqual(pendingAfterRecovery.first?.rawInput, "claim-backlog-101")
-        XCTAssertEqual(pendingAfterRecovery.last?.rawInput, "claim-backlog-newest")
+        let requests = await provider.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(gateProbe.persistenceResetCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gateStateURL.path))
+        XCTAssertEqual(try eventStore.inventory().eventCount, 0)
+        let environment = try String(contentsOf: environmentURL, encoding: .utf8)
+        XCTAssertTrue(environment.contains("Fail-open digest."))
     }
 
     func testPotentialDigestAppendSeparatesExistingLegacyEOFRecord() async throws {
@@ -4435,213 +3918,6 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(events.map(\.rawInput), ["legacy-eof-existing", "legacy-eof-appended"])
         XCTAssertEqual(result.droppedByteCount, 0)
         XCTAssertEqual(probe.atomicRewriteCount, 0)
-    }
-
-    func testPersistenceBlockedGateCompactionPreservesLegacyEOFClaimAtDigestByteLimit() async throws {
-        let directory = makeTemporaryDirectory()
-        let clock = ManualContextClock()
-        let eventsDirectory = directory.appendingPathComponent("events")
-        let pendingURL = eventsDirectory.appendingPathComponent("typing-events.jsonl")
-        try FileManager.default.createDirectory(at: eventsDirectory, withIntermediateDirectories: true)
-        var policy = TypingEventRetentionPolicy.default
-        policy.maximumPendingEventCount = 5
-        policy.compactedPendingEventCount = 4
-        policy.maximumDigestEventCount = 2
-        policy.maximumDigestByteCount = 512
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let firstLegacyEvent = makeContextEvent(
-            timestamp: clock.now(),
-            rawInput: "legacy-eof-claim-1",
-            committedText: "首条"
-        )
-        var firstLegacyData = try encoder.encode(firstLegacyEvent)
-        firstLegacyData.append(0x0A)
-        var trailingLegacyEvent = makeContextEvent(
-            timestamp: clock.now(),
-            rawInput: "legacy-eof-claim-2",
-            committedText: ""
-        )
-        let unpaddedTrailingData = try encoder.encode(trailingLegacyEvent)
-        let targetClaimByteCount = policy.maximumDigestByteCount - 1
-        let paddingCount = try XCTUnwrap(
-            targetClaimByteCount >= firstLegacyData.count + unpaddedTrailingData.count
-                ? targetClaimByteCount
-                    - firstLegacyData.count
-                    - unpaddedTrailingData.count
-                : nil
-        )
-        trailingLegacyEvent.committedText = String(repeating: "x", count: paddingCount)
-        let trailingLegacyData = try encoder.encode(trailingLegacyEvent)
-        var legacyClaimData = Data(capacity: targetClaimByteCount)
-        legacyClaimData.append(firstLegacyData)
-        legacyClaimData.append(trailingLegacyData)
-        XCTAssertEqual(legacyClaimData.count, targetClaimByteCount)
-        XCTAssertLessThan(legacyClaimData.count, policy.maximumDigestByteCount)
-        XCTAssertNotEqual(legacyClaimData.last, 0x0A)
-        try legacyClaimData.write(to: pendingURL, options: .atomic)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: pendingURL.path
-        )
-
-        let eventStoreProbe = TypingEventStoreTestProbe()
-        let eventStore = TypingEventStore(
-            eventsDirectoryURL: eventsDirectory,
-            retentionPolicy: policy,
-            testProbe: eventStoreProbe
-        )
-        let claimedSnapshot = try eventStore.pendingDigestSnapshot()
-        XCTAssertEqual(claimedSnapshot.rawData, legacyClaimData)
-        XCTAssertEqual(claimedSnapshot.requestData.count, policy.maximumDigestByteCount)
-        XCTAssertEqual(claimedSnapshot.claimedEventCount, 2)
-        XCTAssertEqual(
-            claimedSnapshot.events.map(\.rawInput),
-            ["legacy-eof-claim-1", "legacy-eof-claim-2"]
-        )
-
-        let environmentProbe = EnvironmentDocumentStoreTestProbe()
-        let environmentStore = EnvironmentDocumentStore(
-            fileURL: directory.appendingPathComponent("ENV.md"),
-            testProbe: environmentProbe
-        )
-        let generated = "## Global Style\n- legacy EOF claim"
-        _ = try environmentStore.replaceGeneratedSection(with: generated)
-        let claim = EnvironmentDigestClaim(
-            claimedPrefixSHA256: AIDocumentSnapshot.hash(claimedSnapshot.rawContent),
-            claimedPrefixByteCount: claimedSnapshot.rawData.count,
-            claimedEventCount: claimedSnapshot.claimedEventCount,
-            generatedSHA256: AIDocumentSnapshot.hash(generated),
-            providerGeneration: 0
-        )
-        try environmentStore.saveDigestClaim(claim)
-
-        var firstTailLine = try encoder.encode(
-            makeContextEvent(
-                timestamp: clock.now(),
-                rawInput: "legacy-tail-0",
-                committedText: "尾部-0"
-            )
-        )
-        firstTailLine.append(0x0A)
-        var historicalPendingData = legacyClaimData
-        historicalPendingData.append(firstTailLine)
-        try historicalPendingData.write(to: pendingURL, options: .atomic)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: pendingURL.path
-        )
-
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let gate = ProviderRequestGate(now: clock.now, persistenceURL: gateStateURL)
-        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- must not run")
-        let source = ProviderRuntimeTestSource(
-            revision: 1,
-            fingerprint: String(repeating: "b", count: 64),
-            provider: provider
-        )
-        let runtimeProbe = AIContextMemoryRuntimeTestProbe()
-        let runtime = AIContextMemoryRuntime(
-            providerRegistry: makeRegistry(source: source, requestGate: gate),
-            eventStore: eventStore,
-            environmentStore: environmentStore,
-            batchSize: 1,
-            minimumInterval: 600,
-            nowProvider: clock.now,
-            testProbe: runtimeProbe
-        )
-        let digestDecodesBeforeRecords = eventStoreProbe.digestSnapshotDecodeCount
-        let environmentReadsBeforeRecords = environmentProbe.environmentDocumentReadCount
-
-        let crossingRecordByteCount = policy.maximumDigestByteCount - legacyClaimData.count
-        XCTAssertGreaterThan(crossingRecordByteCount, 0)
-        XCTAssertGreaterThan(firstTailLine.count, crossingRecordByteCount)
-        XCTAssertGreaterThan(historicalPendingData.count, policy.maximumDigestByteCount)
-        XCTAssertNotEqual(
-            historicalPendingData[
-                historicalPendingData.index(
-                    historicalPendingData.startIndex,
-                    offsetBy: policy.maximumDigestByteCount - 1
-                )
-            ],
-            0x0A
-        )
-        XCTAssertEqual(firstTailLine.last, 0x0A)
-
-        for index in 1..<5 {
-            await runtime.record(
-                makeContextEvent(
-                    timestamp: clock.now(),
-                    rawInput: "legacy-tail-\(index)",
-                    committedText: "尾部-\(index)"
-                )
-            )
-        }
-
-        let blockedRequests = await provider.requests
-        let blockedClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        let compactedData = try Data(contentsOf: pendingURL)
-        let compactedTailData = Data(compactedData.dropFirst(legacyClaimData.count))
-        let compactedTailEvents = try compactedTailData
-            .split(separator: 0x0A)
-            .map { try decoder.decode(AITypingEvent.self, from: Data($0)) }
-        XCTAssertTrue(blockedRequests.isEmpty)
-        XCTAssertEqual(blockedClaimLoadCount, 0)
-        XCTAssertEqual(eventStoreProbe.digestSnapshotDecodeCount, digestDecodesBeforeRecords)
-        XCTAssertEqual(
-            environmentProbe.environmentDocumentReadCount,
-            environmentReadsBeforeRecords
-        )
-        XCTAssertEqual(source.revisionReadCount, 4)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-        XCTAssertEqual(eventStoreProbe.atomicRewriteCount, 1)
-        XCTAssertEqual(try eventStore.inventory().eventCount, 4)
-        XCTAssertGreaterThan(compactedData.count, policy.maximumDigestByteCount)
-        XCTAssertLessThanOrEqual(compactedData.count, policy.compactedPendingByteCount)
-        XCTAssertLessThanOrEqual(compactedData.count, policy.maximumPendingByteCount)
-        XCTAssertTrue(compactedData.starts(with: legacyClaimData))
-        XCTAssertTrue(compactedTailData.starts(with: firstTailLine))
-        XCTAssertEqual(
-            rawDataSHA256(Data(compactedData.prefix(legacyClaimData.count))),
-            claim.claimedPrefixSHA256
-        )
-        XCTAssertEqual(
-            compactedTailEvents.map(\.rawInput),
-            ["legacy-tail-0", "legacy-tail-3", "legacy-tail-4"]
-        )
-
-        try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-        clock.advance(by: 5)
-        await runtime.processIfNeeded(now: clock.now())
-
-        let recoveredClaimLoadCount = await runtimeProbe.claimRecoveryClaimLoadCount
-        let requestsAfterRecovery = await provider.requests
-        let remainingData = try Data(contentsOf: pendingURL)
-        let pendingAfterRecovery = try await eventStore.pendingEvents()
-        XCTAssertEqual(recoveredClaimLoadCount, 1)
-        XCTAssertNil(try environmentStore.loadDigestClaim())
-        XCTAssertEqual(
-            eventStore.processedArchiveValidation(
-                prefixSHA256: claim.claimedPrefixSHA256,
-                byteCount: claim.claimedPrefixByteCount
-            ),
-            .valid
-        )
-        XCTAssertTrue(requestsAfterRecovery.isEmpty)
-        XCTAssertEqual(source.revisionReadCount, 4)
-        XCTAssertEqual(source.runtimeLoadCount, 1)
-        XCTAssertEqual(
-            eventStoreProbe.digestSnapshotDecodeCount,
-            digestDecodesBeforeRecords + 1
-        )
-        XCTAssertTrue(remainingData.starts(with: firstTailLine))
-        XCTAssertEqual(
-            pendingAfterRecovery.map(\.rawInput),
-            ["legacy-tail-0", "legacy-tail-3", "legacy-tail-4"]
-        )
     }
 
     func testClaimedCompactionPreservesLegacyEOFPrefixWithoutNewline() async throws {
@@ -4856,87 +4132,6 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.inventory.byteCount, policy.maximumPendingByteCount)
         XCTAssertEqual(probe.atomicRewriteCount, 1)
         XCTAssertEqual(try Data(contentsOf: pendingURL), initialData)
-    }
-
-    func testPersistenceBlockedGateRecoversDigestWithoutRuntimeRebuildOrEventLoss() async throws {
-        let directory = makeTemporaryDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let gateStateURL = directory.appendingPathComponent("gate.json")
-        try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
-        let clock = ManualContextClock()
-        let gateProbe = ProviderRequestGateTestProbe()
-        let gate = ProviderRequestGate(
-            now: clock.now,
-            persistenceURL: gateStateURL,
-            testProbe: gateProbe
-        )
-        let eventStoreProbe = TypingEventStoreTestProbe()
-        let eventStore = TypingEventStore(
-            eventsDirectoryURL: directory.appendingPathComponent("events"),
-            retentionPolicy: .default,
-            testProbe: eventStoreProbe
-        )
-        try await eventStore.append(
-            makeContextEvent(
-                rawInput: "recover-digest-private-input",
-                committedText: "待恢复内容"
-            )
-        )
-        let environmentProbe = EnvironmentDocumentStoreTestProbe()
-        let environmentURL = directory.appendingPathComponent("ENV.md")
-        let provider = DigestLLMProvider(
-            generatedMarkdown: "## Global Style\n- Recovered digest."
-        )
-        let diagnostics = ContextMemoryDiagnosticProbe()
-        let runtime = AIContextMemoryRuntime(
-            provider: provider,
-            eventStore: eventStore,
-            environmentStore: EnvironmentDocumentStore(
-                fileURL: environmentURL,
-                testProbe: environmentProbe
-            ),
-            batchSize: 1,
-            minimumInterval: 600,
-            diagnosticSink: { diagnostics.record($0) },
-            requestGate: gate,
-            nowProvider: clock.now
-        )
-
-        await runtime.processIfNeeded(now: clock.now())
-        await runtime.record(
-            makeContextEvent(
-                rawInput: "recover-digest-tail-private-input",
-                committedText: "恢复期间追加"
-            )
-        )
-
-        let blockedRequests = await provider.requests
-        let blockedInventory = try eventStore.inventory()
-        XCTAssertTrue(blockedRequests.isEmpty)
-        XCTAssertEqual(eventStoreProbe.digestSnapshotDecodeCount, 0)
-        XCTAssertEqual(environmentProbe.environmentDocumentReadCount, 0)
-        XCTAssertEqual(blockedInventory.eventCount, 2)
-        XCTAssertEqual(diagnostics.stageCount("context_gate_persistence_blocked"), 1)
-
-        try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-        clock.advance(by: 5)
-        await runtime.processIfNeeded(now: clock.now())
-
-        let requests = await provider.requests
-        XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(gateProbe.admittedAttemptCount, 1)
-        XCTAssertEqual(gateProbe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(gateProbe.persistenceRecoveryCount, 1)
-        XCTAssertEqual(eventStoreProbe.digestSnapshotDecodeCount, 1)
-        XCTAssertGreaterThan(environmentProbe.environmentDocumentReadCount, 0)
-        let recoveredInventory = try eventStore.inventory()
-        XCTAssertEqual(recoveredInventory.eventCount, 0)
-        let environment = try String(contentsOf: environmentURL, encoding: .utf8)
-        XCTAssertTrue(environment.contains("Recovered digest."))
-        XCTAssertFalse(diagnostics.lines.joined().contains("recover-digest-private-input"))
-        XCTAssertFalse(diagnostics.lines.joined().contains("recover-digest-tail-private-input"))
-        XCTAssertFalse(diagnostics.lines.joined().contains("待恢复内容"))
-        XCTAssertFalse(diagnostics.lines.joined().contains("恢复期间追加"))
     }
 
     func testProcessedArchivePendingPrefixValidationIsExactAndFailClosed() async throws {
@@ -6441,7 +5636,7 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(attemptsAfterFailure, 1)
         XCTAssertEqual(claimLoadsAfterFailure, 1)
         XCTAssertEqual(retrySchedules, 1)
-        XCTAssertEqual(gateProbe.preflightCheckCount, 1)
+        XCTAssertEqual(gateProbe.preflightCheckCount, 0)
         XCTAssertEqual(environmentProbe.environmentDocumentReadCount, readsBeforeRecovery + 1)
         XCTAssertEqual(pendingAfterFailure.map(\.rawInput), ["single-flight-claimed"])
         let requestsAfterBlockedRecovery = await provider.requests
@@ -6535,7 +5730,7 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(attemptsAfterRecovery, 1)
         XCTAssertEqual(claimLoadsAfterRecovery, 1)
         XCTAssertEqual(retrySchedules, 0)
-        XCTAssertEqual(gateProbe.preflightCheckCount, 1)
+        XCTAssertEqual(gateProbe.preflightCheckCount, 0)
         XCTAssertEqual(environmentProbe.environmentDocumentReadCount, readsBeforeRecovery + 1)
         XCTAssertEqual(pendingInputs.count, 2)
         XCTAssertEqual(
@@ -7283,8 +6478,36 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
             for: AIRecommendationRequest(rawInput: "abc", compositionID: 1)
         )
         let requestCountWhileDigestInFlight = await provider.requests.count
-        XCTAssertEqual(requestCountWhileDigestInFlight, 1)
+        XCTAssertEqual(
+            requestCountWhileDigestInFlight,
+            2,
+            "Interactive recommendation must not be blocked by an in-flight background digest"
+        )
         await digestTask.value
+
+        // Shared rate-limit (429) cooldowns remain enforced across both lanes.
+        await gate.recordFailure(
+            providerIdentity: provider.providerName,
+            generation: 0,
+            lane: .background,
+            failure: ProviderRateLimitError(retryAfterSeconds: 60, bodyByteCount: 64)
+        )
+        let interactiveDecision = await gate.preflight(
+            providerIdentity: provider.providerName,
+            generation: 0,
+            lane: .interactive
+        )
+        let backgroundDecision = await gate.preflight(
+            providerIdentity: provider.providerName,
+            generation: 0,
+            lane: .background
+        )
+        if case .cooldown = interactiveDecision {} else {
+            XCTFail("Expected shared rate-limit cooldown on interactive lane, got \(interactiveDecision)")
+        }
+        if case .cooldown = backgroundDecision {} else {
+            XCTFail("Expected shared rate-limit cooldown on background lane, got \(backgroundDecision)")
+        }
     }
 
     func testDigestHardTimeoutKeepsGateBusyUntilCancellationResistantProviderFinishes() async throws {
@@ -7302,6 +6525,16 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
             diagnosticSink: { _ in },
             requestGate: gate
         )
+
+        // Seed 2 prior background timeouts so the digest's hard timeout reaches failureThreshold (3).
+        for _ in 0..<2 {
+            await gate.recordFailure(
+                providerIdentity: provider.providerName,
+                generation: 0,
+                lane: .background,
+                failure: TimeoutError()
+            )
+        }
 
         let startedAt = Date()
         let digest = Task {
@@ -7329,8 +6562,12 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
 
         var retainedGateLease = false
         do {
-            _ = try await gate.execute(providerIdentity: provider.providerName, generation: 0) { 1 }
-            XCTFail("timed-out transport must retain the shared gate lease")
+            _ = try await gate.execute(
+                providerIdentity: provider.providerName,
+                generation: 0,
+                lane: .background
+            ) { 1 }
+            XCTFail("timed-out transport must retain the background gate lease")
         } catch ProviderRequestGateError.busy {
             retainedGateLease = true
         } catch {
@@ -7348,7 +6585,11 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         let completionDeadline = Date().addingTimeInterval(2)
         while !observedCooldown, Date() < completionDeadline {
             do {
-                _ = try await gate.execute(providerIdentity: provider.providerName, generation: 0) { 2 }
+                _ = try await gate.execute(
+                    providerIdentity: provider.providerName,
+                    generation: 0,
+                    lane: .background
+                ) { 2 }
                 XCTFail("late provider success must not clear the caller timeout cooldown")
                 break
             } catch ProviderRequestGateError.busy {
@@ -7360,7 +6601,11 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertTrue(observedCooldown)
 
         await gate.invalidate(providerIdentity: provider.providerName, generation: 0)
-        let value = try await gate.execute(providerIdentity: provider.providerName, generation: 1) { 3 }
+        let value = try await gate.execute(
+            providerIdentity: provider.providerName,
+            generation: 1,
+            lane: .background
+        ) { 3 }
         XCTAssertEqual(value, 3)
     }
 
@@ -7400,6 +6645,17 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
             nowProvider: clock.now,
             testProbe: runtimeProbe
         )
+
+        // Seed 2 prior background timeouts so the digest's timeout reaches failureThreshold (3)
+        // and enters background cooldown after the timed-out transport completes.
+        for _ in 0..<2 {
+            await gate.recordFailure(
+                providerIdentity: provider.providerName,
+                generation: 0,
+                lane: .background,
+                failure: TimeoutError()
+            )
+        }
 
         let firstAttempt = Task {
             await runtime.processIfNeeded(now: clock.now())
@@ -7479,7 +6735,8 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         let blocker = Task {
             try await gate.execute(
                 providerIdentity: provider.providerName,
-                generation: 0
+                generation: 0,
+                lane: .background
             ) {
                 await blockerProbe.markStarted()
                 await blockerProbe.waitForRelease()

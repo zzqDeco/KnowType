@@ -131,13 +131,16 @@ final class ProviderAdapterTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
 
         XCTAssertEqual(retryAfterSeconds(from: "42", now: now), 42)
-        XCTAssertEqual(retryAfterSeconds(from: "0", now: now), 15)
-        XCTAssertEqual(retryAfterSeconds(from: "14.999", now: now), 15)
+        XCTAssertEqual(retryAfterSeconds(from: "0", now: now), 1)
+        XCTAssertEqual(retryAfterSeconds(from: "0.5", now: now), 1)
+        XCTAssertEqual(retryAfterSeconds(from: "1", now: now), 1)
+        XCTAssertEqual(retryAfterSeconds(from: "14.999", now: now), 14.999)
         XCTAssertEqual(retryAfterSeconds(from: "15", now: now), 15)
         XCTAssertEqual(retryAfterSeconds(from: "900", now: now), 900)
-        XCTAssertEqual(retryAfterSeconds(from: "900.001", now: now), 900.001)
-        XCTAssertEqual(retryAfterSeconds(from: "306000", now: now), 306_000)
-        XCTAssertEqual(retryAfterSeconds(from: "700000", now: now), 7 * 24 * 60 * 60)
+        XCTAssertEqual(retryAfterSeconds(from: "1800", now: now), 1_800)
+        XCTAssertEqual(retryAfterSeconds(from: "1801", now: now), 1_800)
+        XCTAssertEqual(retryAfterSeconds(from: "306000", now: now), 1_800)
+        XCTAssertEqual(retryAfterSeconds(from: "700000", now: now), 1_800)
 
         for value in [
             "-1",
@@ -168,11 +171,11 @@ final class ProviderAdapterTests: XCTestCase {
 
         XCTAssertEqual(
             retryAfterSeconds(from: "Wednesday, 01-Jan-70 00:00:00 GMT", now: now),
-            7 * 24 * 60 * 60
+            30 * 60
         )
         XCTAssertEqual(
             retryAfterSeconds(from: "Thursday, 01-Jan-70 00:00:01 GMT", now: now),
-            15
+            1
         )
     }
 
@@ -181,22 +184,24 @@ final class ProviderAdapterTests: XCTestCase {
 
         XCTAssertEqual(
             retryAfterSeconds(from: "Thursday, 01-Jan-99 00:00:00 GMT", now: now),
-            7 * 24 * 60 * 60
+            30 * 60
         )
         XCTAssertEqual(
             retryAfterSeconds(from: "Friday, 01-Jan-00 00:00:00 GMT", now: now),
-            7 * 24 * 60 * 60
+            30 * 60
         )
     }
 
     func testRetryAfterHTTPDatesNormalizePastNearAndFarValuesToBounds() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let cases = [
-            ("Tue, 14 Nov 2023 22:13:19 GMT", 15.0),
-            ("Tue, 14 Nov 2023 22:13:34 GMT", 15.0),
+            ("Tue, 14 Nov 2023 22:13:19 GMT", 1.0),
+            ("Tue, 14 Nov 2023 22:13:20 GMT", 1.0),
+            ("Tue, 14 Nov 2023 22:13:34 GMT", 14.0),
             ("Tue, 14 Nov 2023 22:13:35 GMT", 15.0),
             ("Tue, 14 Nov 2023 22:28:20 GMT", 900.0),
-            ("Tue, 14 Nov 2023 22:28:21 GMT", 901.0)
+            ("Tue, 14 Nov 2023 22:43:20 GMT", 1_800.0),
+            ("Tue, 14 Nov 2023 22:43:21 GMT", 1_800.0)
         ]
 
         for (value, expected) in cases {
@@ -280,11 +285,14 @@ final class ProviderAdapterTests: XCTestCase {
     func test429StructuredBodyProvidesBoundedGenericRecoveryHints() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let cases: [(String, TimeInterval)] = [
-            (#"{"error":{"reset_seconds":306000}}"#, 306_000),
-            (#"{"error":{"retry_after_seconds":3600}}"#, 3_600),
-            (#"{"retry_after":7200}"#, 7_200),
-            (#"{"error":{"reset_time":1700030000}}"#, 30_000),
-            (#"{"error":{"reset_seconds":9999999}}"#, 7 * 24 * 60 * 60)
+            (#"{"error":{"reset_seconds":0}}"#, 1),
+            (#"{"error":{"reset_seconds":45}}"#, 45),
+            (#"{"error":{"retry_after_seconds":1800}}"#, 1_800),
+            (#"{"error":{"reset_seconds":306000}}"#, 1_800),
+            (#"{"error":{"retry_after_seconds":3600}}"#, 1_800),
+            (#"{"retry_after":7200}"#, 1_800),
+            (#"{"error":{"reset_time":1700030000}}"#, 1_800),
+            (#"{"error":{"reset_seconds":9999999}}"#, 1_800)
         ]
 
         for (body, expected) in cases {
@@ -661,6 +669,81 @@ final class ProviderAdapterTests: XCTestCase {
         }
     }
 
+    func testOpenAIResponsesToleratesEmptyIncompleteDetailsWhenCompleted() async throws {
+        let payloads = [
+            #"""
+            {
+              "status": "completed",
+              "incomplete_details": {},
+              "output": [{
+                "type": "message",
+                "status": "completed",
+                "content": [{
+                  "type": "output_text",
+                  "text": "{\"candidates\":[{\"text\":\"可以继续推进\"}]}"
+                }]
+              }]
+            }
+            """#,
+            #"""
+            {
+              "status": "completed",
+              "incomplete_details": {"reason": null},
+              "output_text": "{\"candidates\":[{\"text\":\"可以继续推进\"}]}"
+            }
+            """#,
+            #"""
+            {
+              "status": "completed",
+              "incomplete_details": {"reason": "  "},
+              "output_text": "{\"candidates\":[{\"text\":\"可以继续推进\"}]}"
+            }
+            """#
+        ]
+
+        for payload in payloads {
+            let client = MockHTTPClient(json: payload)
+            let provider = OpenAIResponsesProvider(
+                configuration: ProviderConfiguration(
+                    kind: .openAIResponses,
+                    baseURL: URL(string: "https://api.example.com")!,
+                    apiKey: "key",
+                    model: "model"
+                ),
+                httpClient: client
+            )
+
+            let response = try await provider.complete(llmRequest)
+            XCTAssertEqual(response.candidates.first?.text, "可以继续推进")
+        }
+
+        let nonEmptyReasonClient = MockHTTPClient(json: #"""
+        {
+          "status": "completed",
+          "incomplete_details": {"reason": "max_output_tokens"},
+          "output_text": "{\"candidates\":[{\"text\":\"截断内容\"}]}"
+        }
+        """#)
+        let rejectingProvider = OpenAIResponsesProvider(
+            configuration: ProviderConfiguration(
+                kind: .openAIResponses,
+                baseURL: URL(string: "https://api.example.com")!,
+                apiKey: "key",
+                model: "model"
+            ),
+            httpClient: nonEmptyReasonClient
+        )
+        do {
+            _ = try await rejectingProvider.complete(llmRequest)
+            XCTFail("Expected non-empty incomplete_details.reason to be rejected")
+        } catch {
+            XCTAssertEqual(
+                error as? ProviderError,
+                .invalidResponse("response incomplete: max_output_tokens")
+            )
+        }
+    }
+
     func testOpenAIResponsesFallsBackToJSONModeWhenSchemaFormatIsUnsupported() async throws {
         await StructuredOutputCapabilityCache.shared.reset()
         let client = SequencedMockHTTPClient(responses: [
@@ -730,7 +813,7 @@ final class ProviderAdapterTests: XCTestCase {
         XCTAssertThrowsError(
             try StructuredResponseNormalizer.normalizeText(#"{"text":"继续推进"}"#, task: .continuation)
         ) { error in
-            XCTAssertEqual(error as? ProviderError, .invalidResponse("structured_decode_error: unexpected candidate response fields"))
+            XCTAssertEqual(error as? ProviderError, .invalidResponse("structured_decode_error: missing candidates"))
         }
         XCTAssertThrowsError(
             try StructuredResponseNormalizer.normalizeText(
@@ -739,6 +822,57 @@ final class ProviderAdapterTests: XCTestCase {
             )
         ) { error in
             XCTAssertEqual(error as? ProviderError, .invalidResponse("structured_decode_error: candidate text is missing or not a string"))
+        }
+        XCTAssertThrowsError(
+            try StructuredResponseNormalizer.normalizeText(
+                #"{"candidates":[{"text":"继续推进","confidence":true}]}"#,
+                task: .continuation
+            )
+        ) { error in
+            XCTAssertEqual(error as? ProviderError, .invalidResponse("structured_decode_error: candidate confidence is not a number"))
+        }
+        XCTAssertThrowsError(
+            try StructuredResponseNormalizer.normalizeText(
+                #"{"candidates":[{"text":"继续推进","reason":42}]}"#,
+                task: .continuation
+            )
+        ) { error in
+            XCTAssertEqual(error as? ProviderError, .invalidResponse("structured_decode_error: candidate reason is not a string"))
+        }
+    }
+
+    func testStructuredResponseNormalizerUnwrapsMarkdownCodeFencesAndToleratesExtraKeys() throws {
+        let fencedCandidates = """
+        ```json
+        {"candidates":[{"text":"继续推进","confidence":0.9,"reason":"ok","extra_field":"ignored"}],"meta":{"model":"x"}}
+        ```
+        """
+        let response = try StructuredResponseNormalizer.normalizeText(fencedCandidates, task: .continuation)
+        XCTAssertEqual(response.candidates.count, 1)
+        XCTAssertEqual(response.candidates.first?.text, "继续推进")
+        XCTAssertEqual(response.candidates.first?.confidence, 0.9)
+        XCTAssertEqual(response.candidates.first?.reason, "ok")
+
+        let plainFence = """
+        ```
+        {"candidates":[{"text":"下一步计划"}]}
+        ```
+        """
+        let plainResponse = try StructuredResponseNormalizer.normalizeText(plainFence, task: .continuation)
+        XCTAssertEqual(plainResponse.candidates.first?.text, "下一步计划")
+
+        let crlfDigestFence = "```JSON\r\n{\"markdown\":\"## Global Style\\n- Concise.\",\"notes\":\"extra\"}\r\n```"
+        let digestResponse = try StructuredResponseNormalizer.normalizeText(crlfDigestFence, task: .contextDigest)
+        XCTAssertEqual(digestResponse.candidates.first?.text, "## Global Style\n- Concise.")
+
+        let singleLineFence = #"```json {"candidates":[{"text":"单行围栏"}]} ```"#
+        let singleLineResponse = try StructuredResponseNormalizer.normalizeText(singleLineFence, task: .continuation)
+        XCTAssertEqual(singleLineResponse.candidates.first?.text, "单行围栏")
+
+        XCTAssertThrowsError(
+            try StructuredResponseNormalizer.normalizeText("```json\n\n```", task: .continuation)
+        ) { error in
+            XCTAssertEqual(error as? ProviderError, .invalidResponse("structured_decode_error: empty text content"))
         }
     }
 
@@ -1239,6 +1373,7 @@ final class ProviderAdapterTests: XCTestCase {
         let messages = try XCTUnwrap(bodyObject["messages"] as? [[String: Any]])
 
         XCTAssertEqual(request?.url?.absoluteString, "http://localhost:11434/api/chat")
+        XCTAssertEqual(bodyObject["format"] as? String, "json")
         XCTAssertEqual(messages.first?["content"] as? String, PromptBuilder.systemPrompt(for: .continuation))
         XCTAssertEqual(response.candidates.first?.text, "may introduce extra complexity")
     }
@@ -1528,7 +1663,7 @@ final class ProviderAdapterTests: XCTestCase {
             let body = Data(#"{"error":{"reset_seconds":\#(value)}}"#.utf8)
             XCTAssertEqual(
                 retryAfterSeconds(headerValue: nil, responseBody: body, now: now),
-                15,
+                1,
                 "Numeric reset_seconds=\(value) must not be misclassified as Bool"
             )
         }
@@ -2015,8 +2150,100 @@ final class ProviderAdapterTests: XCTestCase {
             _ = try await invalidJSONInStringProvider.complete(digestRequest)
             XCTFail("Expected invalid JSON-in-string schema for contextDigest to throw")
         } catch let error as ProviderError {
-            XCTAssertEqual(error, .invalidResponse("structured_decode_error: unexpected contextDigest fields"))
+            XCTAssertEqual(error, .invalidResponse("structured_decode_error: missing markdown"))
         }
+    }
+
+    func testURLSessionHTTPClientAllowsBoundedSameOriginRedirectsAndBlocksCrossOrigin() async throws {
+        XCTAssertTrue(
+            SameOriginRedirectSessionDelegate.isSameOriginRedirect(
+                from: URL(string: "https://api.example.com/v1/chat")!,
+                to: URL(string: "https://api.example.com/v1/chat/")!
+            )
+        )
+        XCTAssertTrue(
+            SameOriginRedirectSessionDelegate.isSameOriginRedirect(
+                from: URL(string: "http://127.0.0.1:8317/v1/chat")!,
+                to: URL(string: "http://127.0.0.1:8317/v2/chat")!
+            )
+        )
+        XCTAssertTrue(
+            SameOriginRedirectSessionDelegate.isSameOriginRedirect(
+                from: URL(string: "http://api.example.com/v1/chat")!,
+                to: URL(string: "https://api.example.com/v1/chat")!
+            )
+        )
+        XCTAssertFalse(
+            SameOriginRedirectSessionDelegate.isSameOriginRedirect(
+                from: URL(string: "https://api.example.com/v1/chat")!,
+                to: URL(string: "http://api.example.com/v1/chat")!
+            )
+        )
+        XCTAssertFalse(
+            SameOriginRedirectSessionDelegate.isSameOriginRedirect(
+                from: URL(string: "http://127.0.0.1:8317/v1/chat")!,
+                to: URL(string: "http://127.0.0.1:9999/v1/chat")!
+            )
+        )
+        XCTAssertFalse(
+            SameOriginRedirectSessionDelegate.isSameOriginRedirect(
+                from: URL(string: "https://api.example.com/v1/chat")!,
+                to: URL(string: "https://other.example.com/v1/chat")!
+            )
+        )
+
+        // Two same-origin redirects succeed and hit final 200.
+        MockConfigurableRedirectURLProtocol.configure(steps: [
+            .redirect(statusCode: 307, location: URL(string: "https://origin.example/v1/chat/")!),
+            .redirect(statusCode: 308, location: URL(string: "https://origin.example/v2/chat")!),
+            .ok(body: Data(#"{"ok":true}"#.utf8))
+        ])
+        let sameOriginConfig = URLSessionConfiguration.ephemeral
+        sameOriginConfig.protocolClasses = [MockConfigurableRedirectURLProtocol.self]
+        let sameOriginSession = URLSessionHTTPClient.makeSession(configuration: sameOriginConfig)
+        defer { sameOriginSession.invalidateAndCancel() }
+        let sameOriginClient = URLSessionHTTPClient(session: sameOriginSession)
+
+        let (_, okResponse) = try await sameOriginClient.data(
+            for: URLRequest(url: URL(string: "https://origin.example/v1/chat")!)
+        )
+        XCTAssertEqual(okResponse.statusCode, 200)
+        XCTAssertEqual(MockConfigurableRedirectURLProtocol.requestCount, 3)
+
+        // Third same-origin redirect stops at the 2-redirect cap.
+        MockConfigurableRedirectURLProtocol.configure(steps: [
+            .redirect(statusCode: 307, location: URL(string: "https://origin.example/hop1")!),
+            .redirect(statusCode: 307, location: URL(string: "https://origin.example/hop2")!),
+            .redirect(statusCode: 307, location: URL(string: "https://origin.example/hop3")!),
+            .ok(body: Data(#"{"ok":true}"#.utf8))
+        ])
+        let (_, cappedResponse) = try await sameOriginClient.data(
+            for: URLRequest(url: URL(string: "https://origin.example/start")!)
+        )
+        XCTAssertEqual(cappedResponse.statusCode, 307)
+        XCTAssertEqual(MockConfigurableRedirectURLProtocol.requestCount, 3)
+
+        // http -> https upgrade on same host succeeds.
+        MockConfigurableRedirectURLProtocol.configure(steps: [
+            .redirect(statusCode: 308, location: URL(string: "https://origin.example/v1/chat")!),
+            .ok(body: Data(#"{"upgraded":true}"#.utf8))
+        ])
+        let (_, upgradedResponse) = try await sameOriginClient.data(
+            for: URLRequest(url: URL(string: "http://origin.example/v1/chat")!)
+        )
+        XCTAssertEqual(upgradedResponse.statusCode, 200)
+        XCTAssertEqual(MockConfigurableRedirectURLProtocol.requestCount, 2)
+
+        // https -> http downgrade on same host is blocked.
+        MockConfigurableRedirectURLProtocol.configure(steps: [
+            .redirect(statusCode: 302, location: URL(string: "http://origin.example/v1/chat")!),
+            .ok(body: Data(#"{"downgraded":true}"#.utf8))
+        ])
+        let (_, downgradedResponse) = try await sameOriginClient.data(
+            for: URLRequest(url: URL(string: "https://origin.example/v1/chat")!)
+        )
+        XCTAssertEqual(downgradedResponse.statusCode, 302)
+        XCTAssertEqual(MockConfigurableRedirectURLProtocol.requestCount, 1)
     }
 
     func testURLSessionHTTPClientUsesEphemeralConfigBlocksRedirectsAndScrubsErrors() async throws {
@@ -2647,6 +2874,86 @@ private final class MockRedirectURLProtocol: URLProtocol {
         client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: "https://redirect-target.example/steal")!), redirectResponse: response)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class MockConfigurableRedirectURLProtocol: URLProtocol {
+    enum Step: Sendable {
+        case redirect(statusCode: Int, location: URL)
+        case ok(body: Data)
+    }
+
+    private final class StateBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var steps: [Step] = []
+        private var index = 0
+
+        func configure(_ steps: [Step]) {
+            lock.lock()
+            self.steps = steps
+            self.index = 0
+            lock.unlock()
+        }
+
+        func nextStep() -> Step {
+            lock.lock()
+            defer { lock.unlock() }
+            let current = index < steps.count ? steps[index] : .ok(body: Data())
+            index += 1
+            return current
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return index
+        }
+    }
+
+    private static let state = StateBox()
+
+    static var requestCount: Int {
+        state.count
+    }
+
+    static func configure(steps: [Step]) {
+        state.configure(steps)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let url = request.url ?? URL(string: "https://origin.example/v1/chat")!
+        switch Self.state.nextStep() {
+        case .redirect(let statusCode, let location):
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: statusCode,
+                httpVersion: nil,
+                headerFields: ["Location": location.absoluteString]
+            )!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: location), redirectResponse: response)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        case .ok(let body):
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     override func stopLoading() {}

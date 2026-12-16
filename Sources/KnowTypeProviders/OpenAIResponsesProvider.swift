@@ -20,59 +20,23 @@ public struct OpenAIResponsesProvider: LLMProvider {
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
         _ = try ProviderRequestBudget.encodedPayload(for: request)
         let model = try await modelDiscovery.resolvedModel(for: configuration)
-        let cacheKey = StructuredOutputFallback.capabilityKey(
+        return try await ProviderCapabilityFallbackExecutor.execute(
             providerName: providerName,
             configuration: configuration,
-            model: model
-        )
-        var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
-        let defaultDisableThinking = ProviderThinkingPolicy.shouldDisableThinkingByDefault(for: configuration.baseURL)
-        let thinkingDisableCachedUnsupported: Bool
-        if defaultDisableThinking {
-            thinkingDisableCachedUnsupported = await ThinkingDisableCapabilityCache.shared.isUnsupported(for: cacheKey)
-        } else {
-            thinkingDisableCachedUnsupported = false
-        }
-        var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
-        var structuredDiagnostic: String? = outputMode == .jsonSchema
-            ? nil
-            : StructuredOutputFallback.unsupportedCachedDiagnostic
-        var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
-            ? ThinkingDisableFallback.unsupportedCachedDiagnostic
-            : nil
-
-        while true {
-            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
-            do {
-                return try await complete(
-                    request,
-                    model: model,
-                    outputMode: outputMode,
-                    disableThinking: disableThinking,
-                    diagnostics: diagnostics
-                )
-            } catch {
-                if disableThinking && ThinkingDisableFallback.isThinkingDisableUnsupported(error) {
-                    await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
-                    disableThinking = false
-                    thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
-                    continue
-                }
-                if let nextMode = StructuredOutputFallback.nextFallbackMode(
-                    after: outputMode,
-                    from: error,
-                    providerName: providerName
-                ) {
-                    await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: nextMode)
-                    outputMode = nextMode
-                    structuredDiagnostic = StructuredOutputFallback.unsupportedDiagnostic
-                    continue
-                }
+            model: model,
+            onUnhandledError: { error in
                 if OpenAICompatibleModelDiscovery.shouldInvalidateDiscoveredModel(for: error) {
                     await modelDiscovery.invalidateCachedModel(for: configuration)
                 }
-                throw error
             }
+        ) { attempt in
+            try await complete(
+                request,
+                model: model,
+                outputMode: attempt.outputMode,
+                disableThinking: attempt.disableThinking,
+                diagnostics: attempt.diagnostics
+            )
         }
     }
 
@@ -143,7 +107,18 @@ public struct OpenAIResponsesProvider: LLMProvider {
         }
         if let incompleteDetails = response["incomplete_details"],
            !(incompleteDetails is NSNull) {
-            throw ProviderError.invalidResponse("response incomplete")
+            if let details = incompleteDetails as? [String: Any] {
+                if let reason = details["reason"] as? String {
+                    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        throw ProviderError.invalidResponse("response incomplete: \(trimmed)")
+                    }
+                } else if let rawReason = details["reason"], !(rawReason is NSNull) {
+                    throw ProviderError.invalidResponse("response incomplete")
+                }
+            } else {
+                throw ProviderError.invalidResponse("response incomplete")
+            }
         }
 
         if let rawOutput = response["output"], !(rawOutput is NSNull) {

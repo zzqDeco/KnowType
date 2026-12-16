@@ -151,7 +151,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private enum RecordPreparation: Equatable {
         case ready
-        case appendWithoutProcessing
         case blocked
     }
 
@@ -159,7 +158,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         case none
         case recovered
         case blocked
-        case gatePersistenceBlocked(retryAt: Date)
         case superseded
     }
 
@@ -227,7 +225,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     private var deadlineTask: Task<Void, Never>?
     private var scheduledDeadlineAt: Date?
     private var gateWaitKey: GateWaitKey?
-    private var gatePersistenceRetryAt: Date?
     private var claimRecoveryRetryAt: Date?
     private var claimRecoveryBlockedCount = 0
     private var digestClaimRecoveryFlight: DigestClaimRecoveryFlight?
@@ -401,26 +398,11 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             guard loaded.provider != nil else { return }
             preparation = await preparePersistedClaimForRecord(now: nowProvider())
             guard claimRecoveryRetryAt == nil, preparation != .blocked else { return }
-            if preparation == .appendWithoutProcessing {
-                applyProviderLease(loaded, preservingGatePersistenceRetry: true)
-            } else if applyProviderLease(loaded) {
+            if applyProviderLease(loaded) {
                 lease = loaded
             }
         }
         if digestInFlight { digestRerunRequested = true }
-        if preparation == .appendWithoutProcessing {
-            do {
-                let prefixProtection = digestClaimProtection.map {
-                    TypingEventPendingPrefixProtection.claimed($0.rawData)
-                } ?? .potentialDigest
-                let result = try eventStore.appendBounded(
-                    sanitizedEvent,
-                    prefixProtection: prefixProtection
-                )
-                emitAppendDiagnostics(result)
-            } catch {}
-            return
-        }
         do {
             let prefixProtection = digestClaimProtection.map {
                 TypingEventPendingPrefixProtection.claimed($0.rawData)
@@ -504,7 +486,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             if digestRerunRequested {
                 digestRerunRequested = false
                 if claimRecoveryRetryAt == nil,
-                   gatePersistenceRetryAt == nil,
                    (gateWaitKey == nil || deadlineTask == nil) {
                     scheduleCoalescedRerun()
                 }
@@ -519,7 +500,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             switch await attemptDigestClaimRecovery(now: now) {
             case .recovered:
                 return
-            case .blocked, .gatePersistenceBlocked, .superseded:
+            case .blocked, .superseded:
                 return
             case .none:
                 break
@@ -601,13 +582,13 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         let requestGeneration = lease?.generation ?? (providerGeneration ?? 0)
         let gatePreflight = await requestGate.preflight(
             providerIdentity: requestIdentity,
-            generation: requestGeneration
+            generation: requestGeneration,
+            lane: .background
         )
         switch gatePreflight {
         case .available, .busy:
-            cancelGatePersistenceRetry()
+            break
         case .cooldown(let deadline, _):
-            cancelGatePersistenceRetry()
             guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
                 digestRerunRequested = true
                 return
@@ -630,9 +611,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 forGeneration: requestGeneration,
                 identity: requestIdentity
             )
-            return
-        case .persistenceBlocked(let retryAt):
-            scheduleGatePersistenceRetry(at: retryAt)
             return
         }
         guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
@@ -675,8 +653,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             return
         }
 
-        var providerGateStarted = false
-        var providerGateCompleted = false
         do {
             let currentEnvironment = try environmentStore.loadSnapshot()
             let request = LLMRequest(
@@ -691,10 +667,10 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             let protectionToken = beginDigestClaimProtection(rawData: snapshot.rawData)
             ownedClaimProtectionToken = protectionToken
             let registry = providerRegistry
-            providerGateStarted = true
             let gated: (LLMResponse, String) = try await requestGate.executeWithHardTimeout(
                 providerIdentity: requestIdentity,
                 generation: requestGeneration,
+                lane: .background,
                 timeoutNanoseconds: hardTimeoutNanoseconds,
                 onAttemptCompletion: {
                     await self.finishDigestClaimAttempt(token: protectionToken)
@@ -716,7 +692,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 return (response, candidate)
             }
             _ = gated.0
-            providerGateCompleted = true
             await testProbe?.pauseBeforeGuardedCommitIfNeeded()
             let generated = gated.1
             let claim = EnvironmentDigestClaim(
@@ -870,9 +845,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             )
             await testProbe?.pauseAfterGateWaiterInstallIfNeeded()
             return
-        } catch ProviderRequestGatePersistenceError.blocked {
-            await scheduleGatePersistenceRetryFromGate()
-            return
         } catch TypingEventStoreError.pendingContentChanged {
             return
         } catch EnvironmentDocumentError.invalidDigestCandidate {
@@ -889,17 +861,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             )
         } catch {
             if error is CancellationError { return }
-            if providerGateCompleted {
-                await requestGate.recordLocalCommitFailure(
-                    providerIdentity: requestIdentity,
-                    generation: requestGeneration
-                )
-            } else if !providerGateStarted {
-                await requestGate.recordLocalCommitFailure(
-                    providerIdentity: requestIdentity,
-                    generation: requestGeneration
-                )
-            }
             await markDigestFailure(
                 at: now,
                 providerIdentity: requestIdentity,
@@ -916,8 +877,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         switch await attemptDigestClaimRecovery(now: now) {
         case .none, .recovered:
             return .ready
-        case .gatePersistenceBlocked:
-            return .appendWithoutProcessing
         case .blocked, .superseded:
             return .blocked
         }
@@ -950,9 +909,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             guard isCurrentClaimRecovery(token) else { return .superseded }
             persistedClaimNeedsRecovery = true
             scheduleClaimRecoveryRetry(now: now)
-        case .gatePersistenceBlocked(let retryAt):
-            persistedClaimNeedsRecovery = true
-            scheduleGatePersistenceRetry(at: retryAt)
         case .superseded:
             break
         }
@@ -961,13 +917,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func recoverDigestClaim(now: Date, token: UUID) async -> DigestClaimRecovery {
         await testProbe?.pauseBeforeClaimRecoveryGatePreflightIfNeeded()
-        guard isCurrentClaimRecovery(token) else { return .superseded }
-        switch await requestGate.persistencePreflight() {
-        case .persistenceBlocked(let retryAt):
-            return .gatePersistenceBlocked(retryAt: retryAt)
-        case .available, .busy, .cooldown, .staleGeneration:
-            cancelGatePersistenceRetry()
-        }
         guard isCurrentClaimRecovery(token) else { return .superseded }
         await testProbe?.recordClaimRecoveryClaimLoad()
         guard isCurrentClaimRecovery(token) else { return .superseded }
@@ -1088,8 +1037,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     @discardableResult
     private func applyProviderLease(
-        _ lease: ProviderRuntimeLease,
-        preservingGatePersistenceRetry: Bool = false
+        _ lease: ProviderRuntimeLease
     ) -> Bool {
         if let invalidated = invalidatedProviderGeneration,
            lease.generation <= invalidated {
@@ -1114,9 +1062,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         providerLeaseHasProvider = leaseHasProvider
         if changed {
             resetClaimRecoveryState()
-            if !preservingGatePersistenceRetry {
-                cancelGatePersistenceRetry()
-            }
             cancelGateAvailabilityWait()
             lastDigestFailureAt = nil
             deferredDiagnosticKey = nil
@@ -1143,7 +1088,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             return
         }
         resetClaimRecoveryState()
-        cancelGatePersistenceRetry()
         cancelGateAvailabilityWait()
         lastDigestFailureAt = nil
         deferredDiagnosticKey = nil
@@ -1196,7 +1140,8 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         let localDeadline = now.addingTimeInterval(60)
         let gateDeadline = await requestGate.cooldownDeadline(
             providerIdentity: providerIdentity,
-            generation: generation
+            generation: generation,
+            lane: .background
         )
         guard isCurrentProviderAttempt(identity: providerIdentity, generation: generation) else {
             digestRerunRequested = true
@@ -1478,7 +1423,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func scheduleDeadline(at date: Date) {
         guard claimRecoveryRetryAt == nil else { return }
-        gatePersistenceRetryAt = nil
         gateWaitKey = nil
         digestRerunScheduled = false
         deadlineTask?.cancel()
@@ -1493,7 +1437,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func scheduleCoalescedRerun() {
         guard claimRecoveryRetryAt == nil,
-              gatePersistenceRetryAt == nil,
               !digestRerunScheduled else { return }
         gateWaitKey = nil
         deadlineTask?.cancel()
@@ -1523,7 +1466,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         observedDeadline: Date? = nil
     ) {
         guard claimRecoveryRetryAt == nil else { return }
-        gatePersistenceRetryAt = nil
         let key = requestedKey ?? GateWaitKey(
             identity: providerIdentity,
             generation: providerGeneration ?? 0
@@ -1540,7 +1482,8 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         deadlineTask = Task { [weak self] in
             await gate.waitForAvailability(
                 providerIdentity: key.identity,
-                generation: key.generation
+                generation: key.generation,
+                lane: .background
             )
             guard !Task.isCancelled, let self else { return }
             await self.gateAvailabilityDidWake(key)
@@ -1549,7 +1492,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func cancelDeadline() {
         guard claimRecoveryRetryAt == nil else { return }
-        gatePersistenceRetryAt = nil
         gateWaitKey = nil
         digestRerunScheduled = false
         deadlineTask?.cancel()
@@ -1578,7 +1520,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         claimRecoveryBlockedCount = min(500, claimRecoveryBlockedCount + 1)
         let deadline = now.addingTimeInterval(claimRecoveryBackoff)
         claimRecoveryRetryAt = deadline
-        gatePersistenceRetryAt = nil
         gateWaitKey = nil
         digestRerunScheduled = false
         deadlineTask?.cancel()
@@ -1615,62 +1556,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         claimRecoveryBlockedCount = 0
         guard claimRecoveryRetryAt != nil else { return }
         claimRecoveryRetryAt = nil
-        deadlineTask?.cancel()
-        deadlineTask = nil
-        scheduledDeadlineAt = nil
-    }
-
-    private func scheduleGatePersistenceRetry(at retryAt: Date) {
-        guard claimRecoveryRetryAt == nil else { return }
-        if gatePersistenceRetryAt == retryAt, deadlineTask != nil { return }
-        gatePersistenceRetryAt = retryAt
-        gateWaitKey = nil
-        digestRerunScheduled = false
-        deadlineTask?.cancel()
-        scheduledDeadlineAt = nil
-        let delay = deadlineNanoseconds(until: retryAt, now: nowProvider())
-        let sleeper = claimRecoverySleeper
-        deadlineTask = Task { [weak self] in
-            if let sleeper {
-                await sleeper(delay)
-            } else if delay > 0 {
-                try? await Task.sleep(nanoseconds: delay)
-            }
-            guard !Task.isCancelled, let self else { return }
-            await self.gatePersistenceRetryDidWake(retryAt)
-        }
-        emitDiagnostic(
-            stage: "context_gate_persistence_blocked",
-            fields: [
-                .init(
-                    .cooldownRemainingSeconds,
-                    max(0, Int(ceil(retryAt.timeIntervalSince(nowProvider()))))
-                )
-            ]
-        )
-    }
-
-    private func scheduleGatePersistenceRetryFromGate() async {
-        switch await requestGate.persistencePreflight() {
-        case .persistenceBlocked(let retryAt):
-            scheduleGatePersistenceRetry(at: retryAt)
-        case .available, .busy, .cooldown, .staleGeneration:
-            cancelGatePersistenceRetry()
-            digestRerunRequested = true
-        }
-    }
-
-    private func gatePersistenceRetryDidWake(_ retryAt: Date) async {
-        guard gatePersistenceRetryAt == retryAt else { return }
-        gatePersistenceRetryAt = nil
-        deadlineTask = nil
-        scheduledDeadlineAt = nil
-        await processIfNeeded(now: nowProvider(), dispatchLease: nil)
-    }
-
-    private func cancelGatePersistenceRetry() {
-        guard gatePersistenceRetryAt != nil else { return }
-        gatePersistenceRetryAt = nil
         deadlineTask?.cancel()
         deadlineTask = nil
         scheduledDeadlineAt = nil
@@ -2008,7 +1893,6 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         claimBlockedReevaluationRequested = false
         let pendingEventCount = (try? eventStore.inventory().eventCount) ?? 0
         guard claimRecoveryRetryAt == nil,
-              gatePersistenceRetryAt == nil,
               pendingEventCount > 0 else { return }
         claimBlockedReevaluationScheduled = true
         scheduleCoalescedRerun()

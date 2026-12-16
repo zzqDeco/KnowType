@@ -7,8 +7,9 @@
 
 ## Boundaries
 
-- Provider concurrency, generation fencing, and cooldown ownership remain in
-  `ProviderRequestGate`; input-method publication remains outside this file.
+- Provider concurrency, lane isolation, generation fencing, and cooldown
+  ownership remain in `ProviderRequestGate`; input-method publication remains
+  outside this file.
 
 ## Behavior Notes
 
@@ -16,28 +17,31 @@
   second 350 ms sleep after `InputAIRecommendationRuntime`'s 450 ms input-method
   debounce; callers that want standalone provider-layer debounce can still pass
   an explicit `debounceMilliseconds`.
-- The single-flight owner uses the gate's hard-timeout execution seam. Waiters
-  share that attempt and cannot multiply timeout failures.
+- All `ProviderRequestGate` interactions use `ProviderRequestLane.interactive`,
+  so background `AIContextMemoryRuntime` digests never block live typing.
+- The single-flight owner uses the gate's hard-timeout execution seam (backed by
+  a single-resume 3-state `TimeoutRace` continuation). Waiters share that
+  attempt and cannot multiply timeout failures.
 - When all waiters for an in-flight payload fingerprint are cancelled, the
-  shared attempt task is cancelled and tracked before resuming the final
-  waiter, and any tracked cancelling attempt is drained after a cache miss
-  (before gate admission/dispatch) so a cancelled composition session releases
-  its `ProviderRequestGate` lease without blocking cache hits.
-- The shared attempt task owns `AIHealthMonitor` observation, so one physical
-  provider success or qualifying failure is observed once; waiters only consume
-  the shared result.
+  shared attempt task is cancelled and tracked before resuming the final waiter;
+  `drainCancellingAttempts` caps its wait to `cancellingDrainGraceMilliseconds`
+  (100 ms by default) so slow-unwinding transports do not stall new typing
+  keystrokes.
+- Failure thresholds and cooldowns are owned solely by `ProviderRequestGate`
+  (the redundant `AIHealthMonitor` has been removed).
+- `join(prefix:continuation:)` inserts a space only when `prefix` ends with Han
+  (`\p{Han}$`) and `continuation` starts with `[A-Za-z0-9]`, preventing spurious
+  spaces between adjacent ASCII words/suffixes.
+- `contextVersion` includes `request.feedbackContext?.sha256` alongside ENV,
+  correction, and lexical profile hashes.
 - A hard timeout returns to recommendation callers immediately while a
-  cancellation-resistant transport keeps its gate lease until actual
+  cancellation-resistant transport keeps its interactive gate lease until actual
   completion.
-- The runtime performs a value-only gate preflight before ENV, correction, or
-  optional context projection. Persistence-blocked returns
-  `AI 状态异常，正在重试` without document reads; later requests recheck the shared
-  gate, whose deadline keeps those checks disk-free until recovery is due.
 
 ## Tests
 
 - `AIRecommendationRuntimeTests` covers zero default provider debounce,
-  in-flight task cancellation releasing `ProviderRequestGate` for the next
-  session, shared-payload timeout ownership, lease retention through
-  cancellation-resistant completion, repeated blocked preflights, and
-  same-instance persistence recovery.
+  in-flight task cancellation and bounded drain grace, shared-payload timeout
+  ownership, `withTimeout` race safety, `join(prefix:continuation:)` spacing,
+  `feedbackContext` cache-key sensitivity, `AIRequestBudget` parity, and
+  fail-open gate behavior.

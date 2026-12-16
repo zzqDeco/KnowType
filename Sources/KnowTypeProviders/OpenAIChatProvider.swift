@@ -20,59 +20,23 @@ public struct OpenAIChatProvider: LLMProvider {
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
         _ = try ProviderRequestBudget.encodedPayload(for: request)
         let model = try await modelDiscovery.resolvedModel(for: configuration)
-        let cacheKey = StructuredOutputFallback.capabilityKey(
+        return try await ProviderCapabilityFallbackExecutor.execute(
             providerName: providerName,
             configuration: configuration,
-            model: model
-        )
-        var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
-        let defaultDisableThinking = ProviderThinkingPolicy.shouldDisableThinkingByDefault(for: configuration.baseURL)
-        let thinkingDisableCachedUnsupported: Bool
-        if defaultDisableThinking {
-            thinkingDisableCachedUnsupported = await ThinkingDisableCapabilityCache.shared.isUnsupported(for: cacheKey)
-        } else {
-            thinkingDisableCachedUnsupported = false
-        }
-        var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
-        var structuredDiagnostic: String? = outputMode == .jsonSchema
-            ? nil
-            : StructuredOutputFallback.unsupportedCachedDiagnostic
-        var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
-            ? ThinkingDisableFallback.unsupportedCachedDiagnostic
-            : nil
-
-        while true {
-            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
-            do {
-                return try await complete(
-                    request,
-                    model: model,
-                    outputMode: outputMode,
-                    disableThinking: disableThinking,
-                    diagnostics: diagnostics
-                )
-            } catch {
-                if disableThinking && ThinkingDisableFallback.isThinkingDisableUnsupported(error) {
-                    await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
-                    disableThinking = false
-                    thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
-                    continue
-                }
-                if let nextMode = StructuredOutputFallback.nextFallbackMode(
-                    after: outputMode,
-                    from: error,
-                    providerName: providerName
-                ) {
-                    await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: nextMode)
-                    outputMode = nextMode
-                    structuredDiagnostic = StructuredOutputFallback.unsupportedDiagnostic
-                    continue
-                }
+            model: model,
+            onUnhandledError: { error in
                 if OpenAICompatibleModelDiscovery.shouldInvalidateDiscoveredModel(for: error) {
                     await modelDiscovery.invalidateCachedModel(for: configuration)
                 }
-                throw error
             }
+        ) { attempt in
+            try await complete(
+                request,
+                model: model,
+                outputMode: attempt.outputMode,
+                disableThinking: attempt.disableThinking,
+                diagnostics: attempt.diagnostics
+            )
         }
     }
 
