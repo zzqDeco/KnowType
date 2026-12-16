@@ -69,13 +69,22 @@ if [[ ! -x "$BUNDLE_EXECUTABLE" ]]; then
 fi
 
 canonical_installed_bundle_path="$(knowtype_canonical_bundle_path "$BUNDLE_PATH")"
-backup_dir="$HOME/Library/Application Support/KnowType"
+backup_dir="$(knowtype_app_support_dir)"
 timestamp="$(date +%Y%m%d%H%M%S)"
 mkdir -p "$backup_dir"
 
 for plist in "$HOME/Library/Preferences/com.apple.HIToolbox.plist" "$HOME/Library/Preferences/com.apple.inputsources.plist"; do
   if [[ -f "$plist" ]]; then
-    cp "$plist" "$backup_dir/$(basename "$plist" .plist)-before-selection-repair-$timestamp.plist"
+    prefix="$(basename "$plist" .plist)-before-selection-repair"
+    cp "$plist" "$backup_dir/${prefix}-$timestamp.plist"
+    backup_index=0
+    while IFS= read -r old_backup; do
+      [[ -n "$old_backup" ]] || continue
+      backup_index=$((backup_index + 1))
+      if (( backup_index > 5 )); then
+        rm -f -- "$old_backup"
+      fi
+    done < <(find "$backup_dir" -maxdepth 1 -type f -name "${prefix}-*.plist" -print 2>/dev/null | LC_ALL=C sort -r)
   fi
 done
 

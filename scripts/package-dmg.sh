@@ -76,9 +76,10 @@ plist_read() {
   "$PLIST_BUDDY" -c "Print $key_path" "$plist_path"
 }
 
-json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
-}
+PYTHON3="${KNOWTYPE_PYTHON3:-/usr/bin/python3}"
+if [[ ! -x "$PYTHON3" ]]; then
+  PYTHON3="$(command -v python3 2>/dev/null || true)"
+fi
 
 [[ -n "$VERSION" ]] || die "--version is required"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version must match X.Y.Z"
@@ -86,6 +87,7 @@ json_escape() {
 [[ "$CONFIGURATION" == "debug" || "$CONFIGURATION" == "release" ]] ||
   die "--configuration must be debug or release"
 [[ -x "$PLIST_BUDDY" ]] || die "PlistBuddy is unavailable at $PLIST_BUDDY"
+[[ -x "$PYTHON3" ]] || die "python3 is unavailable"
 command -v hdiutil >/dev/null 2>&1 || die "hdiutil is unavailable"
 command -v shasum >/dev/null 2>&1 || die "shasum is unavailable"
 command -v codesign >/dev/null 2>&1 || die "codesign is unavailable"
@@ -99,13 +101,6 @@ bundle_path="$(
     --build "$BUILD_VERSION" |
     tail -n 1
 )"
-prefpane_path="$(
-  CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}" "$ROOT_DIR/scripts/build-preference-pane.sh" \
-    --configuration "$CONFIGURATION" \
-    --version "$VERSION" \
-    --build "$BUILD_VERSION" |
-    tail -n 1
-)"
 
 swift build --package-path "$ROOT_DIR" --configuration "$CONFIGURATION" --product knowtype-inputsource-tool >&2
 bin_dir="$(swift build --package-path "$ROOT_DIR" --configuration "$CONFIGURATION" --show-bin-path 2>/dev/null)"
@@ -114,9 +109,7 @@ inputsource_tool_path="$bin_dir/knowtype-inputsource-tool"
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$inputsource_tool_path" >/dev/null
 
 [[ -d "$bundle_path" ]] || die "missing built input method bundle: $bundle_path"
-[[ -d "$prefpane_path" ]] || die "missing built preference pane: $prefpane_path"
 codesign --verify --deep --strict "$bundle_path"
-codesign --verify --deep --strict "$prefpane_path"
 codesign --verify --strict "$inputsource_tool_path"
 
 artifact_stem="KnowType-v${VERSION}-macos-dev-preview"
@@ -128,7 +121,6 @@ manifest_path="$RELEASE_DIR/release-manifest.json"
 rm -rf "$staging_dir" "$dmg_path" "$checksum_path"
 mkdir -p "$staging_dir/Payload" "$staging_dir/Resources" "$staging_dir/Scripts/lib" "$staging_dir/Scripts/bin"
 cp -R "$bundle_path" "$staging_dir/Payload/"
-cp -R "$prefpane_path" "$staging_dir/Payload/"
 cp "$ROOT_DIR/scripts/install-inputmethod.sh" "$staging_dir/Scripts/"
 cp "$ROOT_DIR/scripts/uninstall-inputmethod.sh" "$staging_dir/Scripts/"
 cp "$ROOT_DIR/scripts/diagnose-inputmethod.sh" "$staging_dir/Scripts/"
@@ -154,36 +146,44 @@ swift_version="$(swift --version 2>&1 | head -n 1)"
 dmg_name="$(basename "$dmg_path")"
 checksum_name="$(basename "$checksum_path")"
 input_plist="$staging_dir/Payload/KnowType.app/Contents/Info.plist"
-prefpane_plist="$staging_dir/Payload/KnowType.prefPane/Contents/Info.plist"
 
-cat >"$manifest_path" <<EOF
-{
-  "schemaVersion": 1,
-  "tag": "$(json_escape "$release_tag")",
-  "releaseCommit": "$(json_escape "$release_commit")",
-  "sourceKind": "developer-preview-dmg",
-  "swiftVersion": "$(json_escape "$swift_version")",
-  "artifacts": {
-    "dmg": "$(json_escape "$dmg_name")",
-    "checksum": "$(json_escape "$checksum_name")"
-  },
-  "bundles": [
-    {
-      "path": "KnowType.app",
-      "bundleIdentifier": "$(json_escape "$(plist_read ":CFBundleIdentifier" "$input_plist")")",
-      "shortVersion": "$(json_escape "$(plist_read ":CFBundleShortVersionString" "$input_plist")")",
-      "buildVersion": "$(json_escape "$(plist_read ":CFBundleVersion" "$input_plist")")"
+MANIFEST_PATH="$manifest_path" \
+RELEASE_TAG="$release_tag" \
+RELEASE_COMMIT="$release_commit" \
+SWIFT_VERSION="$swift_version" \
+DMG_NAME="$dmg_name" \
+CHECKSUM_NAME="$checksum_name" \
+APP_BUNDLE_ID="$(plist_read ":CFBundleIdentifier" "$input_plist")" \
+APP_SHORT_VERSION="$(plist_read ":CFBundleShortVersionString" "$input_plist")" \
+APP_BUILD_VERSION="$(plist_read ":CFBundleVersion" "$input_plist")" \
+  "$PYTHON3" - <<'PY'
+import json
+import os
+
+payload = {
+    "schemaVersion": 1,
+    "tag": os.environ["RELEASE_TAG"],
+    "releaseCommit": os.environ["RELEASE_COMMIT"],
+    "sourceKind": "developer-preview-dmg",
+    "swiftVersion": os.environ["SWIFT_VERSION"],
+    "artifacts": {
+        "dmg": os.environ["DMG_NAME"],
+        "checksum": os.environ["CHECKSUM_NAME"],
     },
-    {
-      "path": "KnowType.prefPane",
-      "bundleIdentifier": "$(json_escape "$(plist_read ":CFBundleIdentifier" "$prefpane_plist")")",
-      "shortVersion": "$(json_escape "$(plist_read ":CFBundleShortVersionString" "$prefpane_plist")")",
-      "buildVersion": "$(json_escape "$(plist_read ":CFBundleVersion" "$prefpane_plist")")"
-    }
-  ],
-  "distribution": "developer-preview-dmg-ad-hoc-signed-not-notarized"
+    "bundles": [
+        {
+            "path": "KnowType.app",
+            "bundleIdentifier": os.environ["APP_BUNDLE_ID"],
+            "shortVersion": os.environ["APP_SHORT_VERSION"],
+            "buildVersion": os.environ["APP_BUILD_VERSION"],
+        }
+    ],
+    "distribution": "developer-preview-dmg-ad-hoc-signed-not-notarized",
 }
-EOF
+with open(os.environ["MANIFEST_PATH"], "w", encoding="utf-8") as handle:
+    json.dump(payload, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
+PY
 cp "$manifest_path" "$staging_dir/Resources/release-manifest.json"
 
 cat >"$staging_dir/README_FIRST.txt" <<EOF

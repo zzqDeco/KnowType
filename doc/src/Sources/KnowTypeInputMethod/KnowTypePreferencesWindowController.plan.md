@@ -21,8 +21,8 @@ inside the InputMethodKit preferences window.
   disabled tabbing. It centers the first in-memory window before assigning the
   autosave name so a saved frame can still take precedence.
 - The IMK preferences window is the primary user-facing settings entry. The
-  developer settings app and compatibility PreferencePane should share the same
-  SwiftUI root view and stores without becoming the default install path.
+  developer settings app shares the same SwiftUI root view and stores without
+  becoming the default install path (`KnowTypePreferencePane` is retired).
 
 ## Tests
 

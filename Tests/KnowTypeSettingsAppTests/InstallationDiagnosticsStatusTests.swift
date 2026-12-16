@@ -16,9 +16,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let home = root.appendingPathComponent("Home", isDirectory: true)
         let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
         let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
-        let prefPane = root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
         try makeBundle(at: bundle, version: "0.2.0", build: "2026052401")
-        try FileManager.default.createDirectory(at: prefPane, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(
             at: support.appendingPathComponent("AI", isDirectory: true),
@@ -111,7 +109,6 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "gitTag": "v0.2.0",
                 "releaseManifestDigest": "digest123",
                 "bundlePath": bundle.path,
-                "prefPanePath": prefPane.path,
                 "previousBackupID": "20260524T000000Z-0000-0.1.0-1"
             ],
             to: support.appendingPathComponent("install-state.json")
@@ -136,14 +133,13 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         )
         try writeJSON(
             [
-                "schemaVersion": 2,
                 "backupID": backup.lastPathComponent,
-                "createdAt": "2026-05-24T00:00:00Z",
-                "sourceVersion": "0.1.0",
-                "sourceBuild": "1",
+                "timestamp": "2026-05-24T00:00:00Z",
+                "version": "0.1.0",
+                "build": "1",
+                "source": bundle.path,
                 "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
-                "appChecksum": "checksum",
-                "includedPrefPane": true
+                "appArchive": "KnowType.app.zip"
             ],
             to: backup.appendingPathComponent("manifest.json")
         )
@@ -161,9 +157,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "createdAt": "2026-05-23T00:00:00Z",
                 "sourceVersion": "0.0.9",
                 "sourceBuild": "1",
-                "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
-                "appChecksum": "legacy-checksum",
-                "includedPrefPane": false
+                "bundleIdentifier": "com.knowtype.inputmethod.KnowType"
             ],
             to: legacyUnpackedBackup.appendingPathComponent("manifest.json")
         )
@@ -179,14 +173,12 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         )
         try writeJSON(
             [
-                "schemaVersion": 2,
                 "backupID": ambiguousBackup.lastPathComponent,
-                "createdAt": "2026-05-25T00:00:00Z",
-                "sourceVersion": "0.2.0",
-                "sourceBuild": "1",
+                "timestamp": "2026-05-25T00:00:00Z",
+                "version": "0.2.0",
+                "build": "1",
                 "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
-                "appChecksum": "ambiguous-checksum",
-                "includedPrefPane": false
+                "appArchive": "KnowType.app.zip"
             ],
             to: ambiguousBackup.appendingPathComponent("manifest.json")
         )
@@ -201,7 +193,6 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: support,
             homeDirectoryURL: home,
             inputMethodBundleURL: bundle,
-            preferencePaneURL: prefPane,
             runtimePreferences: InputMethodRuntimePreferences(
                 cloudContinuationEnabled: true,
                 localContinuationEnabledWhenNoProvider: false
@@ -230,6 +221,8 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(value("降权词条", in: status.acceptedFeedbackRows), "1")
         XCTAssertEqual(value("ACCEPTED_AI_FEEDBACK.md", in: status.acceptedFeedbackRows), "存在")
         XCTAssertEqual(value("备份数量", in: status.backupRows), "2")
+        XCTAssertEqual(value("备份版本", in: status.backupRows), "0.1.0 (1)")
+        XCTAssertFalse(status.runtimeRows.contains { $0.id == "settings.diagnostics.runtime.prefpane" })
 
         let reflected = String(reflecting: status)
         XCTAssertFalse(reflected.contains("./scripts/"))
@@ -261,8 +254,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let status = InstallationDiagnosticsStatus(
             applicationSupportURL: support,
             homeDirectoryURL: home,
-            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
+            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true)
         )
 
         XCTAssertEqual(status.bundleStatus, .missing)
@@ -289,8 +281,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let status = InstallationDiagnosticsStatus(
             applicationSupportURL: support,
             homeDirectoryURL: root,
-            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
+            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true)
         )
 
         let summary = value("默认 provider", in: status.aiRows)
@@ -332,8 +323,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let status = InstallationDiagnosticsStatus(
             applicationSupportURL: support,
             homeDirectoryURL: root,
-            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
+            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true)
         )
 
         XCTAssertEqual(value("配置存储", in: status.aiRows), "检测到旧版本写入")
@@ -356,8 +346,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let status = InstallationDiagnosticsStatus(
             applicationSupportURL: support,
             homeDirectoryURL: root,
-            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("KnowType.prefPane", isDirectory: true)
+            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true)
         )
 
         XCTAssertEqual(value("配置存储", in: status.aiRows), "未创建")
@@ -373,16 +362,14 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let firstStatus = InstallationDiagnosticsStatus(
             applicationSupportURL: root.appendingPathComponent("Support1", isDirectory: true),
             homeDirectoryURL: root,
-            inputMethodBundleURL: root.appendingPathComponent("Missing1.app", isDirectory: true),
-            preferencePaneURL: root.appendingPathComponent("Missing1.prefPane", isDirectory: true)
+            inputMethodBundleURL: root.appendingPathComponent("Missing1.app", isDirectory: true)
         )
         let secondBundle = root.appendingPathComponent("Installed2.app", isDirectory: true)
         try makeBundle(at: secondBundle, version: "2.0.0", build: "200")
         let secondStatus = InstallationDiagnosticsStatus(
             applicationSupportURL: root.appendingPathComponent("Support2", isDirectory: true),
             homeDirectoryURL: root,
-            inputMethodBundleURL: secondBundle,
-            preferencePaneURL: root.appendingPathComponent("Missing2.prefPane", isDirectory: true)
+            inputMethodBundleURL: secondBundle
         )
 
         actor Coordinator {

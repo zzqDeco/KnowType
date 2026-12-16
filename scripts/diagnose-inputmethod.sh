@@ -3,8 +3,6 @@ set -u -o pipefail
 
 DEFAULT_BUNDLE_PATH="$HOME/Library/Input Methods/KnowType.app"
 BUNDLE_PATH="${KNOWTYPE_BUNDLE_PATH:-$DEFAULT_BUNDLE_PATH}"
-DEFAULT_PREFPANE_PATH="$HOME/Library/PreferencePanes/KnowType.prefPane"
-PREFPANE_PATH="${KNOWTYPE_PREFPANE_PATH:-$DEFAULT_PREFPANE_PATH}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCRIPTS_DIR="$SCRIPT_DIR"
@@ -12,7 +10,6 @@ STRICT=0
 REQUIRE_SELECTED=0
 SHOW_LOGS=0
 JSON_OUTPUT=0
-ALLOW_LEGACY_PARENT_ANCHOR=0
 LOG_LOOKBACK="${KNOWTYPE_LOG_LOOKBACK:-30m}"
 KNOWTYPE_PYTHON3="${KNOWTYPE_PYTHON3:-/usr/bin/python3}"
 if [[ ! -x "$KNOWTYPE_PYTHON3" ]]; then
@@ -32,9 +29,7 @@ Options:
   --logs              Include recent KnowType, Gatekeeper, and input-source sandbox log hints.
   --log-lookback      Time window for --logs, such as 10m, 1h, or 2h. Defaults to 30m.
   --path              Inspect a specific KnowType.app bundle path.
-  --json              Print a stable machine-readable install snapshot and exit.
-  --legacy-parent-anchor
-                      Deprecated compatibility flag. The parent anchor is enabled automatically for the visible input mode.
+  --json              Print a stable machine-readable install snapshot and exit (exits non-zero with --strict when failures exist).
   -h, --help          Show this help.
 EOF
 }
@@ -55,10 +50,6 @@ while (($# > 0)); do
       ;;
     --json)
       JSON_OUTPUT=1
-      shift
-      ;;
-    --legacy-parent-anchor)
-      ALLOW_LEGACY_PARENT_ANCHOR=1
       shift
       ;;
     --log-lookback)
@@ -123,7 +114,7 @@ info() {
 
 print_json_snapshot() {
   KNOWTYPE_DIAG_BUNDLE_PATH="$BUNDLE_PATH" \
-  KNOWTYPE_DIAG_PREFPANE_PATH="$PREFPANE_PATH" \
+  KNOWTYPE_DIAG_STRICT="$STRICT" \
   KNOWTYPE_DIAG_INSTALL_STATE_PATH="$(knowtype_install_state_path)" \
   KNOWTYPE_DIAG_BACKUP_ROOT="$(knowtype_backup_root_dir)" \
   KNOWTYPE_DIAG_APP_SUPPORT="$(knowtype_app_support_dir)" \
@@ -271,10 +262,11 @@ def backup_summary(root):
                 continue
             backups.append({
                 "backupID": directory.name,
-                "createdAt": manifest.get("createdAt"),
-                "sourceVersion": manifest.get("sourceVersion"),
-                "sourceBuild": manifest.get("sourceBuild"),
-                "includedPrefPane": manifest.get("includedPrefPane"),
+                "timestamp": manifest.get("timestamp") or manifest.get("createdAt"),
+                "version": manifest.get("version") or manifest.get("sourceVersion"),
+                "build": manifest.get("build") or manifest.get("sourceBuild"),
+                "source": manifest.get("source"),
+                "appArchive": manifest.get("appArchive"),
             })
     return {
         "root": str(root_path),
@@ -481,7 +473,6 @@ def accepted_learning_status(app_support, home):
     }
 
 bundle_path = os.environ["KNOWTYPE_DIAG_BUNDLE_PATH"]
-prefpane_path = os.environ["KNOWTYPE_DIAG_PREFPANE_PATH"]
 install_state_path = os.environ["KNOWTYPE_DIAG_INSTALL_STATE_PATH"]
 backup_root = os.environ["KNOWTYPE_DIAG_BACKUP_ROOT"]
 app_support = os.environ["KNOWTYPE_DIAG_APP_SUPPORT"]
@@ -539,10 +530,6 @@ snapshot = {
         "state": install_state,
     },
     "bundle": bundle,
-    "preferencePane": {
-        "path": prefpane_path,
-        "exists": Path(prefpane_path).is_dir(),
-    },
     "rime": {
         "dylibPath": str(rime_dylib),
         "dylibExists": rime_dylib.is_file(),
@@ -558,66 +545,22 @@ snapshot = {
     "failures": failures,
 }
 print(json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True))
+if os.environ.get("KNOWTYPE_DIAG_STRICT") == "1" and failures:
+    raise SystemExit(1)
 PY
 }
 
 if (( JSON_OUTPUT == 1 )); then
   print_json_snapshot
-  exit 0
+  exit $?
 fi
-
-strip_lsregister_suffix() {
-  local value="$1"
-  value="${value% (0x*)}"
-  printf '%s' "$value"
-}
-
-expand_home_path() {
-  local path="$1"
-  case "$path" in
-    "~")
-      printf '%s' "$HOME"
-      ;;
-    "~/"*)
-      printf '%s/%s' "$HOME" "${path#~/}"
-      ;;
-    *)
-      printf '%s' "$path"
-      ;;
-  esac
-}
-
-canonical_bundle_path() {
-  local path="$1"
-  path="$(expand_home_path "$(strip_lsregister_suffix "$path")")"
-  if [[ -e "$path" ]]; then
-    printf '%s/%s' "$(cd "$(dirname "$path")" && pwd -P)" "$(basename "$path")"
-  else
-    printf '%s' "$path"
-  fi
-}
-
-plist_value() {
-  local key="$1"
-  local plist="$2"
-  knowtype_plist_value "$key" "$plist"
-}
-
-plist_buddy_value() {
-  local key="$1"
-  local plist="$2"
-  local output
-  if output="$(/usr/libexec/PlistBuddy -c "Print $key" "$plist" 2>/dev/null)"; then
-    printf '%s' "$output"
-  fi
-}
 
 expect_plist_value() {
   local key="$1"
   local expected="$2"
   local plist="$3"
   local actual
-  actual="$(plist_value "$key" "$plist")"
+  actual="$(knowtype_plist_value "$key" "$plist")"
   if [[ "$actual" == "$expected" ]]; then
     ok "Info.plist $key = $expected"
   else
@@ -630,7 +573,7 @@ expect_plist_buddy_value() {
   local expected="$2"
   local plist="$3"
   local actual
-  actual="$(plist_buddy_value "$key" "$plist")"
+  actual="$(knowtype_plistbuddy_value "$key" "$plist")"
   if [[ "$actual" == "$expected" ]]; then
     ok "Info.plist $key = $expected"
   else
@@ -640,7 +583,6 @@ expect_plist_buddy_value() {
 
 echo "KnowType input-method diagnostics"
 echo "Bundle: $BUNDLE_PATH"
-echo "Compatibility PreferencePane: $PREFPANE_PATH"
 echo
 
 if [[ -d "$BUNDLE_PATH" ]]; then
@@ -672,12 +614,12 @@ if [[ -f "$INFO_PLIST" ]]; then
   expect_plist_value "LSBackgroundOnly" "false" "$INFO_PLIST"
   expect_plist_value "LSUIElement" "true" "$INFO_PLIST"
   expect_plist_value "LSHasLocalizedDisplayName" "true" "$INFO_PLIST"
-  if [[ -n "$(plist_value "TISIconIsTemplate" "$INFO_PLIST")" ]]; then
+  if [[ -n "$(knowtype_plist_value "TISIconIsTemplate" "$INFO_PLIST")" ]]; then
     warn "Info.plist contains private/undocumented TISIconIsTemplate; rebuild from current sources"
   fi
   if (( SINGLE_INPUT_SOURCE == 1 )); then
     fail "KnowType is configured as a parent-only input source; rebuild with the visible .Hans input mode model"
-  elif [[ -n "$(plist_value "ComponentInputModeDict" "$INFO_PLIST")" ]]; then
+  elif [[ -n "$(knowtype_plist_value "ComponentInputModeDict" "$INFO_PLIST")" ]]; then
     ok "Info.plist declares the visible component input mode"
     expect_plist_buddy_value ":ComponentInputModeDict:tsInputModeListKey:$MODE_ID:TISInputSourceID" "$MODE_ID" "$INFO_PLIST"
     expect_plist_buddy_value ":ComponentInputModeDict:tsInputModeListKey:$MODE_ID:TISIntendedLanguage" "zh-Hans" "$INFO_PLIST"
@@ -691,34 +633,12 @@ else
 fi
 
 if [[ -d "$BUNDLE_PATH" ]]; then
-  LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-  if [[ -x "$LSREGISTER" ]]; then
-    CANONICAL_BUNDLE_PATH="$(canonical_bundle_path "$BUNDLE_PATH")"
+  if [[ -x "$KNOWTYPE_LSREGISTER" ]]; then
+    CANONICAL_BUNDLE_PATH="$(knowtype_canonical_bundle_path "$BUNDLE_PATH")"
     STALE_LS_PATHS="$(
-      "$LSREGISTER" -dump 2>/dev/null | awk -v id="$PARENT_ID" '
-        /^bundle id:/ {
-          path = ""
-          matched = 0
-        }
-        /^[[:space:]]*path:/ {
-          sub(/^[^:]*:[[:space:]]*/, "")
-          path = $0
-        }
-        /^[[:space:]]*identifier:/ {
-          value = $0
-          sub(/^[^:]*:[[:space:]]*/, "", value)
-          sub(/[[:space:]]*\(0x[[:xdigit:]]+\)$/, "", value)
-          if (value == id) {
-            matched = 1
-          }
-        }
-        matched == 1 && path != "" {
-          print path
-          matched = 0
-        }
-      ' | while IFS= read -r path; do
+      knowtype_launchservices_paths_for_identity | while IFS= read -r path; do
         [[ -n "$path" ]] || continue
-        canonical_path="$(canonical_bundle_path "$path")"
+        canonical_path="$(knowtype_canonical_bundle_path "$path")"
         if [[ "$canonical_path" != "$CANONICAL_BUNDLE_PATH" ]]; then
           printf '%s\n' "$path"
         fi
@@ -818,82 +738,13 @@ if [[ -d "$BACKUP_ROOT" ]]; then
   ok "install backup root exists with $backup_count managed backup(s): $BACKUP_ROOT"
   if [[ -n "$latest_backup" ]]; then
     latest_manifest="$latest_backup/manifest.json"
-    latest_version="$(knowtype_backup_manifest_field "$latest_manifest" "sourceVersion")"
-    latest_build="$(knowtype_backup_manifest_field "$latest_manifest" "sourceBuild")"
+    latest_version="$(knowtype_backup_manifest_field "$latest_manifest" "version")"
+    latest_build="$(knowtype_backup_manifest_field "$latest_manifest" "build")"
     info "latest backup: $(basename "$latest_backup") version=${latest_version:-<unknown>} build=${latest_build:-<unknown>}"
     info "rollback command: ./scripts/rollback-inputmethod.sh --to $(basename "$latest_backup")"
   fi
 else
   info "no install backups yet; the next overwrite install will create one by default"
-fi
-
-echo
-echo "Compatibility PreferencePane"
-
-PREFPANE_INFO_PLIST="$PREFPANE_PATH/Contents/Info.plist"
-PREFPANE_EXECUTABLE="$PREFPANE_PATH/Contents/MacOS/KnowTypePreferencePane"
-PREFPANE_LIBRARY="$PREFPANE_PATH/Contents/Frameworks/libKnowTypePreferencePane.dylib"
-PREFPANE_SETTINGS_UI_RESOURCE_BUNDLE="$PREFPANE_PATH/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
-
-if [[ -d "$PREFPANE_PATH" ]]; then
-  ok "KnowType.prefPane is installed"
-  if [[ -f "$PREFPANE_INFO_PLIST" ]]; then
-    ok "PreferencePane Info.plist exists"
-    expect_plist_value "CFBundleIdentifier" "com.knowtype.preferencepane" "$PREFPANE_INFO_PLIST"
-    expect_plist_value "CFBundleExecutable" "KnowTypePreferencePane" "$PREFPANE_INFO_PLIST"
-    expect_plist_value "NSPrincipalClass" "KnowTypePreferencePane" "$PREFPANE_INFO_PLIST"
-  else
-    fail "PreferencePane Info.plist is missing"
-  fi
-
-  if [[ -x "$PREFPANE_EXECUTABLE" ]]; then
-    ok "PreferencePane executable exists and is executable"
-    if command -v otool >/dev/null 2>&1; then
-      if otool -hv "$PREFPANE_EXECUTABLE" | grep -q "BUNDLE"; then
-        ok "PreferencePane executable is a loadable bundle"
-      else
-        fail "PreferencePane executable is not an MH_BUNDLE; rebuild with scripts/build-preference-pane.sh"
-      fi
-    fi
-  else
-    fail "PreferencePane executable is missing or not executable"
-  fi
-
-  if [[ -f "$PREFPANE_LIBRARY" ]]; then
-    ok "PreferencePane SwiftPM library is packaged"
-  else
-    fail "PreferencePane SwiftPM library is missing"
-  fi
-
-  if [[ -d "$PREFPANE_SETTINGS_UI_RESOURCE_BUNDLE" ]]; then
-    ok "PreferencePane settings UI resource bundle is packaged"
-  else
-    warn "PreferencePane settings UI resource bundle is missing; rebuild with scripts/build-preference-pane.sh"
-  fi
-
-  if command -v codesign >/dev/null 2>&1; then
-    if codesign --verify --deep --strict "$PREFPANE_PATH" >/dev/null 2>&1; then
-      ok "PreferencePane codesign verification passes"
-    else
-      fail "PreferencePane codesign verification failed"
-    fi
-  fi
-else
-  warn "KnowType.prefPane is missing; this is optional because primary settings are opened from the input-method menu"
-  STALE_PREFPANE_CACHE_PATHS="$(knowtype_preferencepane_cache_identity_paths)"
-  if [[ -z "$STALE_PREFPANE_CACHE_PATHS" ]]; then
-    ok "System Settings PreferencePane caches do not contain stale KnowType metadata"
-  elif (( STRICT == 1 )); then
-    fail "System Settings PreferencePane caches still contain stale KnowType prefPane metadata; run ./scripts/install-inputmethod.sh or ./scripts/uninstall-inputmethod.sh to refresh caches"
-    while IFS= read -r cache_path; do
-      [[ -n "$cache_path" ]] && info "stale System Settings cache: $cache_path"
-    done <<<"$STALE_PREFPANE_CACHE_PATHS"
-  else
-    warn "System Settings PreferencePane caches still contain stale KnowType prefPane metadata"
-    while IFS= read -r cache_path; do
-      [[ -n "$cache_path" ]] && info "stale System Settings cache: $cache_path"
-    done <<<"$STALE_PREFPANE_CACHE_PATHS"
-  fi
 fi
 
 echo
@@ -1238,7 +1089,7 @@ if (( gatekeeper_rejected == 1 )) &&
   warn "KnowType is enabled but not selected while Gatekeeper rejects the bundle; local Apple Development builds may need explicit user allowance or a Developer ID build before the input menu can select them reliably"
 fi
 
-if pgrep -x KnowTypeInputMethodApp >/dev/null 2>&1; then
+if knowtype_input_method_host_is_running; then
   ok "KnowTypeInputMethodApp process is running"
 else
   warn "KnowTypeInputMethodApp process is not running; it may start after selecting/using the input source"

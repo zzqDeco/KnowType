@@ -71,7 +71,6 @@ jobs:
           expected = sys.argv[1]
           for path in (
               "Resources/InputMethod/Info.plist",
-              "Resources/PreferencePane/Info.plist",
           ):
               with open(path, "rb") as fh:
                   actual = plistlib.load(fh).get("CFBundleShortVersionString")
@@ -108,8 +107,6 @@ jobs:
         run: swift test
       - name: Input method install/profile script smoke
         run: ./scripts/smoke-inputmethod-install.sh
-      - name: Compatibility PreferencePane script smoke
-        run: ./scripts/smoke-inputmethod-install.sh --with-prefpane
       - name: Package release assets
         env:
           KNOWTYPE_RELEASE_TAG: ${{ needs.validate.outputs.tag }}

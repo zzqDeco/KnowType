@@ -123,19 +123,13 @@ switch-away，disable 既有 KnowType 输入源行，重启 text-input menu agen
 Rime runtime 文件会打包在 `KnowType.app` 中；如果文件缺失或加载失败，KnowType 会保留
 raw 输入可用并报告 degraded conversion state，而不是回退到已经退役的自研转换器。
 
-覆盖安装会先在 `~/Library/Application Support/KnowType/Backups/` 创建 app 级回滚备份，
-并把当前安装来源、版本、build、commit/tag 和备份 id 写入
-`~/Library/Application Support/KnowType/install-state.json`。备份只包含安装产物：
-`KnowType.app` 和可选 `KnowType.prefPane`；不会复制、回滚或改写 Rime userdb、provider 配置、
-Keychain secret、AI 上下文文档、`~/.knowtype` 或本地词库。用户手动选择 KnowType 并开始真实输入后，
-Rime 初始化属于正常使用行为，不属于安装阶段副作用。
-
-新版回滚 manifest 会记录两个安装产物各自的 checksum、bundle ID、版本/build 和签名
-requirement/identity。回滚会在替换前核对全部字段，并执行
-`codesign --verify --deep --strict`。旧 schema-v1 备份默认拒绝恢复；只有在独立确认备份可信后，
-才能显式使用高风险参数 `--allow-unverified-backup`，而且该参数不能绕过新版 manifest
-校验失败。安装、卸载和回滚也只允许删除 canonical、非 symlink 且 bundle ID 为
-`com.knowtype.preferencepane` 的 `KnowType.prefPane`，同名外部 bundle 会被保留并阻断操作。
+覆盖安装会先在 `~/Library/Application Support/KnowType/Backups/` 创建 best-effort 的
+app 级回滚备份（`KnowType.app.zip` 与精简 `manifest.json`），并把当前安装来源、版本、build、
+commit/tag 和备份 id 写入 `~/Library/Application Support/KnowType/install-state.json`。
+备份仅包含 `KnowType.app`，不会复制、回滚或改写 Rime userdb、provider 配置、Keychain secret、
+AI 上下文文档、`~/.knowtype` 或本地词库。若现有已安装的 `KnowType.app` 签名损坏，备份会打印警告
+并跳过，不会阻断重装或卸载恢复。回滚会在原子替换前验证 `codesign --verify --deep --strict`
+及 manifest 中的版本/build 元数据。
 
 KnowType 的专属设置入口对齐 McBopomofo、OpenVanilla 这类原生 IMK 输入法：先在
 macOS 输入法菜单中选中 KnowType，然后点击 `KnowType 设置...`。它会打开简体中文的
@@ -144,11 +138,9 @@ macOS 原生 sidebar 和 grouped settings 页面；默认首页是面向普通�
 模型、API Key、删除配置、显式清除 API Key、只读连接测试与配置损坏恢复），超时、
 自定义请求头和 Custom HTTP 模板位于可折叠的“高级参数”中；日志与诊断信息集中在“高级”
 故障排查页。“输入体验”页中的“恢复默认设置”仅重置标点与全半角偏好，不会改动 AI 续写或候选窗设置。
-本地安装默认不安装独立 Settings app。默认安装会移除
-本机过期的兼容 `KnowType.prefPane`，避免它和新安装的输入法版本不一致；需要匹配版本的兼容 pane 时，再执行
-`./scripts/install-inputmethod.sh --with-prefpane` 构建并安装。
-如果默认安装后系统设置侧边栏仍显示 `KnowType`，那是 macOS PreferencePane 缓存残留；
-重新运行安装脚本或 `./scripts/uninstall-inputmethod.sh` 刷新缓存，然后重新打开系统设置。
+本地安装不安装独立 Settings app 或系统设置 PreferencePane（`KnowTypePreferencePane` 已退役；
+`install-inputmethod.sh` 与 `uninstall-inputmethod.sh` 仅在确认非 symlink 且 bundle ID 为
+`com.knowtype.preferencepane` 后安全清理旧版残留 `KnowType.prefPane`）。
 
 首次安装或 mode id 迁移后，macOS 仍可能要求通过系统设置完成第三方输入源授权。
 打开“系统设置 > 键盘 > 输入源”，移除过期的 KnowType/知键条目，重新添加
@@ -182,12 +174,6 @@ Text Input Source 缓存。这个边界与成熟 IMK 输入法一致：安装流
 generation 2，当前 app 会先把最新 profile 元数据无损转换为旧版可读的数字 schema，
 再发布旧 app；无法证明转换安全时会直接拒绝回滚。
 
-只对已独立确认可信的旧备份，先执行 dry-run 并显式开启兼容覆盖：
-
-```bash
-./scripts/rollback-inputmethod.sh --to BACKUP_ID --dry-run --allow-unverified-backup
-```
-
 本地 IME 行为仍需要在真实 host app 中打字验证。macOS policy、输入源选择和
 手动验收流程见 [Local Input Method Testing](doc/local-inputmethod-testing.plan.md)
 和 [MVP Acceptance](doc/mvp-acceptance.plan.md)。
@@ -202,8 +188,7 @@ shasum -a 256 -c KnowType-v0.2.13-macos-dev-preview.dmg.sha256
 打开 DMG 后运行 `Install KnowType.command`。如果 macOS 阻止运行，使用右键打开，
 或到“系统设置 > 隐私与安全性”点击“仍要打开”。安装命令会在诊断中记录
 `source=dmg-dev-preview`、release commit/tag 和 manifest digest，但不会启动输入法 host
-或做真实打字探测。只有需要兼容 System Settings pane 时才额外传 `--with-prefpane`。
-除非已安装匹配版本的 pane，否则不要使用系统设置侧边栏里残留的 KnowType 入口。
+或做真实打字探测。
 
 旧的本地 MVP zip 仍可用于开发者调试：
 
@@ -490,7 +475,6 @@ Sources/KnowTypeInputMethod/    IMK controller、会话动作、候选窗
 Sources/KnowTypeInputMethodApp/ 本地 macOS 输入法 app 入口
 Sources/KnowTypeSettingsUI/     共享 SwiftUI 设置 UI
 Sources/KnowTypeSettingsApp/    开发预览设置 app 宿主
-Sources/KnowTypePreferencePane/ 兼容 PreferencePane 宿主
 Tests/                          单元测试
 doc/                            当前工程文档
 plan/                           当前和近期交付的实施计划

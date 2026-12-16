@@ -5,9 +5,8 @@ The MVP is accepted when these flows pass through package-level tests and then t
 ## Build and Packaging Gate
 
 - `main` is the only ongoing development branch (`dev` is retired). Before
-  releasing, bump `CFBundleShortVersionString` in both
-  `Resources/InputMethod/Info.plist` and `Resources/PreferencePane/Info.plist`
-  via a PR to `main`.
+  releasing, bump `CFBundleShortVersionString` in
+  `Resources/InputMethod/Info.plist` via a PR to `main`.
 - Releases are triggered by pushing a new immutable `release/vX.Y.Z` branch cut
   directly from the current `origin/main` tip. `.github/workflows/release.yml`
   validates exact `main` and plist version parity, builds/tests/packages, then

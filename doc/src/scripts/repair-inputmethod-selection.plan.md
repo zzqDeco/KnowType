@@ -22,6 +22,7 @@ Repairs common local Text Input Source and LaunchServices state problems for the
   `TISSelectInputSource` status alone is not enough to rewrite selected
   preferences.
 - If selection fails or cannot be verified, the script skips selected repair instead of claiming KnowType is selected.
+- Before mutating preferences, the script backs up `com.apple.HIToolbox.plist` and `com.apple.inputsources.plist` into `$(knowtype_app_support_dir)` and prunes older timestamped repair backups to keep the newest 5 per plist.
 - The script unregisters stale LaunchServices records, restarts menu agents, and continues refresh/diagnostics if helper-local selection fails.
 
 ## Tests

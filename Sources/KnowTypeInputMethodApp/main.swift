@@ -1,11 +1,9 @@
 #if canImport(InputMethodKit)
 import AppKit
-import Carbon
 import InputMethodKit
 import KnowTypeCore
 import KnowTypeInputMethod
 import KnowTypeInputSourceSupport
-import KnowTypeProviders
 import OSLog
 
 private let inputMethodLogger = Logger(
@@ -13,317 +11,13 @@ private let inputMethodLogger = Logger(
     category: "input-method-app"
 )
 
-private enum TextInputSourceActivation {
-    private static let parentInputSourceID = KnowTypeInputSourceIDs.parent
-    private static let activeInputSourceID = KnowTypeInputSourceIDs.activeMode
-    private static let legacyModeInputSourceIDs = KnowTypeInputSourceIDs.legacyModes
-    private static let fallbackInputSourceID = KnowTypeInputSourceIDs.fallback
-    private typealias LSSupport = KnowTypeLaunchServicesSupport
-    private typealias TISSupport = KnowTypeTISSupport
-
-    private static let explicitCommandFlags: Set<String> = [
-        "--knowtype-rime-smoke",
-        "--knowtype-switch-away",
-        "--knowtype-purge-legacy",
-        "--knowtype-disable-input-source",
-        "--knowtype-migrate-provider-profiles",
-        "--knowtype-downgrade-provider-profiles",
-        "--knowtype-rollback-provider-profile-migration",
-        "--knowtype-install-activate",
-        "--knowtype-register-input-source",
-        "--register-input-source",
-        "--knowtype-enable-input-source",
-        "--enable-input-source",
-        "--knowtype-select-input-source",
-        "--select-input-source"
-    ]
-
-    static func handlesCommandLine(_ arguments: [String]) -> Bool {
-        !Set(arguments.dropFirst()).isDisjoint(with: explicitCommandFlags)
-    }
-
-    static func handleCommandLineActivation(_ bundle: Bundle, arguments: [String]) -> Int32? {
-        let args = Set(arguments.dropFirst())
-        if args.contains("--knowtype-rime-smoke") {
-            return RimeRuntimeSmoke.run()
-        }
-        if args.contains("--knowtype-migrate-provider-profiles") {
-            return ProviderProfileStorageCommand.migrate()
-        }
-        if args.contains("--knowtype-downgrade-provider-profiles") {
-            return ProviderProfileStorageCommand.downgradeForLegacyRuntime()
-        }
-        if args.contains("--knowtype-rollback-provider-profile-migration") {
-            guard let expectedRevision = argumentValue(
-                after: "--knowtype-rollback-provider-profile-migration",
-                arguments: arguments
-            ).flatMap(UInt64.init) else {
-                fputs("provider.migration.rollback.error=expected-revision-required\n", stderr)
-                return 2
-            }
-            return ProviderProfileStorageCommand.rollback(
-                expectedCanonicalRevision: expectedRevision
-            )
-        }
-        let shouldSwitchAway = args.contains("--knowtype-switch-away")
-        let shouldPurgeLegacy = args.contains("--knowtype-purge-legacy")
-        let shouldDisable = args.contains("--knowtype-disable-input-source")
-        let installActivate = args.contains("--knowtype-install-activate")
-        let shouldRegister = installActivate
-            || args.contains("--knowtype-register-input-source")
-            || args.contains("--register-input-source")
-        let explicitSelect = args.contains("--knowtype-select-input-source")
-            || args.contains("--select-input-source")
-        let shouldEnable = installActivate
-            || explicitSelect
-            || args.contains("--knowtype-enable-input-source")
-            || args.contains("--enable-input-source")
-        let shouldSelect = installActivate
-            || explicitSelect
-
-        guard shouldSwitchAway || shouldPurgeLegacy || shouldDisable || shouldRegister || shouldEnable || shouldSelect else {
-            return nil
-        }
-        guard bundle.bundleIdentifier == parentInputSourceID else {
-            fputs("Unexpected bundle id: \(bundle.bundleIdentifier ?? "<missing>")\n", stderr)
-            return 1
-        }
-
-        if shouldSwitchAway {
-            switchAwayFromKnowType()
-        }
-        if shouldPurgeLegacy {
-            purgeLegacyState(installedBundlePath: bundle.bundleURL.path)
-        }
-        if shouldDisable {
-            disableInstalledInputSource()
-        }
-        if shouldRegister {
-            registerInstalledBundle(bundle)
-        }
-        if shouldEnable {
-            guard enableInstalledInputSource() else {
-                return 1
-            }
-        }
-        if shouldSelect {
-            return selectVisibleMode() ? 0 : 1
-        }
-        return 0
-    }
-
-    private static func argumentValue(after flag: String, arguments: [String]) -> String? {
-        guard let index = arguments.firstIndex(of: flag) else {
-            return nil
-        }
-        let valueIndex = arguments.index(after: index)
-        guard valueIndex < arguments.endIndex else {
-            return nil
-        }
-        return arguments[valueIndex]
-    }
-
-    private static func registerInstalledBundle(_ bundle: Bundle) {
-        let status = TISRegisterInputSource(bundle.bundleURL as CFURL)
-        inputMethodLogger.notice("Registered input source from app context with status \(status, privacy: .public)")
-        print("register.status=\(status)")
-        _ = TISSupport.waitForInputSource(id: parentInputSourceID, timeout: 5.0)
-        _ = TISSupport.waitForInputSource(id: activeInputSourceID, timeout: 5.0)
-    }
-
-    private static func switchAwayFromKnowType() {
-        guard TISSupport.currentInputSourceID()?.hasPrefix(parentInputSourceID) == true else {
-            print("switch-away.status=skipped")
-            return
-        }
-        guard let fallback = TISSupport.inputSource(id: fallbackInputSourceID) else {
-            fputs("switch-away.error=fallback-missing\n", stderr)
-            return
-        }
-        let status = TISSelectInputSource(fallback)
-        if status == noErr {
-            TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
-        }
-        print("switch-away.status=\(status)")
-        print("switch-away.current=\(TISSupport.currentInputSourceID() ?? "<unknown>")")
-    }
-
-    @discardableResult
-    private static func enableInstalledInputSource() -> Bool {
-        let sources = TISSupport.inputSources(bundleID: parentInputSourceID)
-        let legacyModeCount = KnowTypeInputSourceIDs.legacyModes.reduce(0) { count, modeID in
-            count + TISSupport.inputSources(id: modeID).count
-        }
-        let usesSingleInputSource = activeInputSourceID == parentInputSourceID
-        let activationSources = usesSingleInputSource
-            ? TISSupport.deduplicatedActivationSources(TISSupport.inputSources(id: activeInputSourceID))
-            : TISSupport.deduplicatedActivationSources(
-                TISSupport.inputSources(id: parentInputSourceID)
-                    + TISSupport.inputSources(id: activeInputSourceID)
-            )
-            .sorted(by: TISSupport.enableParentBeforeModes)
-        var enabledCount = 0
-        var parentAnchorCount = 0
-        var parentAnchorReady = usesSingleInputSource
-        var modeCount = 0
-        var modeReady = false
-        for source in activationSources {
-            let id = TISSupport.stringProperty(source, kTISPropertyInputSourceID) ?? "<unknown>"
-            let type = TISSupport.stringProperty(source, kTISPropertyInputSourceType) ?? "<unknown>"
-            let isMode = id == activeInputSourceID || TISSupport.inputModeID(source) == activeInputSourceID
-            let isParentAnchor = !usesSingleInputSource && id == parentInputSourceID && !isMode
-            if isParentAnchor {
-                parentAnchorCount += 1
-            }
-            if isMode {
-                modeCount += 1
-            }
-            guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnableCapable) else {
-                inputMethodLogger.notice("Input source is not enable-capable id=\(id, privacy: .public) type=\(type, privacy: .public)")
-                continue
-            }
-            var isEnabled = TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled)
-            if isEnabled {
-                inputMethodLogger.notice("Input source is already enabled id=\(id, privacy: .public) type=\(type, privacy: .public)")
-            } else {
-                let status = TISEnableInputSource(source)
-                if status == noErr {
-                    enabledCount += 1
-                    isEnabled = true
-                } else {
-                    inputMethodLogger.warning("TISEnableInputSource failed id=\(id, privacy: .public) type=\(type, privacy: .public) status=\(status, privacy: .public)")
-                }
-            }
-            if isParentAnchor, isEnabled {
-                parentAnchorReady = true
-            }
-            if isMode,
-               isEnabled,
-               TISSupport.boolProperty(source, kTISPropertyInputSourceIsSelectCapable) {
-                modeReady = true
-            }
-        }
-
-        inputMethodLogger.notice(
-            "Input source activation complete sources=\(sources.count, privacy: .public) uniqueSources=\(activationSources.count, privacy: .public) parentAnchors=\(parentAnchorCount, privacy: .public) parentReady=\(parentAnchorReady, privacy: .public) activeModes=\(modeCount, privacy: .public) modeReady=\(modeReady, privacy: .public) legacyModes=\(legacyModeCount, privacy: .public) enabledRequests=\(enabledCount, privacy: .public)"
-        )
-        print("enable.sources=\(sources.count)")
-        print("enable.uniqueSources=\(activationSources.count)")
-        print("enable.singleSource=\(usesSingleInputSource)")
-        print("enable.parentAnchors=\(parentAnchorCount)")
-        print("enable.parent.ready=\(parentAnchorReady)")
-        print("enable.activeModes=\(modeCount)")
-        print("enable.mode.ready=\(modeReady)")
-        print("enable.legacyModes=\(legacyModeCount)")
-        print("enable.requests=\(enabledCount)")
-        print("enable.preference.writes=skipped")
-        if enabledCount > 0 {
-            TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
-        }
-        return parentAnchorReady && modeReady
-    }
-
-    private static func disableInstalledInputSource() {
-        switchAwayFromKnowType()
-
-        let sources = TISSupport.inputSources(bundleID: parentInputSourceID)
-            .sorted(by: TISSupport.disableModesBeforeParent)
-        var disabledCount = 0
-        for source in sources {
-            let id = TISSupport.stringProperty(source, kTISPropertyInputSourceID) ?? "<unknown>"
-            guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled) else {
-                continue
-            }
-            let status = TISDisableInputSource(source)
-            if status == noErr {
-                disabledCount += 1
-            } else {
-                fputs("Warning: TISDisableInputSource(\(id)) returned \(status)\n", stderr)
-            }
-        }
-        if disabledCount > 0 {
-            TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
-        }
-        print("disable.sources=\(sources.count)")
-        print("disable.requests=\(disabledCount)")
-        print("disable.preference.writes=skipped")
-    }
-
-    @discardableResult
-    private static func selectVisibleMode() -> Bool {
-        guard let source = TISSupport.bestSelectionTarget(TISSupport.inputSources(id: activeInputSourceID)) else {
-            inputMethodLogger.warning("Cannot select KnowType because input source is missing")
-            fputs("select.error=input-source-missing\n", stderr)
-            return false
-        }
-        guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled),
-              TISSupport.boolProperty(source, kTISPropertyInputSourceIsSelectCapable) else {
-            inputMethodLogger.warning("Cannot select KnowType because input source is not enabled/select-capable")
-            fputs("select.error=input-source-not-selectable\n", stderr)
-            return false
-        }
-
-        let status = TISSelectInputSource(source)
-        let currentID: String
-        if status == noErr {
-            TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
-            currentID = TISSupport.waitForCurrentInputSourceID(activeInputSourceID, timeout: 2.0) ?? "<unknown>"
-        } else {
-            currentID = TISSupport.currentInputSourceID() ?? "<unknown>"
-        }
-        inputMethodLogger.notice("Selected KnowType input source from app context status=\(status, privacy: .public) current=\(currentID, privacy: .public)")
-        print("select.status=\(status)")
-        print("select.current=\(currentID)")
-        return status == noErr
-    }
-
-    private static func disableLegacyModes() -> Int {
-        switchAwayFromLegacyModeIfNeeded()
-
-        var disabled = 0
-        for modeID in legacyModeInputSourceIDs {
-            for source in TISSupport.inputSources(id: modeID) {
-                guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled) else {
-                    continue
-                }
-                let status = TISDisableInputSource(source)
-                if status == noErr {
-                    disabled += 1
-                } else {
-                    fputs("Warning: TISDisableInputSource(\(modeID)) returned \(status)\n", stderr)
-                }
-            }
-        }
-        if disabled > 0 {
-            TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
-        }
-        return disabled
-    }
-
-    private static func switchAwayFromLegacyModeIfNeeded() {
-        guard let currentID = TISSupport.currentInputSourceID(),
-              legacyModeInputSourceIDs.contains(currentID) else {
-            return
-        }
-        switchAwayFromKnowType()
-    }
-
-    private static func purgeLegacyState(installedBundlePath: String) {
-        let disabled = disableLegacyModes()
-        let unregistered = LSSupport.unregisterStaleLaunchServices(
-            path: installedBundlePath,
-            bundleID: parentInputSourceID,
-            warning: { fputs($0 + "\n", stderr) }
-        )
-        print("purge.legacy.disabled=\(disabled)")
-        print("purge.legacy.preference.writes=skipped")
-        print("purge.active.inputsource.id=\(activeInputSourceID)")
-        print("purge.active.mode.id=\(activeInputSourceID)")
-        print("purge.launchservices.unregistered=\(unregistered)")
-    }
-}
-
 private enum RimeRuntimeSmoke {
+    static let flag = "--knowtype-rime-smoke"
+
+    static func isRequested(in arguments: [String]) -> Bool {
+        arguments.dropFirst().contains(flag)
+    }
+
     static func run() -> Int32 {
         var environment = ProcessInfo.processInfo.environment
         environment["KNOWTYPE_RIME_ENABLED"] = "1"
@@ -390,7 +84,7 @@ final class KnowTypeAppDelegate: NSObject, NSApplicationDelegate {
 
 let arguments = CommandLine.arguments
 let startupExitCode = KnowTypeInputMethodStartupPolicy.run(
-    explicitCommandRequested: TextInputSourceActivation.handlesCommandLine(arguments),
+    explicitCommandRequested: RimeRuntimeSmoke.isRequested(in: arguments),
     serveInputMethod: {
         let application = NSApplication.shared
         let delegate = KnowTypeAppDelegate()
@@ -401,7 +95,7 @@ let startupExitCode = KnowTypeInputMethodStartupPolicy.run(
         }
     },
     runExplicitCommand: {
-        TextInputSourceActivation.handleCommandLineActivation(Bundle.main, arguments: arguments) ?? 1
+        RimeRuntimeSmoke.run()
     }
 )
 if let startupExitCode {

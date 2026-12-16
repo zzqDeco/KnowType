@@ -368,7 +368,7 @@ Local install scripts record recoverable install metadata under the user's
 Application Support directory. `install-state.json` is schema version `1` and
 contains the install time, source (`local-build`, `dmg-dev-preview`,
 `release-zip`, or `bundle`), bundle version/build, optional git commit/tag,
-installed app and prefPane paths, release manifest digest, and the previous
+installed app path, release manifest digest, and the previous
 backup id. It describes install artifacts only; it does not snapshot Rime
 userdb, provider profiles, Keychain secrets, or AI context files.
 Default install and rollback paths do not launch `KnowTypeInputMethodApp`, do
@@ -386,32 +386,31 @@ suppressed merely because the wrapper exists. Accepted learning, feedback, and
 lexical profile stores initialize lazily with zero `flock` or disk I/O on startup;
 steady-state snapshot reads use lock-free `stat`-cached in-memory views and never
 create directories or lock files.
-If the host process is already running, install/rollback must fail before
-replacement instead of killing it, since forced shutdown can flush Rime userdb
-files and would count as a user-data mutation.
+Install builds and validates the incoming bundle before quiescing; install and
+rollback send graceful `SIGTERM` with a short wait to `KnowTypeInputMethodApp`
+and abort rather than sending `KILL` unless `--force-stop-host` is requested.
 
-Install backups live under `Backups/<backup-id>/`. Manifest schema `2` records
-the backup id and creation time plus each included artifact's checksum, bundle
-identifier, short version/build, designated signing requirement, and normalized
-signing identity. PreferencePane fields are explicitly null when no pane is
-included. Rollback validates manifest shape and ID, every recorded field,
-`codesign --verify --deep --strict`, the recorded requirement, and staged-copy
-checksums before replacing the canonical app or pane. Schema `1` backups fail
-closed unless the caller supplies the prominent legacy-only
-`--allow-unverified-backup` override; it never bypasses schema `2` failures.
-Rollback restores only `KnowType.app` and optional `KnowType.prefPane`, then
-refreshes LaunchServices and input-source preferences.
+Install backups live under `Backups/<backup-id>/` as a single `ditto -c -k`
+archive (`KnowType.app.zip`) plus a compact `manifest.json` (`backupID`,
+`version`, `build`, `timestamp`, `source`, `bundleIdentifier`, `appArchive`).
+Backup creation is best-effort so a broken existing `KnowType.app` never blocks
+reinstall or uninstall. Rollback validates the backup manifest, bundle
+structure, and `codesign --verify --deep --strict` before replacing
+`KnowType.app` atomically, then refreshes LaunchServices and input-source
+preferences.
 
-Destructive PreferencePane operations accept only the canonical local
-non-symlink `KnowType.prefPane` with
-`CFBundleIdentifier=com.knowtype.preferencepane`. A same-name foreign bundle
-blocks install, uninstall, explicit rollback, and failed-install recovery.
+`KnowTypePreferencePane` is retired; `install-inputmethod.sh` and
+`uninstall-inputmethod.sh` safely clean up any leftover non-symlink
+`~/Library/PreferencePanes/KnowType.prefPane` whose `CFBundleIdentifier` is
+`com.knowtype.preferencepane`, while warning and leaving foreign or symlinked
+bundles untouched.
 
 `scripts/diagnose-inputmethod.sh --json` is the stable machine-readable
 diagnostic surface for local tooling. It emits top-level `install`, `bundle`,
-`preferencePane`, `rime`, `ai`, `userData`, `backups`, `warnings`, and
-`failures` objects. The JSON output must not contain API keys, user text,
-candidate text, or complete lexicon/userdb contents.
+`rime`, `ai`, `userData`, `backups`, `warnings`, and `failures` objects (and
+exits `1` under `--strict --json` when `failures` is non-empty). The JSON
+output must not contain API keys, user text, candidate text, or complete
+lexicon/userdb contents.
 Install postflight parses that JSON and treats any non-empty `failures` array as
 a warning even when the diagnostic process exits successfully.
 
@@ -1046,12 +1045,9 @@ lookup checks `zh-Hans.lproj` first, then preferred languages, then `en.lproj`.
 Explicit English locale queries still return the English resource path. The
 input-method menu also exposes localized AI continuation, log/support folder
 shortcuts, the Rime user folder, and About. The standalone settings app
-target is a developer preview host, and `KnowType.prefPane` in
-`~/Library/PreferencePanes` is a compatibility fallback rather than the default
-installation path. Default local installs remove stale compatibility panes;
-`--with-prefpane` installs a matching fallback pane when needed. The macOS
-Keyboard/Input Sources page remains the enable/select surface and is not treated
-as a custom settings host.
+target is a developer preview host (`KnowTypePreferencePane` is retired). The
+macOS Keyboard/Input Sources page remains the enable/select surface and is not
+treated as a custom settings host.
 
 ## CLI And Script Contracts
 
@@ -1074,8 +1070,8 @@ registration, and cleanup in KnowType scripts:
   starting the installed input-method host. It also removes KnowType rows from
   HIToolbox `AppleSelectedInputSources` so stale selected preferences do not
   relaunch the host while install tooling refreshes registration state.
-- `inspect-preferences` and compatibility `dedupe-preferences` report
-  duplicate KnowType rows without mutating protected system preference domains.
+- `inspect-preferences` reports duplicate KnowType rows without mutating
+  protected system preference domains.
 - `repair-preferences` rewrites only KnowType rows in protected input-source
   preference arrays as an explicit local development fallback for stale `.Mode`
   cache state, parent-only selected/history rows, or stale selected/history rows.
@@ -1087,14 +1083,14 @@ registration, and cleanup in KnowType scripts:
   repair after helper-local selection is verified and rewrites selected
   preferences to `.Hans`. `--remove-parent-anchor` is reserved for uninstall
   cleanup after the bundle is gone.
-  `--legacy-parent-anchor` is accepted as a deprecated compatibility no-op.
 - `purge-legacy --path ...` disables legacy `.Mode` rows and
   refreshes LaunchServices without starting `KnowTypeInputMethodApp`.
-- `bootstrap --path ... [--select]` registers the installed bundle, enables the
-  parent anchor and visible `.Hans` input mode through TIS APIs, and optionally
-  requests helper-local selection of `.Hans`. Default install/repair
-  registration and preference repair remain helper-only; explicit
-  repair/selection tooling owns user-visible selection.
+- `bootstrap --path ... [--legacy-mode-id ...] [--select]` registers the
+  installed bundle, enables the parent anchor and visible `.Hans` input mode
+  through TIS APIs, disables any passed legacy modes, and optionally requests
+  helper-local selection of `.Hans`. Default install/repair registration and
+  preference repair remain helper-only; explicit repair/selection tooling owns
+  user-visible selection.
 - `register --path ... [--select]` remains a lower-level manual register path
   for debug use.
 - `select [--require-selected]` remains a debug-only helper-local selection path.

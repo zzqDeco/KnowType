@@ -4,27 +4,21 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLIST_BUDDY="/usr/libexec/PlistBuddy"
 source "$ROOT_DIR/scripts/lib/inputsource-ids.sh"
-WITH_PREFPANE=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/smoke-inputmethod-install.sh [--with-prefpane]
+Usage: scripts/smoke-inputmethod-install.sh
 
 Runs deterministic install/profile smoke checks without installing KnowType,
 selecting an input source, or installing a configuration profile.
 
 Options:
-  --with-prefpane  Also build and validate the compatibility KnowType.prefPane.
   -h, --help  Show this help.
 EOF
 }
 
 while (($# > 0)); do
   case "$1" in
-    --with-prefpane)
-      WITH_PREFPANE=1
-      shift
-      ;;
     -h|--help)
       usage
       exit 0
@@ -72,18 +66,6 @@ assert_not_contains() {
 assert_file() {
   local path="$1"
   [[ -f "$path" ]] || die "missing file: $path"
-}
-
-assert_file_any() {
-  local label="$1"
-  shift
-  local path
-  for path in "$@"; do
-    if [[ -f "$path" ]]; then
-      return 0
-    fi
-  done
-  die "missing file for $label; checked: $*"
 }
 
 assert_dir() {
@@ -144,8 +126,10 @@ done < <(find "$ROOT_DIR/scripts" -type f -name '*.sh' | sort)
 install_script_contents="$(cat "$ROOT_DIR/scripts/install-inputmethod.sh")"
 rollback_script_contents="$(cat "$ROOT_DIR/scripts/rollback-inputmethod.sh")"
 uninstall_script_contents="$(cat "$ROOT_DIR/scripts/uninstall-inputmethod.sh")"
+diagnose_script_contents="$(cat "$ROOT_DIR/scripts/diagnose-inputmethod.sh")"
 repair_script_contents="$(cat "$ROOT_DIR/scripts/repair-inputmethod-selection.sh")"
 select_script_contents="$(cat "$ROOT_DIR/scripts/select-inputmethod.sh")"
+install_lib_contents="$(cat "$ROOT_DIR/scripts/lib/inputmethod-installation.sh")"
 
 assert_contains "$install_script_contents" "purge_legacy_best_effort" "install script"
 assert_contains "$install_script_contents" "bootstrap_input_source_best_effort" "install script"
@@ -154,17 +138,17 @@ assert_contains "$install_script_contents" '"$tool" bootstrap' "install script"
 assert_contains "$install_script_contents" "launching the input method host" "install script"
 assert_contains "$install_script_contents" "process shutdown can flush Rime user data" "install script"
 assert_contains "$install_script_contents" "knowtype_input_method_host_is_running" "install script"
-assert_contains "$install_script_contents" "ps -axo command=" "install script"
-assert_contains "$install_script_contents" '*/KnowTypeInputMethodApp\ *' "install script"
-assert_not_contains "$install_script_contents" '${command%% *}' "install script"
+assert_contains "$install_script_contents" "knowtype_replace_local_inputmethod_bundle_atomically" "install script"
+assert_contains "$install_script_contents" "knowtype_remove_stale_preferencepane_if_safe" "install script"
+assert_not_contains "$install_script_contents" "--with-prefpane" "install script"
+assert_not_contains "$install_script_contents" "com.apple.systempreferences" "install script"
 assert_not_contains "$install_script_contents" '"$INSTALLED_EXECUTABLE" --knowtype-install-activate' "install script"
 assert_not_contains "$install_script_contents" '"$INSTALLED_EXECUTABLE" --knowtype-purge-legacy' "install script"
 assert_not_contains "$install_script_contents" "killall KnowTypeInputMethodApp" "install script"
 assert_not_contains "$install_script_contents" "pgrep -x KnowTypeInputMethodApp" "install script"
 assert_not_contains "$install_script_contents" 'open -g "$TARGET_PATH"' "install script"
 assert_contains "$install_script_contents" '--version "$LOCAL_SHORT_VERSION" --build "$LOCAL_BUILD_VERSION"' "install script"
-assert_contains "$install_script_contents" 'knowtype_validate_install_backup_for_restore "$BACKUP_DIR" 0' "install script"
-assert_contains "$install_script_contents" 'knowtype_replace_local_preferencepane_bundle_atomically' "install script"
+assert_contains "$install_script_contents" 'knowtype_validate_install_backup_for_restore "$BACKUP_DIR"' "install script"
 assert_contains "$install_script_contents" 'stop_provider_profile_writer_hosts' "install script"
 assert_contains "$install_script_contents" '"$provider_tool" migrate-provider-profiles' "install script"
 assert_contains "$install_script_contents" '"$provider_tool" rollback-provider-profile-migration' "install script"
@@ -176,6 +160,9 @@ assert_contains "$install_script_contents" 'SOURCE_PROVIDER_STORAGE_GENERATION' 
 assert_contains "$install_script_contents" 'skipped-pre-v2' "install script"
 assert_not_contains "$install_script_contents" 'restore_provider_storage_snapshot' "install script"
 assert_contains "$install_script_contents" 'rollback_provider_storage_after_failed_install' "install script"
+assert_contains "$install_script_contents" 'prepare_source_artifacts
+
+quiesce_before_replace' "install script builds before quiescing"
 assert_contains "$install_script_contents" 'migrate_provider_profiles
 
 launchservices_cleanup_output="$(knowtype_unregister_launchservices_records_except' "install script"
@@ -184,28 +171,38 @@ assert_contains "$rollback_script_contents" "purge_args=(" "rollback script"
 assert_contains "$rollback_script_contents" "bootstrap_args=(" "rollback script"
 assert_contains "$rollback_script_contents" '"$inputsource_tool" "${purge_args[@]}"' "rollback script"
 assert_contains "$rollback_script_contents" '"$inputsource_tool" "${bootstrap_args[@]}"' "rollback script"
-assert_contains "$rollback_script_contents" "process shutdown can flush Rime user data" "rollback script"
+assert_contains "$rollback_script_contents" "knowtype_stop_input_method_host" "rollback script"
 assert_contains "$rollback_script_contents" "knowtype_input_method_host_is_running" "rollback script"
-assert_contains "$rollback_script_contents" "ps -axo command=" "rollback script"
-assert_contains "$rollback_script_contents" '*/KnowTypeInputMethodApp\ *' "rollback script"
-assert_not_contains "$rollback_script_contents" '${command%% *}' "rollback script"
+assert_not_contains "$rollback_script_contents" "com.apple.systempreferences" "rollback script"
+assert_not_contains "$rollback_script_contents" "KnowType.prefPane" "rollback script"
 assert_not_contains "$rollback_script_contents" 'KnowTypeInputMethodApp" --knowtype-purge-legacy' "rollback script"
 assert_not_contains "$rollback_script_contents" "killall KnowTypeInputMethodApp" "rollback script"
 assert_not_contains "$rollback_script_contents" "pgrep -x KnowTypeInputMethodApp" "rollback script"
 assert_not_contains "$rollback_script_contents" 'open -g "$target_path"' "rollback script"
-assert_contains "$rollback_script_contents" "--allow-unverified-backup" "rollback script"
-assert_contains "$rollback_script_contents" 'knowtype_validate_install_backup_for_restore "$backup_dir" "$ALLOW_UNVERIFIED_BACKUP"' "rollback script"
-assert_contains "$rollback_script_contents" 'knowtype_remove_local_preferencepane_bundle_if_safe "$prefpane_path" 0' "rollback script"
+assert_contains "$rollback_script_contents" 'knowtype_validate_install_backup_for_restore "$backup_dir"' "rollback script"
 assert_contains "$rollback_script_contents" '"$provider_tool" downgrade-provider-profiles' "rollback script"
 assert_contains "$rollback_script_contents" '"$provider_tool" migrate-provider-profiles' "rollback script"
 assert_not_contains "$rollback_script_contents" 'KnowTypeInputMethodApp" --knowtype-downgrade-provider-profiles' "rollback script"
 assert_contains "$rollback_script_contents" 'prepare_provider_storage_for_restored_app' "rollback script"
 assert_contains "$rollback_script_contents" 'provider_storage_generation_for_bundle' "rollback script"
-assert_not_contains "$rollback_script_contents" 'rm -rf -- "$prefpane_path"' "rollback script"
 
-assert_contains "$uninstall_script_contents" 'knowtype_require_safe_local_preferencepane_if_present "$PREFPANE_TARGET_PATH"' "uninstall script"
-assert_contains "$uninstall_script_contents" 'knowtype_remove_local_preferencepane_bundle_if_safe "$PREFPANE_TARGET_PATH" "$DRY_RUN"' "uninstall script"
+assert_contains "$uninstall_script_contents" 'knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" "$DRY_RUN"' "uninstall script"
 assert_not_contains "$uninstall_script_contents" 'rm -rf -- "$PREFPANE_TARGET_PATH"' "uninstall script"
+assert_not_contains "$uninstall_script_contents" "com.apple.systempreferences" "uninstall script"
+
+assert_contains "$diagnose_script_contents" "knowtype_input_method_host_is_running" "diagnose script"
+assert_contains "$diagnose_script_contents" "knowtype_launchservices_paths_for_identity" "diagnose script"
+assert_not_contains "$diagnose_script_contents" "pgrep -x KnowTypeInputMethodApp" "diagnose script"
+assert_not_contains "$diagnose_script_contents" "com.apple.systemsettings.menucache" "diagnose script"
+assert_not_contains "$diagnose_script_contents" "bundle.load()" "diagnose script"
+
+assert_contains "$install_lib_contents" "ps -axo command=" "install lib"
+assert_contains "$install_lib_contents" '*/KnowTypeInputMethodApp\ *' "install lib"
+assert_contains "$install_lib_contents" "knowtype_inputsource_tool" "install lib"
+assert_not_contains "$install_lib_contents" "inputsource_tool_path" "install lib"
+assert_not_contains "$install_lib_contents" "com.apple.systemsettings.menucache" "install lib"
+assert_not_contains "$install_lib_contents" "seq 0 9999" "install lib"
+assert_not_contains "$install_lib_contents" "KNOWTYPE_TEST_CORRUPT_STAGED_PREFPANE" "install lib"
 
 assert_contains "$repair_script_contents" '"$INPUTSOURCE_TOOL" purge-legacy' "repair script"
 assert_contains "$repair_script_contents" '"$INPUTSOURCE_TOOL" "${bootstrap_args[@]}"' "repair script"
@@ -226,7 +223,6 @@ assert_not_contains "$select_script_contents" 'KnowTypeInputMethodApp" --knowtyp
 help_scripts=(
   "$ROOT_DIR/scripts/accept-inputmethod-local.sh"
   "$ROOT_DIR/scripts/build-inputmethod-bundle.sh"
-  "$ROOT_DIR/scripts/build-preference-pane.sh"
   "$ROOT_DIR/scripts/create-local-system-policy-profile.sh"
   "$ROOT_DIR/scripts/diagnose-inputmethod.sh"
   "$ROOT_DIR/scripts/install-inputmethod.sh"
@@ -252,18 +248,43 @@ declare -F knowtype_find_local_inputmethod_bundle_paths >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load duplicate discovery helpers"
 declare -F knowtype_remove_local_inputmethod_bundle_if_safe >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load safe removal helpers"
-declare -F knowtype_remove_local_preferencepane_bundle_if_safe >/dev/null ||
-  die "scripts/lib/inputmethod-installation.sh did not load PreferencePane safe removal helpers"
+declare -F knowtype_replace_local_inputmethod_bundle_atomically >/dev/null ||
+  die "scripts/lib/inputmethod-installation.sh did not load atomic bundle replacement helper"
+declare -F knowtype_remove_stale_preferencepane_if_safe >/dev/null ||
+  die "scripts/lib/inputmethod-installation.sh did not load stale PreferencePane cleanup helper"
 declare -F knowtype_validate_install_backup_for_restore >/dev/null ||
-  die "scripts/lib/inputmethod-installation.sh did not load backup integrity helpers"
-declare -F knowtype_clean_preferencepane_caches >/dev/null ||
-  die "scripts/lib/inputmethod-installation.sh did not load PreferencePane cache cleanup helpers"
+  die "scripts/lib/inputmethod-installation.sh did not load backup validation helper"
 declare -F knowtype_legacy_provider_storage_is_compatible >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load legacy provider validation helpers"
 declare -F knowtype_provider_storage_is_pre_v2_compatible >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load provider storage compatibility helpers"
 declare -F knowtype_migrate_provider_storage_for_bundle >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load provider storage migration helpers"
+
+# Verify lsregister awk parser scopes records and preserves colons in paths.
+ls_parsed="$(
+  knowtype_parse_launchservices_paths_for_identity "com.knowtype.inputmethod.KnowType" <<'EOF'
+--------------------------------------------------------------------------------
+bundle id: Other (0x1)
+    path: /Applications/Other.app
+    canonical id: com.other.app
+--------------------------------------------------------------------------------
+plugin id: com.knowtype.inputmethod.KnowType (0x2)
+    path: /Applications/Other.app/Contents/PlugIns/Fake.appex
+    identifier: com.knowtype.inputmethod.KnowType
+--------------------------------------------------------------------------------
+claim id: 0x3
+    identifier: com.knowtype.inputmethod.KnowType
+--------------------------------------------------------------------------------
+bundle id: KnowType (0x4)
+    canonical id: com.knowtype.inputmethod.knowtype
+    identifier: com.knowtype.inputmethod.KnowType (0x123)
+    path: /Volumes/path:/KnowType.app (0x456)
+claim id: 0x5
+    identifier: com.unrelated.claim
+EOF
+)"
+assert_equals "/Volumes/path:/KnowType.app (0x456)" "$ls_parsed" "lsregister awk parser scoping"
 
 legacy_validation_root="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-legacy-provider-validation.XXXXXX")"
 printf '%s\n' '{"schemaVersion":1,"profiles":[]}' >"$legacy_validation_root/valid.json"
@@ -317,48 +338,6 @@ manifest_path="$(knowtype_discover_release_manifest "$manifest_smoke_root/releas
 assert_equals "$manifest_smoke_root/one/release-manifest.json" "$manifest_path" "single release manifest discovery"
 rm -rf "$manifest_smoke_root"
 
-cache_tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-prefpane-cache-smoke.XXXXXX")"
-cache_stale="$cache_tmp_dir/com.apple.systemsettings.menucache"
-cache_clean="$cache_tmp_dir/com.apple.preferencepanes.usercache"
-cache_unrelated="$cache_tmp_dir/com.apple.preferencepanes.unrelated"
-cache_regex_false_positive="$cache_tmp_dir/com.apple.preferencepanes.regex-like"
-printf 'label=KnowType id=com.knowtype.preferencepane path=KnowType.prefPane\n' >"$cache_stale"
-printf 'label=Keyboard id=com.apple.Keyboard-Settings.extension\n' >"$cache_clean"
-printf 'label=KnowType recent search text without prefpane identity\n' >"$cache_unrelated"
-printf 'id=comXknowtypeXpreferencepane path=KnowTypeXprefPane\n' >"$cache_regex_false_positive"
-previous_cache_paths="${KNOWTYPE_PREFPANE_CACHE_PATHS-}"
-export KNOWTYPE_PREFPANE_CACHE_PATHS="$cache_stale:$cache_clean:$cache_unrelated:$cache_regex_false_positive"
-knowtype_preferencepane_cache_has_identity ||
-  die "PreferencePane cache helper did not detect stale KnowType metadata"
-cache_dry_run_output="$(knowtype_clean_preferencepane_caches 1)"
-assert_contains "$cache_dry_run_output" "$cache_stale" "PreferencePane cache dry run output"
-if grep -Fq "$cache_unrelated" <<<"$cache_dry_run_output"; then
-  die "PreferencePane cache dry run treated unrelated KnowType text as stale prefPane metadata"
-fi
-if grep -Fq "$cache_regex_false_positive" <<<"$cache_dry_run_output"; then
-  die "PreferencePane cache dry run treated regex-like text as stale prefPane metadata"
-fi
-assert_file "$cache_stale"
-assert_file "$cache_clean"
-assert_file "$cache_unrelated"
-assert_file "$cache_regex_false_positive"
-knowtype_clean_preferencepane_caches 0 >/dev/null
-[[ ! -e "$cache_stale" ]] ||
-  die "PreferencePane cache helper did not remove stale KnowType cache"
-assert_file "$cache_clean"
-assert_file "$cache_unrelated"
-assert_file "$cache_regex_false_positive"
-if [[ -n "$previous_cache_paths" ]]; then
-  export KNOWTYPE_PREFPANE_CACHE_PATHS="$previous_cache_paths"
-else
-  unset KNOWTYPE_PREFPANE_CACHE_PATHS
-fi
-rm -rf "$cache_tmp_dir"
-
-if grep -Fq 'bundle.load()' "$ROOT_DIR/scripts/diagnose-inputmethod.sh"; then
-  die "diagnostics must not execute PreferencePane bundle code while inspecting install state"
-fi
-
 smoke_short_version="9.8.7"
 smoke_build_version="987"
 bundle_path="$(bash "$ROOT_DIR/scripts/build-inputmethod-bundle.sh" --version "$smoke_short_version" --build "$smoke_build_version")"
@@ -409,16 +388,6 @@ assert_equals "2" \
   "$(plist_read ":KnowTypeProviderProfileStorageGeneration" "$bundle_path/Contents/Info.plist")" \
   "provider profile storage generation"
 
-prefpane_path=""
-if (( WITH_PREFPANE == 1 )); then
-  prefpane_path="$(CODESIGN_IDENTITY=- bash "$ROOT_DIR/scripts/build-preference-pane.sh" --version "$smoke_short_version" --build "$smoke_build_version")"
-  assert_equals "$smoke_short_version" \
-    "$(plist_read ":CFBundleShortVersionString" "$prefpane_path/Contents/Info.plist")" \
-    "PreferencePane short version consistency"
-  assert_equals "$smoke_build_version" \
-    "$(plist_read ":CFBundleVersion" "$prefpane_path/Contents/Info.plist")" \
-    "PreferencePane build version consistency"
-fi
 # Run the Rime runtime check from the repository SwiftPM executable, not the
 # packaged app bundle. macOS may SIGKILL a second IMK app process with the same
 # bundle id while the installed input-method host is already running.
@@ -434,9 +403,6 @@ fake_prefpane_dir="$install_state_tmp/PreferencePanes"
 fake_support_dir="$install_state_tmp/Application Support/KnowType"
 mkdir -p "$fake_input_dir" "$fake_prefpane_dir" "$fake_support_dir"
 cp -R "$bundle_path" "$fake_input_dir/KnowType.app"
-if (( WITH_PREFPANE == 1 )); then
-  cp -R "$prefpane_path" "$fake_prefpane_dir/KnowType.prefPane"
-fi
 
 migration_support_dir="$install_state_tmp/provider-migration"
 mkdir -p "$migration_support_dir"
@@ -480,6 +446,17 @@ payload = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 if payload.get("schemaVersion") != 1 or "revision" in payload:
     raise SystemExit("provider downgrade did not produce a pre-v2-compatible payload")
 PY
+
+# Verify default build-mode dry run accurately reads generation 2 from repo Info.plist.
+build_dry_run_output="$(
+  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
+  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run
+)"
+assert_contains "$build_dry_run_output" "Source mode: local-build" "build dry run output"
+assert_contains "$build_dry_run_output" "migrate provider profiles to providers.v2.json" "build dry run output"
+assert_not_contains "$build_dry_run_output" "source app is pre-v2" "build dry run output"
 
 install_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
@@ -579,23 +556,20 @@ packaged_dmg_dry_run_output="$(
 assert_contains "$packaged_dmg_dry_run_output" "Source mode: dmg-dev-preview" "packaged DMG install dry run output"
 assert_not_contains "$packaged_dmg_dry_run_output" "local build short version is missing" "packaged DMG install dry run output"
 
-if (( WITH_PREFPANE == 1 )); then
-  staged_failure_source="$install_state_tmp/staged-failure-source/KnowType.prefPane"
-  mkdir -p "$(dirname "$staged_failure_source")"
-  cp -R "$prefpane_path" "$staged_failure_source"
-  "$PLIST_BUDDY" -c "Set :CFBundleShortVersionString 9.9.9-stage-failure" \
-    "$staged_failure_source/Contents/Info.plist"
-  if KNOWTYPE_TEST_CORRUPT_STAGED_PREFPANE=1 \
-    knowtype_replace_local_preferencepane_bundle_atomically \
-      "$staged_failure_source" \
-      "$fake_prefpane_dir/KnowType.prefPane" \
-      0 >/dev/null 2>&1; then
-    die "atomic PreferencePane replacement accepted an invalid staged copy"
-  fi
-  assert_equals "$smoke_short_version" \
-    "$(plist_read ":CFBundleShortVersionString" "$fake_prefpane_dir/KnowType.prefPane/Contents/Info.plist")" \
-    "failed staged PreferencePane replacement preserved current pane"
+# Atomic KnowType.app replacement preserves existing app if incoming validation fails.
+atomic_target_dir="$install_state_tmp/atomic-target"
+mkdir -p "$atomic_target_dir"
+cp -R "$bundle_path" "$atomic_target_dir/KnowType.app"
+bad_incoming="$install_state_tmp/BadIncoming.app"
+cp -R "$bundle_path" "$bad_incoming"
+rm -f "$bad_incoming/Contents/MacOS/KnowTypeInputMethodApp"
+if knowtype_replace_local_inputmethod_bundle_atomically "$bad_incoming" "$atomic_target_dir/KnowType.app" 0 >/dev/null 2>&1; then
+  die "atomic replacement accepted an invalid incoming bundle"
 fi
+assert_file "$atomic_target_dir/KnowType.app/Contents/MacOS/KnowTypeInputMethodApp"
+knowtype_replace_local_inputmethod_bundle_atomically "$bundle_path" "$atomic_target_dir/KnowType.app" 1
+assert_file "$atomic_target_dir/KnowType.app/Contents/MacOS/KnowTypeInputMethodApp"
+rm -rf "$atomic_target_dir" "$bad_incoming"
 
 assert_equals "0.2.0+build-bad-value" \
   "$(knowtype_sanitize_backup_component "0.2.0+build bad/value")" \
@@ -606,40 +580,39 @@ if knowtype_is_valid_backup_id "../../outside"; then
   die "traversal backup ID unexpectedly validated"
 fi
 
+# Best-effort backup: broken-signature existing bundle warns and skips backup instead of blocking recovery.
 broken_backup_app="$install_state_tmp/BrokenSignature.app"
 cp -R "$fake_input_dir/KnowType.app" "$broken_backup_app"
-printf '\n# break signature before backup preflight\n' >>"$broken_backup_app/Contents/Resources/rime-data/pinyin_simp.schema.yaml"
+printf '\n# break signature before backup\n' >>"$broken_backup_app/Contents/Resources/rime-data/pinyin_simp.schema.yaml"
 KNOWTYPE_CREATED_BACKUP_ID="stale-backup-id"
 KNOWTYPE_CREATED_BACKUP_DIR="/tmp/stale-backup-dir"
-if KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-   KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-     knowtype_create_install_backup "$broken_backup_app" "$fake_prefpane_dir/KnowType.prefPane" 0 5 >/dev/null 2>&1; then
-  die "install backup helper accepted a bundle with a broken signature"
-fi
-assert_equals "" "$KNOWTYPE_CREATED_BACKUP_ID" "failed backup preflight cleared KNOWTYPE_CREATED_BACKUP_ID"
-assert_equals "" "$KNOWTYPE_CREATED_BACKUP_DIR" "failed backup preflight cleared KNOWTYPE_CREATED_BACKUP_DIR"
+broken_backup_warn="$(
+  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+    knowtype_create_install_backup "$broken_backup_app" 0 5 2>&1
+)"
+assert_contains "$broken_backup_warn" "failed codesign verification; skipping backup" "broken bundle best-effort backup warning"
+KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  knowtype_create_install_backup "$broken_backup_app" 0 5 >/dev/null 2>&1
+assert_equals "" "$KNOWTYPE_CREATED_BACKUP_ID" "skipped backup cleared KNOWTYPE_CREATED_BACKUP_ID"
+assert_equals "" "$KNOWTYPE_CREATED_BACKUP_DIR" "skipped backup cleared KNOWTYPE_CREATED_BACKUP_DIR"
 rm -rf "$broken_backup_app"
 
+# Lightweight single-ditto backup with compact manifest.json.
 KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
 KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-  knowtype_create_install_backup "$fake_input_dir/KnowType.app" "$fake_prefpane_dir/KnowType.prefPane" 0 5 >/dev/null
+  knowtype_create_install_backup "$fake_input_dir/KnowType.app" 0 5 >/dev/null
 backup_id="$KNOWTYPE_CREATED_BACKUP_ID"
 [[ -n "$backup_id" ]] || die "install backup helper did not record a backup id"
 assert_file "$fake_support_dir/Backups/$backup_id/manifest.json"
 assert_file "$fake_support_dir/Backups/$backup_id/KnowType.app.zip"
 [[ ! -e "$fake_support_dir/Backups/$backup_id/KnowType.app" ]] ||
   die "install backup left unpacked KnowType.app directory inside Backups: $backup_id"
-if (( WITH_PREFPANE == 1 )); then
-  assert_file "$fake_support_dir/Backups/$backup_id/KnowType.prefPane.zip"
-  [[ ! -e "$fake_support_dir/Backups/$backup_id/KnowType.prefPane" ]] ||
-    die "install backup left unpacked KnowType.prefPane directory inside Backups: $backup_id"
-fi
+
 KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
 KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-  knowtype_create_install_backup "$fake_input_dir/KnowType.app" "$fake_prefpane_dir/KnowType.prefPane" 0 5 >/dev/null
+  knowtype_create_install_backup "$fake_input_dir/KnowType.app" 0 5 >/dev/null
 second_backup_id="$KNOWTYPE_CREATED_BACKUP_ID"
 [[ -n "$second_backup_id" ]] || die "second install backup helper did not record a backup id"
 if [[ "$second_backup_id" == "$backup_id" ]]; then
@@ -653,58 +626,26 @@ latest_backup_dir="$(
     knowtype_latest_backup_dir
 )"
 assert_equals "$second_backup_id" "$(basename "$latest_backup_dir")" "latest backup id"
-backup_manifest_id="$(
-  KNOWTYPE_BACKUP_MANIFEST_PATH="$fake_support_dir/Backups/$backup_id/manifest.json" "$KNOWTYPE_PYTHON3" - <<'PY'
-import json, os
-with open(os.environ["KNOWTYPE_BACKUP_MANIFEST_PATH"], encoding="utf-8") as handle:
-    print(json.load(handle)["backupID"])
-PY
-)"
-assert_equals "$backup_id" "$backup_manifest_id" "backup manifest id"
+
 backup_manifest_path="$fake_support_dir/Backups/$backup_id/manifest.json"
-assert_equals "2" "$(knowtype_backup_manifest_schema_version "$backup_manifest_path")" "backup manifest schema"
+assert_equals "$backup_id" "$(knowtype_backup_manifest_field "$backup_manifest_path" "backupID")" "backup manifest id"
 assert_equals "com.knowtype.inputmethod.KnowType" \
-  "$(knowtype_backup_manifest_field "$backup_manifest_path" "appBundleIdentifier")" \
+  "$(knowtype_backup_manifest_field "$backup_manifest_path" "bundleIdentifier")" \
   "backup app bundle identifier"
 assert_equals "$smoke_short_version" \
-  "$(knowtype_backup_manifest_field "$backup_manifest_path" "appShortVersion")" \
-  "backup app short version"
+  "$(knowtype_backup_manifest_field "$backup_manifest_path" "version")" \
+  "backup app version"
 assert_equals "$smoke_build_version" \
-  "$(knowtype_backup_manifest_field "$backup_manifest_path" "appBuildVersion")" \
-  "backup app build version"
-[[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "appChecksum")" ]] ||
-  die "backup manifest app checksum is missing"
-[[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "appSigningRequirement")" ]] ||
-  die "backup manifest app signing requirement is missing"
-[[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "appSigningIdentity")" ]] ||
-  die "backup manifest app signing identity is missing"
-if (( WITH_PREFPANE == 1 )); then
-  assert_equals "true" \
-    "$(knowtype_backup_manifest_field "$backup_manifest_path" "includedPrefPane")" \
-    "backup included PreferencePane"
-  assert_equals "com.knowtype.preferencepane" \
-    "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneBundleIdentifier")" \
-    "backup PreferencePane bundle identifier"
-  assert_equals "$smoke_short_version" \
-    "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneShortVersion")" \
-    "backup PreferencePane short version"
-  assert_equals "$smoke_build_version" \
-    "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneBuildVersion")" \
-    "backup PreferencePane build version"
-  [[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneChecksum")" ]] ||
-    die "backup manifest PreferencePane checksum is missing"
-  [[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneSigningRequirement")" ]] ||
-    die "backup manifest PreferencePane signing requirement is missing"
-  [[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneSigningIdentity")" ]] ||
-    die "backup manifest PreferencePane signing identity is missing"
-else
-  assert_equals "false" \
-    "$(knowtype_backup_manifest_field "$backup_manifest_path" "includedPrefPane")" \
-    "backup excluded PreferencePane"
-  assert_equals "" \
-    "$(knowtype_backup_manifest_field "$backup_manifest_path" "prefPaneChecksum")" \
-    "backup absent PreferencePane checksum"
-fi
+  "$(knowtype_backup_manifest_field "$backup_manifest_path" "build")" \
+  "backup app build"
+assert_equals "KnowType.app.zip" \
+  "$(knowtype_backup_manifest_field "$backup_manifest_path" "appArchive")" \
+  "backup app archive"
+[[ -n "$(knowtype_backup_manifest_field "$backup_manifest_path" "timestamp")" ]] ||
+  die "backup manifest timestamp is missing"
+assert_equals "$fake_input_dir/KnowType.app" \
+  "$(knowtype_backup_manifest_field "$backup_manifest_path" "source")" \
+  "backup source path"
 
 rollback_list_output="$(
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
@@ -715,22 +656,21 @@ assert_not_contains "$rollback_list_output" "zzzz-unmanaged" "rollback list outp
 
 rollback_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$backup_id" --dry-run
 )"
 assert_contains "$rollback_dry_run_output" "KnowType rollback dry run" "rollback dry run output"
 assert_contains "$rollback_dry_run_output" "$backup_id" "rollback dry run output"
-assert_contains "$rollback_dry_run_output" "Backup integrity: verified-schema-2" "rollback dry run output"
+assert_contains "$rollback_dry_run_output" "Backup integrity: verified" "rollback dry run output"
 assert_contains "$rollback_dry_run_output" "supports provider storage generation 2" "rollback dry run output"
 rollback_latest_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --latest --dry-run
 )"
 assert_contains "$rollback_latest_dry_run_output" "$second_backup_id" "rollback latest dry run output"
 
+# Tampered backup archive fails codesign verification during rollback preflight.
 tampered_extract_dir="$install_state_tmp/tampered-backup-extract"
 mkdir -p "$tampered_extract_dir"
 "$KNOWTYPE_DITTO" -x -k "$fake_support_dir/Backups/$backup_id/KnowType.app.zip" "$tampered_extract_dir"
@@ -740,135 +680,40 @@ knowtype_archive_bundle_to_zip "$tampered_extract_dir/KnowType.app" "$fake_suppo
 rm -rf "$tampered_extract_dir"
 if tampered_rollback_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
     bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$backup_id" --dry-run 2>&1
 )"; then
-  die "rollback accepted a checksum-tampered schema-v2 backup"
+  die "rollback accepted a signature-tampered backup"
 fi
-assert_contains "$tampered_rollback_output" "backup integrity mismatch for app checksum" "tampered backup rollback output"
-if tampered_override_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$backup_id" --dry-run --allow-unverified-backup 2>&1
-)"; then
-  die "legacy override bypassed a schema-v2 checksum mismatch"
-fi
-assert_contains "$tampered_override_output" "backup integrity mismatch for app checksum" "schema-v2 override rejection output"
+assert_contains "$tampered_rollback_output" "codesign --verify --deep --strict failed" "tampered backup rollback output"
 
-signature_tampered_backup_id="20260524T020000Z-0000-signature-tampered-1"
-signature_tampered_backup_dir="$fake_support_dir/Backups/$signature_tampered_backup_id"
-cp -R "$fake_support_dir/Backups/$second_backup_id" "$signature_tampered_backup_dir"
-signature_tampered_extract_dir="$install_state_tmp/signature-tampered-extract"
-mkdir -p "$signature_tampered_extract_dir"
-"$KNOWTYPE_DITTO" -x -k "$signature_tampered_backup_dir/KnowType.app.zip" "$signature_tampered_extract_dir"
-signature_tampered_file="$signature_tampered_extract_dir/KnowType.app/Contents/Resources/rime-data/pinyin_simp.schema.yaml"
-printf '\n# signature tamper with refreshed manifest checksum\n' >>"$signature_tampered_file"
-knowtype_archive_bundle_to_zip "$signature_tampered_extract_dir/KnowType.app" "$signature_tampered_backup_dir/KnowType.app.zip"
-signature_tampered_verify_dir="$install_state_tmp/signature-tampered-verify"
-mkdir -p "$signature_tampered_verify_dir"
-"$KNOWTYPE_DITTO" -x -k "$signature_tampered_backup_dir/KnowType.app.zip" "$signature_tampered_verify_dir"
-signature_tampered_checksum="$(knowtype_path_checksum "$signature_tampered_verify_dir/KnowType.app")"
-rm -rf "$signature_tampered_extract_dir" "$signature_tampered_verify_dir"
-KNOWTYPE_BACKUP_MANIFEST_PATH="$signature_tampered_backup_dir/manifest.json" \
-KNOWTYPE_BACKUP_ID_VALUE="$signature_tampered_backup_id" \
-KNOWTYPE_BACKUP_CHECKSUM_VALUE="$signature_tampered_checksum" \
-  "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-
-path = os.environ["KNOWTYPE_BACKUP_MANIFEST_PATH"]
-with open(path, encoding="utf-8") as handle:
-    manifest = json.load(handle)
-manifest["backupID"] = os.environ["KNOWTYPE_BACKUP_ID_VALUE"]
-manifest["appChecksum"] = os.environ["KNOWTYPE_BACKUP_CHECKSUM_VALUE"]
-manifest["restoreCommand"] = f"./scripts/rollback-inputmethod.sh --to {manifest['backupID']}"
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(manifest, handle, ensure_ascii=False, indent=2, sort_keys=True)
-    handle.write("\n")
-PY
-if signature_tampered_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$signature_tampered_backup_id" --dry-run 2>&1
-)"; then
-  die "rollback accepted a signature-tampered schema-v2 backup"
-fi
-assert_contains "$signature_tampered_output" "codesign --verify --deep --strict failed" "signature-tampered backup rollback output"
-
-unpacked_v2_backup_id="20260524T025000Z-0000-unpacked-v2-1"
-unpacked_v2_backup_dir="$fake_support_dir/Backups/$unpacked_v2_backup_id"
-mkdir -p "$unpacked_v2_backup_dir"
-"$KNOWTYPE_DITTO" -x -k "$fake_support_dir/Backups/$second_backup_id/KnowType.app.zip" "$unpacked_v2_backup_dir"
-if [[ -f "$fake_support_dir/Backups/$second_backup_id/KnowType.prefPane.zip" ]]; then
-  "$KNOWTYPE_DITTO" -x -k "$fake_support_dir/Backups/$second_backup_id/KnowType.prefPane.zip" "$unpacked_v2_backup_dir"
-fi
-rm -rf "$unpacked_v2_backup_dir/__MACOSX"
-KNOWTYPE_BACKUP_MANIFEST_SRC="$fake_support_dir/Backups/$second_backup_id/manifest.json" \
-KNOWTYPE_BACKUP_MANIFEST_DST="$unpacked_v2_backup_dir/manifest.json" \
-KNOWTYPE_BACKUP_ID_VALUE="$unpacked_v2_backup_id" \
-  "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-
-with open(os.environ["KNOWTYPE_BACKUP_MANIFEST_SRC"], encoding="utf-8") as handle:
-    manifest = json.load(handle)
-manifest["backupID"] = os.environ["KNOWTYPE_BACKUP_ID_VALUE"]
-manifest["restoreCommand"] = f"./scripts/rollback-inputmethod.sh --to {manifest['backupID']}"
-with open(os.environ["KNOWTYPE_BACKUP_MANIFEST_DST"], "w", encoding="utf-8") as handle:
-    json.dump(manifest, handle, ensure_ascii=False, indent=2, sort_keys=True)
-    handle.write("\n")
-PY
-KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-  knowtype_archive_legacy_unpacked_backups 0 >/dev/null
-assert_file "$unpacked_v2_backup_dir/KnowType.app.zip"
-[[ ! -e "$unpacked_v2_backup_dir/KnowType.app" ]] ||
-  die "legacy unpacked backup migration left KnowType.app directory behind"
-migrated_v2_dry_run_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$unpacked_v2_backup_id" --dry-run
-)"
-assert_contains "$migrated_v2_dry_run_output" "Backup integrity: verified-schema-2" "migrated unpacked backup dry run output"
-
-legacy_backup_id="20260524T030000Z-0000-legacy-1"
-legacy_backup_dir="$fake_support_dir/Backups/$legacy_backup_id"
-mkdir -p "$legacy_backup_dir"
-"$KNOWTYPE_DITTO" -x -k "$fake_support_dir/Backups/$second_backup_id/KnowType.app.zip" "$legacy_backup_dir"
-rm -rf "$legacy_backup_dir/__MACOSX"
-cat >"$legacy_backup_dir/manifest.json" <<EOF
+# Legacy unpacked backup directory is archived cleanly and stays restorable.
+unpacked_backup_id="20260524T025000Z-0000-unpacked-1"
+unpacked_backup_dir="$fake_support_dir/Backups/$unpacked_backup_id"
+mkdir -p "$unpacked_backup_dir"
+"$KNOWTYPE_DITTO" -x -k "$fake_support_dir/Backups/$second_backup_id/KnowType.app.zip" "$unpacked_backup_dir"
+rm -rf "$unpacked_backup_dir/__MACOSX"
+cat >"$unpacked_backup_dir/manifest.json" <<EOF
 {
-  "schemaVersion": 1,
-  "backupID": "$legacy_backup_id",
-  "createdAt": "2026-05-24T03:00:00Z",
+  "schemaVersion": 2,
+  "backupID": "$unpacked_backup_id",
+  "createdAt": "2026-05-24T02:50:00Z",
   "sourceVersion": "$smoke_short_version",
   "sourceBuild": "$smoke_build_version",
-  "bundleIdentifier": "com.knowtype.inputmethod.KnowType",
-  "appChecksum": "legacy-checksum",
-  "includedPrefPane": false,
-  "restoreCommand": "./scripts/rollback-inputmethod.sh --to $legacy_backup_id"
+  "bundleIdentifier": "com.knowtype.inputmethod.KnowType"
 }
 EOF
-if legacy_rejected_output="$(
+KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  knowtype_archive_legacy_unpacked_backups 0 >/dev/null
+assert_file "$unpacked_backup_dir/KnowType.app.zip"
+[[ ! -e "$unpacked_backup_dir/KnowType.app" ]] ||
+  die "legacy unpacked backup migration left KnowType.app directory behind"
+migrated_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$legacy_backup_id" --dry-run 2>&1
-)"; then
-  die "rollback accepted a legacy backup without the explicit override"
-fi
-assert_contains "$legacy_rejected_output" "legacy backup manifest lacks required integrity metadata" "legacy backup rejection output"
-legacy_override_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$legacy_backup_id" --dry-run --allow-unverified-backup 2>&1
+    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$unpacked_backup_id" --dry-run
 )"
-assert_contains "$legacy_override_output" "WARNING: ALLOWING AN UNVERIFIED LEGACY BACKUP" "legacy override warning"
-assert_contains "$legacy_override_output" "UNVERIFIED LEGACY OVERRIDE: ENABLED" "legacy override dry-run output"
+assert_contains "$migrated_dry_run_output" "Backup integrity: verified" "migrated unpacked backup dry run output"
 
 if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "../../outside" --dry-run >/dev/null 2>&1; then
@@ -879,14 +724,15 @@ missing_backup_output="$(
     bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "missing-backup" --dry-run 2>&1 || true
 )"
 assert_contains "$missing_backup_output" "requested KnowType backup was not found" "rollback missing backup output"
+
 corrupt_backup_id="20260524T010000Z-0000-corrupt-1"
 corrupt_backup_dir="$fake_support_dir/Backups/$corrupt_backup_id"
 mkdir -p "$corrupt_backup_dir/KnowType.app/Contents"
 cp "$fake_input_dir/KnowType.app/Contents/Info.plist" "$corrupt_backup_dir/KnowType.app/Contents/Info.plist"
-printf '{"schemaVersion":1,"backupID":"%s"}\n' "$corrupt_backup_id" >"$corrupt_backup_dir/manifest.json"
+printf '{"backupID":"%s"}\n' "$corrupt_backup_id" >"$corrupt_backup_dir/manifest.json"
 corrupt_rollback_output="$(
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$corrupt_backup_id" --dry-run --allow-unverified-backup 2>&1 || true
+    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$corrupt_backup_id" --dry-run 2>&1 || true
 )"
 assert_contains "$corrupt_rollback_output" "input-method executable is missing" "rollback corrupt backup output"
 
@@ -910,106 +756,67 @@ uninstall_purge_dry_run_output="$(
 assert_not_contains "$uninstall_purge_dry_run_output" "Would create install backup" "uninstall purge dry run output"
 assert_contains "$uninstall_purge_dry_run_output" "Would delete KnowType install backups" "uninstall purge dry run output"
 
-foreign_root="$install_state_tmp/foreign-prefpane"
-foreign_input_dir="$foreign_root/Input Methods"
-foreign_prefpane_dir="$foreign_root/PreferencePanes"
-mkdir -p "$foreign_input_dir" "$foreign_prefpane_dir/KnowType.prefPane/Contents"
-cp -R "$bundle_path" "$foreign_input_dir/KnowType.app"
-cp "$ROOT_DIR/Resources/PreferencePane/Info.plist" "$foreign_prefpane_dir/KnowType.prefPane/Contents/Info.plist"
-"$PLIST_BUDDY" -c "Set :CFBundleIdentifier com.example.foreign.preferencepane" \
-  "$foreign_prefpane_dir/KnowType.prefPane/Contents/Info.plist"
+# Safe leftover retired KnowType.prefPane cleanup: removes genuine stale KnowType.prefPane,
+# skips foreign or symlinked PreferencePanes without touching them.
+stale_prefpane="$fake_prefpane_dir/KnowType.prefPane"
+mkdir -p "$stale_prefpane/Contents"
+cat >"$stale_prefpane/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.knowtype.preferencepane</string>
+</dict>
+</plist>
+EOF
+stale_dry_run="$(knowtype_remove_stale_preferencepane_if_safe "$stale_prefpane" 1)"
+assert_contains "$stale_dry_run" "Would remove stale retired KnowType.prefPane" "stale prefPane dry run"
+assert_dir "$stale_prefpane"
+knowtype_remove_stale_preferencepane_if_safe "$stale_prefpane" 0 >/dev/null
+[[ ! -e "$stale_prefpane" ]] || die "stale retired KnowType.prefPane was not removed"
 
-if foreign_install_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$foreign_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$foreign_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run --from-bundle "$bundle_path" --no-backup 2>&1
-)"; then
-  die "install dry run accepted a foreign same-name PreferencePane"
-fi
-assert_contains "$foreign_install_output" "foreign or unsafe same-name PreferencePane" "foreign PreferencePane install output"
-
-if foreign_uninstall_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$foreign_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$foreign_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/uninstall-inputmethod.sh" --dry-run --no-backup 2>&1
-)"; then
-  die "uninstall dry run accepted a foreign same-name PreferencePane"
-fi
-assert_contains "$foreign_uninstall_output" "foreign or unsafe same-name PreferencePane" "foreign PreferencePane uninstall output"
-
-if foreign_rollback_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$foreign_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$foreign_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/rollback-inputmethod.sh" --to "$second_backup_id" --dry-run 2>&1
-)"; then
-  die "rollback dry run accepted a foreign same-name PreferencePane"
-fi
-assert_contains "$foreign_rollback_output" "foreign or unsafe same-name PreferencePane" "foreign PreferencePane rollback output"
+foreign_prefpane="$fake_prefpane_dir/KnowType.prefPane"
+mkdir -p "$foreign_prefpane/Contents"
+cat >"$foreign_prefpane/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.foreign.preferencepane</string>
+</dict>
+</plist>
+EOF
+foreign_warn="$(knowtype_remove_stale_preferencepane_if_safe "$foreign_prefpane" 0 2>&1)"
+assert_contains "$foreign_warn" "skipping foreign PreferencePane" "foreign prefPane warning"
 assert_equals "com.example.foreign.preferencepane" \
-  "$(plist_read ":CFBundleIdentifier" "$foreign_prefpane_dir/KnowType.prefPane/Contents/Info.plist")" \
+  "$(plist_read ":CFBundleIdentifier" "$foreign_prefpane/Contents/Info.plist")" \
   "foreign PreferencePane remained unchanged"
+rm -rf "$foreign_prefpane"
 
-symlink_prefpane_root="$install_state_tmp/symlink-prefpane-target"
-mkdir -p "$symlink_prefpane_root/actual"
-ln -s "$symlink_prefpane_root/actual" "$symlink_prefpane_root/linked"
-if symlink_target_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$foreign_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$symlink_prefpane_root/linked" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run --from-bundle "$bundle_path" --no-backup 2>&1
-)"; then
-  die "install dry run accepted a symlinked PreferencePane target directory"
-fi
-assert_contains "$symlink_target_output" "unsafe PreferencePane target path" "symlinked PreferencePane target output"
+symlink_target="$install_state_tmp/symlink-target-pane"
+mkdir -p "$symlink_target/Contents"
+cp "$bundle_path/Contents/Info.plist" "$symlink_target/Contents/Info.plist"
+ln -s "$symlink_target" "$fake_prefpane_dir/KnowType.prefPane"
+symlink_warn="$(knowtype_remove_stale_preferencepane_if_safe "$fake_prefpane_dir/KnowType.prefPane" 0 2>&1)"
+assert_contains "$symlink_warn" "skipping foreign or symlinked PreferencePane" "symlink prefPane warning"
+[[ -L "$fake_prefpane_dir/KnowType.prefPane" ]] || die "symlinked PreferencePane was unexpectedly removed"
 
 diagnose_json_output="$(
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-  bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --json --path "$fake_input_dir/KnowType.app"
+  bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --strict --json --path "$fake_input_dir/KnowType.app"
 )"
 assert_contains "$diagnose_json_output" '"schemaVersion": 1' "diagnostics json output"
 assert_contains "$diagnose_json_output" '"backups"' "diagnostics json output"
-rm -rf "$install_state_tmp"
+assert_not_contains "$diagnose_json_output" '"preferencePane"' "diagnostics json output"
 
-if (( WITH_PREFPANE == 1 )); then
-  assert_equals "$ROOT_DIR/dist/KnowType.prefPane" "$prefpane_path" "PreferencePane path"
-  assert_dir "$prefpane_path"
-  assert_file "$prefpane_path/Contents/Info.plist"
-  assert_file "$prefpane_path/Contents/MacOS/KnowTypePreferencePane"
-  assert_file "$prefpane_path/Contents/Frameworks/libKnowTypePreferencePane.dylib"
-  assert_dir "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
-  assert_file_any "zh-Hans settings localization" \
-    "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/zh-Hans.lproj/Localizable.strings" \
-    "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/zh-hans.lproj/Localizable.strings" \
-    "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/Contents/Resources/zh-Hans.lproj/Localizable.strings" \
-    "$prefpane_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle/Contents/Resources/zh-hans.lproj/Localizable.strings"
-  [[ -x "$prefpane_path/Contents/MacOS/KnowTypePreferencePane" ]] ||
-    die "PreferencePane executable is not executable"
-  if command -v otool >/dev/null 2>&1; then
-    otool -hv "$prefpane_path/Contents/MacOS/KnowTypePreferencePane" | grep -q "BUNDLE" ||
-      die "PreferencePane executable is not an MH_BUNDLE"
-    otool -L "$prefpane_path/Contents/MacOS/KnowTypePreferencePane" | grep -q "@rpath/libKnowTypePreferencePane.dylib" ||
-      die "PreferencePane executable does not load the SwiftPM preference pane library"
-    otool -l "$prefpane_path/Contents/MacOS/KnowTypePreferencePane" | grep -Fq "minos 13.0" ||
-      die "PreferencePane executable does not target macOS 13.0 (minos 13.0)"
-  fi
-  principal_class="$(
-    PREFPANE_PATH="$prefpane_path" swift -e 'import Foundation; let path = ProcessInfo.processInfo.environment["PREFPANE_PATH"]!; guard let bundle = Bundle(url: URL(fileURLWithPath: path)), bundle.load() else { fatalError("PreferencePane bundle did not load") }; print(String(describing: bundle.principalClass))'
-  )"
-  [[ "$principal_class" == *"KnowTypePreferencePane"* ]] ||
-    die "PreferencePane principal class did not resolve"
-  assert_equals "com.knowtype.preferencepane" \
-    "$(plist_read ":CFBundleIdentifier" "$prefpane_path/Contents/Info.plist")" \
-    "PreferencePane CFBundleIdentifier"
-  assert_equals "KnowTypePreferencePane" \
-    "$(plist_read ":CFBundleExecutable" "$prefpane_path/Contents/Info.plist")" \
-    "PreferencePane CFBundleExecutable"
-  assert_equals "KnowTypePreferencePane" \
-    "$(plist_read ":NSPrincipalClass" "$prefpane_path/Contents/Info.plist")" \
-    "PreferencePane NSPrincipalClass"
+if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --strict --json --path "$install_state_tmp/Missing.app" >/dev/null 2>&1; then
+  die "diagnose-inputmethod.sh --strict --json exited 0 when bundle was missing"
 fi
+
+rm -rf "$install_state_tmp"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-profile-smoke.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
