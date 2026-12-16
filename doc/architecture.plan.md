@@ -164,128 +164,73 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
 - `AIRecommendationRuntime` builds real-time recommendation requests from raw input, optional user-confirmed `lockedPrefix`, app context, `ENV.md`, `CORRECTION.md`, and optional `LEXICAL_PROFILE.md`. Current-page Rime candidates are not sent to AI and do not become locked prefixes. Raw-input-only requests can trigger after three visible characters; confirmed locked prefixes keep the stricter two-Han-or-six-visible-character threshold.
 - One process-wide `AIContextMemoryRuntime` records committed typing events and
   periodically summarizes them into the generated section of
-  `~/.knowtype/ENV.md`. Its snapshot claim, ENV update, and archive commit are
-  serialized so later appends remain pending and stale provider generations
-  cannot persist results; registry-backed claim creation starts inside the same
-  final current-lease guard as ENV and archive persistence. Registry-backed
-  recording requires a usable provider lease before appending, so events entered
-  while a provider is missing or disabled are not retained for a later provider.
-  A path-shared inventory makes ordinary append and scheduling decisions
-  constant-cost after the first scan and keeps the oldest retained event
-  timestamp as the pending-age anchor. Pending data is capped at 500 events/1
-  MiB, digest claims at 50 events/48 KiB, and a same-generation background
-  cooldown returns before digest snapshot decoding. Local `ENV.md` or file
-  commit failures never pollute provider gate cooldowns. Production digest eligibility requires either
-  50 pending events or a 24-hour pending age, at least 6 hours since the last
-  successful digest, and fewer than four successful digests in the preceding
-  rolling 24 hours. Successful timestamps and the next deadline are stored in
-  the existing privacy-safe schedule file, so restart does not reset the
-  budget. Schedule loading keeps the storage-bounded history sorted and exactly
-  deduplicated without applying the startup clock's rolling-window cutoff.
-  Eligibility checks normalize a temporary copy, so stale anchors do not block
-  forward-clock work while supported completion-time rollback can re-evaluate
-  every loaded anchor. A live provider success samples wall time inside the
-  final current-generation persistence operation, after provider completion and
-  all registry generation/revision waits. The completion sample is the success
-  anchor unless clock rollback requires the prior anchor's smallest
-  representable successor; that monotonic value must remain inside the existing
-  future-anchor bound. Completion-relative history normalization includes the
-  actor's prior last-success anchor only while it remains inside the
-  completion-relative rolling window and future bound, then sorts and
-  deduplicates it. A prior anchor
-  within the schedule's `<1 ms` semantic tolerance of the retained history's
-  latest entry represents that same prior success and does not consume another
-  slot; other anchors, including the current success, retain exact identity.
-  After the current success anchor is included, live success and completed-claim
-  recovery keep only the newest runtime-budget slots, including that anchor. The
-  same final anchor drives the receipt, history, last-success state, recovery
-  pending-tail bound/fallback, and persisted/in-memory deadline, so request
-  latency cannot consume the next 6-hour or rolling-budget window. If the prior
-  anchor already equals the completion sample's upper bound, the commit fails
-  before claim, ENV, archive, receipt, or schedule-success mutation; pending data
-  and the existing budget remain intact for the local commit-failure cooldown path. A
-  successful prefix with a pending tail waits for the next 6-hour window instead
-  of starting a catch-up request. A single actor-owned deadline
-  task sleeps to the real batch-age, cadence, provider-cooldown, or
-  shared-gate-availability deadline (clamped to the gate's 30-minute maximum
-  429 cooldown).
-  The first below-batch pending event receives its own forced deadline. While the actor is
-  waiting for a busy gate, new records append only and return before another
-  digest snapshot decode; malformed or oversized local prefixes rearm the same
-  deadline when a tail remains. Calls received during an active digest set one
-  coalesced rerun signal, which re-evaluates pending work once after the current
-  success, failure, or stale-generation completion. An installed gate
-  availability waiter takes precedence over that signal and wakes exactly one
-  backlog re-evaluation after the gate becomes available.
-- Context Digest success archives only its claimed prefix and then best-effort
-  retains processed history for at most 7 days, 100 files, and 10 MiB. Existing
-  history is not pruned during startup or installation. Protected-only eligible
-  data archives locally without reading provider configuration and does not
-  advance the provider-success interval; any unprotected tail is scheduled by
-  the ordinary pending rules.
-- `EnvironmentDocumentStore` creates and updates `~/.knowtype/ENV.md` as one
-  managed marker pair plus one canonical User Notes section. It treats
-  markerless files as user content, backs up abnormal files by content hash with
-  mode 0600, recognizes managed boundaries only on exact marker lines, rejects
-  invalid digest candidates before writes, and exposes a
-  privacy-safe digest claim for recovery, plus bounded 0600 schedule state and
-  archive receipt metadata containing only timestamps, counts, and hashes. The
-  schedule accepts legacy JSON without the rolling-success list and uses its
-  last-success timestamp as the existing cadence anchor.
-  A live success writes its final-anchor receipt before processed archive
-  creation or claimed-prefix removal; if that write fails, the claimed prefix
-  remains pending and no processed archive is created. The receipt preserves
-  time but is not archive proof. Recovery validates claim and ENV plus the
-  processed archive's byte count and SHA-256 or the exact pending prefix. Before
-  any recovery archive it validates or creates the receipt and then reuses that
-  timestamp for schedule persistence. A missing receipt uses bounded recovery
-  time, including the legacy boundary where the archive is already valid.
-  Truncated or unreadable
-  pending evidence remains blocked. A claim
-  whose generated hash is not yet present in ENV remains blocked, and corrupt
-  claim evidence is retried at most once per bounded 60-second actor deadline;
-  intervening records are rejected without another recovery read or append. A
-  first recovery establishes an actor-owned single-flight before its first
-  cross-actor await, so concurrent record and process calls share one claim,
-  gate, ENV, archive, and pending validation result. Only the current flight
-  owner updates recovery latches or retry scheduling; a generation reset
-  supersedes the old token without allowing it to clear newer state. A
-  successful or claim-missing retry clears that local latch. Corrupt
-  schedule state, including impossible date ordering or excessive future
-  deadlines, is replaced by a conservative cadence deadline or stays
-  fail-closed. Existing ENV content is chmod 0600 before any read; User Notes
-  headings overlapping or preceding the managed pair are ambiguous, and an
-  existing deterministic backup must be a matching regular non-symlink file.
-- `LexicalProfileStore` persists top-K lexical context from Rime userdb sync exports, recent commits, and selection history. The readable mirror is `~/.knowtype/LEXICAL_PROFILE.md`; the canonical JSON lives under Application Support.
-- `AIAcceptedLearningStore` keeps accepted-AI history in a sliding window of
-  500 records by default and a separate eviction ledger capped at 4,096 digests
-  during ordinary compaction. Every nonblank JSONL row must decode before
-  append, startup compaction, or delayed rebuild can proceed; undecodable rows
-  keep their original bytes rather than being silently dropped. Existing cached
-  state survives failed reads, and fully decodable repaired history resumes
-  normal bounded retention. A complete EOF row without LF is safely separated
-  on append; a truncated tail remains untouched. Applied peer changes emit schema
-  invalidations, including nonempty surviving schemas, even if the subsequent local append
-  fails. Callbacks run outside both the store and file locks, without replaying
-  unchanged metadata-current events, so lexical-profile observers can refresh.
-- `AIAcceptedLearningMaintenance` shares the history lock and refuses rebuild
-  on undecodable rows; read-only status reports invalid-row warnings. Confirmed
-  clear remains destructive, including undecodable rows. Before changing the
-  ledger or deleting history, clear pins prior retry entries, the ledger, and
-  active-record digests in optional `pendingEvictedCommitEntries` within the
-  existing schema-version-1 `accepted-ai-learning.clear.json` marker. No new sidecar is
-  added. Ordinary appends may rotate the ledger but do not change these pins.
-  Pin-write failure leaves ledger/history unchanged; after a successful pin,
-  later failures still synchronize peers against actual retained disk history.
-  Clear removes the ledger only after lexical JSON/markdown scrub succeeds,
-  then rewrites the marker without the pending field. Old markers without that
-  field remain readable; old maintenance writers do not retain it, so mixed
-  old/new clear writers have no seamless recovery guarantee.
-- `CorrectionInstructionStore` creates `~/.knowtype/CORRECTION.md`; it and
-  pending/processed typing-event files enforce mode 0600 on creation, rewrite,
-  and existing-file access. AI correction/recommendation prompts read
-  instructions from this file, while the traditional engine remains
-  deterministic.
+  `~/.knowtype/ENV.md`. Registry-backed recording requires a usable provider
+  lease before appending, so events entered while a provider is missing or
+  disabled are not retained for a later provider. `TypingEventStore` appends via
+  a single `O_WRONLY | O_APPEND` write (setting `0600` only on file creation or
+  atomic compaction/archive rewrites) and maintains a path-shared
+  `FileStatStamp`-validated inventory so ordinary append and scheduling
+  decisions avoid JSONL decoding and track the oldest retained event timestamp
+  as the pending-age anchor. Pending data is capped at 500 events/1 MiB
+  (compacting to 450 events/768 KiB) and digest batches at 50 events/48 KiB.
+  Production digest eligibility requires either 50 pending events or a 24-hour
+  pending age, at least 6 hours since the last successful digest, and fewer than
+  four successful digests in the preceding rolling 24 hours.
+  The runtime follows a clean 3-step flow:
+  1. read a bounded pending batch (archiving protected-only, blank, malformed,
+     or single-oversized-line prefixes locally without advancing provider
+     cadence);
+  2. call the provider on `ProviderRequestLane.background` respecting
+     `ProviderRequestGate` (local `ENV.md` or file commit errors never pollute
+     provider gate cooldowns) and atomically update `ENV.md`'s generated
+     section inside a synchronous `ProviderRuntimeRegistry.commitIfCurrent`
+     guard;
+  3. archive the exact processed prefix to `events/processed/` (best-effort
+     pruning to 7 days, 100 files, and 10 MiB while protecting the new archive)
+     and best-effort update `ENV.digest-schedule.json` (`lastDigestAt` + rolling
+     24h success timestamps).
+  Schedule persistence fails open: if `ENV.digest-schedule.json` fails to decode
+  or contains invalid/future timestamps, the runtime logs
+  `context_schedule_reset`, clears the corrupt file, resets schedule state
+  cleanly, and never blocks `record(_:)` or imposes a 24-hour blackout.
+  A single actor-owned deadline task (tracked via monotonic `deadlineToken` so
+  firing tasks clear their handle without cancelling themselves) sleeps to the
+  real batch-age, cadence, provider-cooldown, or shared-gate-availability
+  deadline without polling; calls arriving during an active digest coalesce into
+  one post-completion re-evaluation unless a gate availability waiter is already
+  active.
+- `EnvironmentDocumentStore` (`ENV.md`) and `CorrectionInstructionStore`
+  (`CORRECTION.md`) use `FileStatStamp`-keyed snapshot caching, enforce mode
+  `0600` on writes only (never `chmod` on reads), and fail open on budget
+  overflow by truncating oversized `User Notes` or `CORRECTION.md` content
+  cleanly on a valid UTF-8 scalar boundary in memory instead of throwing budget
+  errors and disabling AI. `EnvironmentDocumentStore` tolerates user-edited
+  marker or `## User Notes` variations on read (read-only), rejects invalid
+  digest candidates before writes, and normalizes canonical layout with a single
+  `0600` migration backup on the next digest write while keeping full raw
+  `User Notes` intact on disk.
+- `LexicalProfileStore` initializes lazily (zero `flock` or disk I/O on startup),
+  serves lock-free reads, and writes canonical JSON (`lexical-profile.json`) plus
+  the readable `~/.knowtype/LEXICAL_PROFILE.md` mirror via simple atomic `0600`
+  writes (`write temp -> rename`).
+- `AIAcceptedLearningStore` and `AIAcceptedFeedbackStore` initialize lazily
+  (zero `flock` or disk I/O on IMK controller startup), keep sliding windows of
+  500 records by default, serve lock-free `FileStatStamp`-cached `snapshot()`
+  reads, append incrementally using their in-memory windows (compacting only
+  when crossing `maxRecordCount` or self-healing skipped corrupt rows), and fail
+  open on corrupt JSONL lines by skipping undecodable rows with a privacy-safe
+  warning count instead of bricking appends, snapshots, or rebuilds. Summary
+  callbacks run outside store and file locks for changed schemas so
+  `LexicalProfileRuntime` can refresh.
+- `AIAcceptedLearningMaintenance` shares the history lock: `status` reports
+  corrupt-line counts; `rebuild` fails open by skipping undecodable JSONL rows,
+  rewriting bounded valid rows to self-heal, and reporting skipped-line warnings;
+  confirmed `clear --yes` removes accepted-learning and feedback files (plus any
+  legacy evicted-commits file), writes clear markers for live stores, removes
+  the derived lexical profile cache files (`lexical-profile.json` and
+  `LEXICAL_PROFILE.md`, which regenerate from Rime userdb on subsequent typing)
+  so no retained or evicted accepted-AI commits can survive, and never touches
+  Rime, provider profiles, Keychain, `ENV.md`, or `CORRECTION.md`.
 - `ProviderRequestGate` is the single provider failure/cooldown coordinator
   (replacing the redundant `AIHealthMonitor`). Single-flight concurrency and
   retryable cooldowns are isolated per `(identityHash, lane)` (`.interactive`

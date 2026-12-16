@@ -2,36 +2,39 @@
 
 ## Responsibility
 
-- Own canonical ENV structure, User Notes preservation, bounded recovery
-  metadata, deterministic migration backups, and correction-document reads.
+- Own fail-open `ENV.md` and `CORRECTION.md` snapshot loading, stat-based
+  caching, User Notes preservation, generated-section updates, and best-effort
+  `ENV.digest-schedule.json` persistence.
 
 ## Boundaries
 
-- It does not persist provider output outside the managed ENV section or expose
-  user text through claim, receipt, schedule, or diagnostic metadata.
+- Does not persist provider output outside the managed `ENV.md` generated
+  section or expose user text through schedule or diagnostic metadata.
+- Does not create or manage 2PC digest-claim or archive-receipt sidecar files,
+  and does not re-verify existing backup files byte-by-byte with SHA-256.
 
 ## Behavior Notes
 
-- Existing ENV files are chmod 0600 before any content read; failure is
-  fail-closed.
-- A structural User Notes heading is valid only after the unique generated
-  marker pair. A heading before or inside that pair is ambiguous and backed up
-  without rewriting ENV.
-- An existing hash-named backup is opened without following symlinks, verified
-  as a regular file, bounded-read, matched by byte count, SHA-256, and content,
-  and restricted to 0600 before migration continues.
-- `ENV.digest-schedule.json` stores only bounded timestamps and event counts.
-  It includes at most 64 successful Context Digest timestamps for rolling
-  budget recovery. Older JSON without that field decodes it as an empty list
-  and keeps `lastSuccessfulDigestAt` as the legacy cadence anchor.
-- `ENV.digest-archive-receipt.json` binds archive evidence to an optional exact
-  successful-digest timestamp. Older receipts without that field still decode;
-  recovery upgrades a matching receipt before schedule persistence. This
-  ordering makes a completed claim's rolling-budget slot idempotent across
-  schedule and cleanup failures without storing event or generated content.
+- Both `EnvironmentDocumentStore` and `CorrectionInstructionStore` hold a small
+  lock-protected `DocumentSnapshotCache` keyed by `FileStatStamp`
+  `(inode, size, mtime)`. Cache hits skip file reads and parsing completely;
+  writes invalidate/update the cache.
+- File mode `0600` is applied on creation and atomic rewrites via
+  `secureAtomicWrite`; read paths never `chmod` existing files.
+- `EnvironmentDocumentStore.parse` tolerates user-edited documents (duplicate
+  `## User Notes` headings, notes before/inside markers, missing/reversed
+  markers) and extracts usable `generated` and `userNotes` sections cleanly.
+  `replaceGeneratedSection(with:)` saves a `0600` backup once when normalizing a
+  non-canonical file and writes canonical `ENV.md` preserving the full raw
+  `User Notes` on disk while truncating only the in-memory provider projection
+  to stay within `AIRequestBudget`.
+- `EnvironmentDigestScheduleState` persists only `lastDigestAt` and bounded
+  `successfulDigestTimestamps` (up to 64 finite timestamps) in
+  `ENV.digest-schedule.json`, retaining backwards-compatible decoding for legacy
+  `lastSuccessfulDigestAt`.
 
 ## Tests
 
-- `EnvironmentDocumentStoreTests` covers read-before-permission prevention,
-  structural ordering, idempotent failure, and authentic or suspicious existing
-  backup objects.
+- `EnvironmentDocumentStoreTests` covers fail-open UTF-8 budget truncation,
+  relaxed marker/heading extraction, stat-based snapshot caching, no `chmod` on
+  read, and schedule state persistence/legacy decoding.

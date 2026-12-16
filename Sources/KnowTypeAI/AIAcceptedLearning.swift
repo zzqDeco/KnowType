@@ -10,120 +10,6 @@ func acceptedLearningClearMarkerURL(historyURL: URL?) -> URL? {
     historyURL?.deletingLastPathComponent().appendingPathComponent("accepted-ai-learning.clear.json")
 }
 
-func acceptedLearningEvictedCommitsURL(historyURL: URL?) -> URL? {
-    historyURL?.deletingLastPathComponent().appendingPathComponent("accepted-ai-learning.evicted-commits.json")
-}
-
-func acceptedLearningNormalizedCommitText(_ text: String) -> String {
-    text
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-}
-
-func acceptedLearningCommitTextDigest(_ text: String) -> String {
-    let clean = acceptedLearningNormalizedCommitText(text)
-    return SHA256.hash(data: Data(clean.utf8))
-        .map { String(format: "%02x", $0) }
-        .joined()
-}
-
-func acceptedLearningCommitTextVariants(from records: [AIAcceptedLearningRecord]) -> [String] {
-    var orderedReversed: [String] = []
-    var seen: Set<String> = []
-    for record in records.reversed() {
-        let clean = acceptedLearningNormalizedCommitText(record.acceptedText)
-        guard !clean.isEmpty else {
-            continue
-        }
-        let variants = clean.count <= 48
-            ? [clean]
-            : [clean, String(clean.prefix(48)) + "..."]
-        for variant in variants.reversed() where seen.insert(variant).inserted {
-            orderedReversed.append(variant)
-        }
-    }
-    return orderedReversed.reversed()
-}
-
-func acceptedLearningCommitDigestVariants(from records: [AIAcceptedLearningRecord]) -> [String] {
-    var orderedReversed: [String] = []
-    var seen: Set<String> = []
-    for variant in acceptedLearningCommitTextVariants(from: records).reversed() {
-        let digest = acceptedLearningCommitTextDigest(variant)
-        if seen.insert(digest).inserted {
-            orderedReversed.append(digest)
-        }
-    }
-    return orderedReversed.reversed()
-}
-
-func isAcceptedLearningNoSuchFileError(_ error: Error) -> Bool {
-    isStorageNoSuchFileError(error)
-}
-
-func loadAcceptedLearningEvictedCommitListOrThrow(
-    from url: URL?,
-    fileManager: FileManager = .default
-) throws -> [String] {
-    guard let url else {
-        return []
-    }
-    let data: Data
-    do {
-        data = try Data(contentsOf: url)
-    } catch {
-        if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
-            return []
-        }
-        throw error
-    }
-    let decoded = try JSONDecoder().decode([String].self, from: data)
-    var orderedReversed: [String] = []
-    var seen: Set<String> = []
-    for entry in decoded.reversed() where seen.insert(entry).inserted {
-        orderedReversed.append(entry)
-    }
-    return orderedReversed.reversed()
-}
-
-func loadAcceptedLearningEvictedCommitList(
-    from url: URL?,
-    fileManager: FileManager = .default
-) -> [String] {
-    (try? loadAcceptedLearningEvictedCommitListOrThrow(from: url, fileManager: fileManager)) ?? []
-}
-
-func loadAcceptedLearningEvictedCommits(
-    from url: URL?,
-    fileManager: FileManager = .default
-) -> Set<String> {
-    Set(loadAcceptedLearningEvictedCommitList(from: url, fileManager: fileManager))
-}
-
-func recordAcceptedLearningEvictedCommits(
-    _ evictedRecords: [AIAcceptedLearningRecord],
-    historyURL: URL?,
-    evictedCommitsURL: URL? = nil,
-    maxEntries: Int = 4_096,
-    fileManager: FileManager = .default
-) throws {
-    guard let evictedURL = evictedCommitsURL ?? acceptedLearningEvictedCommitsURL(historyURL: historyURL) else {
-        return
-    }
-    let newDigests = acceptedLearningCommitDigestVariants(from: evictedRecords)
-    guard !newDigests.isEmpty else {
-        return
-    }
-    let newDigestSet = Set(newDigests)
-    let existing = try loadAcceptedLearningEvictedCommitListOrThrow(from: evictedURL, fileManager: fileManager)
-    let effectiveMaxEntries = max(4_096, maxEntries)
-    let merged = (existing.filter { !newDigestSet.contains($0) } + newDigests).suffix(effectiveMaxEntries)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(Array(merged))
-    try secureAtomicWrite(data, to: evictedURL, fileManager: fileManager)
-}
-
 func withAcceptedLearningFileLock<T>(
     lockURL: URL?,
     fileManager: FileManager = .default,
@@ -134,21 +20,6 @@ func withAcceptedLearningFileLock<T>(
         lockURL: lockURL,
         fileManager: fileManager,
         body
-    )
-}
-
-func withExistingAcceptedLearningFileLock<T, R>(
-    lockURL: URL?,
-    fileManager: FileManager = .default,
-    _ body: () throws -> T,
-    commit: (T) throws -> R
-) throws -> R {
-    try withExistingExclusiveFileLock(
-        inProcessLock: acceptedLearningFileLock,
-        lockURL: lockURL,
-        fileManager: fileManager,
-        body,
-        commit: commit
     )
 }
 
@@ -522,30 +393,10 @@ public final class AIAcceptedLearningStore:
     @unchecked Sendable
 {
     public static let defaultMaxRecordCount = 500
-    private static let startupRepairRetryInterval: Duration = .seconds(5)
 
-    private struct FileMetadataStamp: Equatable, Sendable {
-        var exists: Bool
-        var fileNumber: UInt64?
-        var size: UInt64?
-        var modificationDate: Date?
-        var permissions: UInt16?
-    }
-
-    private struct DiskStateMetadata: Equatable, Sendable {
-        var history: FileMetadataStamp
-        var clearMarker: FileMetadataStamp
-        var evictedCommits: FileMetadataStamp
-    }
-
-    private struct RepairEnvironmentStamp: Equatable, Sendable {
-        var directory: FileMetadataStamp
-        var summaryDirectory: FileMetadataStamp
-        var mirrorDirectory: FileMetadataStamp
-        var history: FileMetadataStamp
-        var summary: FileMetadataStamp
-        var mirror: FileMetadataStamp
-        var evictedCommits: FileMetadataStamp
+    private struct DiskStateStamp: Equatable, Sendable {
+        var history: FileStatStamp?
+        var clearMarker: FileStatStamp?
     }
 
     public let maxRecordCount: Int
@@ -558,33 +409,15 @@ public final class AIAcceptedLearningStore:
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let lock = NSLock()
-    private var records: [AIAcceptedLearningRecord]
+    private var records: [AIAcceptedLearningRecord] = []
     private var summary: AIAcceptedLanguageSummary?
-    private var schemaSummaries: [String: AIAcceptedLanguageSummary]
-    private var pendingSummarySchemaIDs: Set<String>
+    private var schemaSummaries: [String: AIAcceptedLanguageSummary] = [:]
+    private var pendingSummarySchemaIDs: Set<String> = []
     private var summaryTask: Task<Void, Never>?
-    private var isSummaryRebuildScheduled = false
     private var summaryObservers: [UUID: @Sendable (AIAcceptedLearningSummaryReadyEvent) -> Void] = [:]
-    private var lastClearMarkerModifiedAt: Date?
-    private var lastDiskStateMetadata: DiskStateMetadata?
-    private var pendingStartupRepair: Bool
-    private var pendingStartupCompaction: Bool
-    private var pendingStartupSummaryWrite: Bool
-    private var nextStartupRepairRetryAt: ContinuousClock.Instant?
-    private var lastFailedRepairEnvironmentStamp: RepairEnvironmentStamp?
-
-    private struct StartupState {
-        var records: [AIAcceptedLearningRecord]
-        var summary: AIAcceptedLanguageSummary?
-        var schemaSummaries: [String: AIAcceptedLanguageSummary]
-        var lastClearMarkerModifiedAt: Date?
-        var lastDiskStateMetadata: DiskStateMetadata?
-        var needsCompaction: Bool = false
-        var needsSummaryFileRepair: Bool = false
-        var needsMirrorRefresh: Bool = false
-        var didCompactHistoryOnDisk: Bool = false
-        var repairError: (any Error)? = nil
-    }
+    private var hasLoadedDiskState: Bool
+    private var lastDiskStateStamp: DiskStateStamp?
+    private var lastLoadHadCorruptedRows = false
 
     public init(
         historyURL: URL? = AIAcceptedLearningStore.defaultHistoryURL(),
@@ -595,82 +428,12 @@ public final class AIAcceptedLearningStore:
         summaryDelayNanoseconds: UInt64 = 2_000_000_000,
         maxRecordCount: Int = AIAcceptedLearningStore.defaultMaxRecordCount
     ) {
-        let clampedMaxRecordCount = max(1, maxRecordCount)
         let configuredEncoder = JSONEncoder()
         configuredEncoder.dateEncodingStrategy = .iso8601
         let configuredDecoder = JSONDecoder()
         configuredDecoder.dateDecodingStrategy = .iso8601
-        let startupState: StartupState
-        let startupRepairErrorReason: String?
-        var didCompactOnStartup = false
-        var initialCompactionRequired = false
-        do {
-            let initialState = try withExistingAcceptedLearningFileLock(
-                lockURL: acceptedLearningLockURL(historyURL: historyURL),
-                fileManager: fileManager
-            ) {
-                try Self.loadStartupState(
-                    historyURL: historyURL,
-                    summaryURL: summaryURL,
-                    mirrorURL: mirrorURL,
-                    fileManager: fileManager,
-                    encoder: configuredEncoder,
-                    decoder: configuredDecoder,
-                    maxRecordCount: clampedMaxRecordCount,
-                    compactPersistentHistory: false,
-                    repairPersistentSummary: false
-                )
-            }
-            initialCompactionRequired = initialState.needsCompaction && historyURL != nil
-            if initialCompactionRequired || initialState.needsMirrorRefresh {
-                do {
-                    startupState = try withAcceptedLearningFileLock(
-                        lockURL: acceptedLearningLockURL(historyURL: historyURL),
-                        fileManager: fileManager
-                    ) {
-                        try Self.loadStartupState(
-                            historyURL: historyURL,
-                            summaryURL: summaryURL,
-                            mirrorURL: mirrorURL,
-                            fileManager: fileManager,
-                            encoder: configuredEncoder,
-                            decoder: configuredDecoder,
-                            maxRecordCount: clampedMaxRecordCount,
-                            compactPersistentHistory: true,
-                            repairPersistentSummary: true,
-                            forceSummaryFileRepair: initialCompactionRequired
-                        )
-                    }
-                    didCompactOnStartup = startupState.didCompactHistoryOnDisk
-                    startupRepairErrorReason = startupState.repairError.map { String(describing: type(of: $0)) }
-                } catch {
-                    startupState = initialState
-                    startupRepairErrorReason = String(describing: type(of: error))
-                }
-            } else {
-                startupState = initialState
-                startupRepairErrorReason = nil
-            }
-        } catch {
-            startupState = StartupState(
-                records: [],
-                summary: Self.loadSummary(from: summaryURL, decoder: configuredDecoder),
-                schemaSummaries: [:],
-                lastClearMarkerModifiedAt: Self.fileModificationDate(
-                    acceptedLearningClearMarkerURL(historyURL: historyURL),
-                    fileManager: fileManager
-                ),
-                lastDiskStateMetadata: nil
-            )
-            startupRepairErrorReason = String(describing: type(of: error))
-        }
 
-        let requiresDeferredStartupRepair = startupRepairErrorReason != nil
-            && ((startupState.needsCompaction && historyURL != nil)
-                || startupState.needsSummaryFileRepair
-                || startupState.needsMirrorRefresh
-                || startupState.lastDiskStateMetadata == nil)
-        self.maxRecordCount = clampedMaxRecordCount
+        self.maxRecordCount = max(1, maxRecordCount)
         self.historyURL = historyURL
         self.summaryURL = summaryURL
         self.mirrorURL = mirrorURL
@@ -679,40 +442,8 @@ public final class AIAcceptedLearningStore:
         self.summaryDelayNanoseconds = summaryDelayNanoseconds
         self.encoder = configuredEncoder
         self.decoder = configuredDecoder
-        self.records = startupState.records
-        self.lastClearMarkerModifiedAt = startupState.lastClearMarkerModifiedAt
-        self.lastDiskStateMetadata = startupState.lastDiskStateMetadata
-        self.pendingStartupRepair = requiresDeferredStartupRepair
-        self.pendingStartupCompaction = startupState.needsCompaction && historyURL != nil
-        self.pendingStartupSummaryWrite = startupState.needsSummaryFileRepair
-            || (startupState.needsCompaction && historyURL != nil)
-            || ((initialCompactionRequired || startupState.didCompactHistoryOnDisk) && startupState.needsMirrorRefresh)
-        self.nextStartupRepairRetryAt = requiresDeferredStartupRepair
-            ? ContinuousClock.now.advanced(by: Self.startupRepairRetryInterval)
-            : nil
-        self.lastFailedRepairEnvironmentStamp = requiresDeferredStartupRepair
-            ? Self.repairEnvironmentStamp(
-                historyURL: historyURL,
-                summaryURL: summaryURL,
-                mirrorURL: mirrorURL,
-                fileManager: fileManager
-            )
-            : nil
-        self.summary = startupState.summary
-        self.schemaSummaries = startupState.schemaSummaries
-        self.pendingSummarySchemaIDs = []
+        self.hasLoadedDiskState = (historyURL == nil)
         LiveAcceptedLearningStoreRegistry.shared.register(self, historyURL: historyURL)
-        if didCompactOnStartup {
-            synchronizePeerAcceptedLearningStores(for: historyURL, excluding: self)
-        }
-        if let startupRepairErrorReason {
-            diagnosticSink.record(
-                AIRecommendationDiagnosticEvent(
-                    stage: .lexicalProfileFallback,
-                    reason: "accepted_learning_summary_repair_failed:\(startupRepairErrorReason)"
-                )
-            )
-        }
     }
 
     deinit {
@@ -785,7 +516,7 @@ public final class AIAcceptedLearningStore:
     }
 
     public func snapshot() -> AIAcceptedLanguageSummary? {
-        syncRecordsAfterExternalClear()
+        syncFromDiskIfNeeded(notifyOnChange: true)
         lock.lock()
         let current = summary
         lock.unlock()
@@ -796,7 +527,7 @@ public final class AIAcceptedLearningStore:
         guard let schemaID else {
             return snapshot()
         }
-        syncRecordsAfterExternalClear()
+        syncFromDiskIfNeeded(notifyOnChange: true)
         lock.lock()
         let current = schemaSummaries[schemaID]
         lock.unlock()
@@ -804,7 +535,7 @@ public final class AIAcceptedLearningStore:
     }
 
     public func allRecords() -> [AIAcceptedLearningRecord] {
-        syncRecordsAfterExternalClear()
+        syncFromDiskIfNeeded(notifyOnChange: true)
         lock.lock()
         let current = records
         lock.unlock()
@@ -828,6 +559,99 @@ public final class AIAcceptedLearningStore:
         lock.unlock()
     }
 
+    fileprivate func synchronizeWithDiskState() {
+        syncFromDiskIfNeeded(notifyOnChange: true)
+    }
+
+    // MARK: - Lock-Free Stat-Cached Read Sync
+
+    private func syncFromDiskIfNeeded(notifyOnChange: Bool) {
+        guard let historyURL else { return }
+        let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+        lock.lock()
+        let isUpToDate = hasLoadedDiskState && lastDiskStateStamp == currentStamp
+        lock.unlock()
+        guard !isUpToDate else { return }
+
+        let loaded: DecodedJSONLRecords<AIAcceptedLearningRecord>
+        do {
+            loaded = try Self.loadRecordsFailOpen(
+                from: historyURL,
+                decoder: decoder,
+                fileManager: fileManager
+            )
+        } catch {
+            diagnosticSink.record(
+                AIRecommendationDiagnosticEvent(
+                    stage: .lexicalProfileFallback,
+                    reason: "accepted_learning_read_failed:\(String(describing: type(of: error)))"
+                )
+            )
+            return
+        }
+
+        if loaded.corruptedLineCount > 0 {
+            diagnosticSink.record(
+                AIRecommendationDiagnosticEvent(
+                    stage: .lexicalProfileFallback,
+                    reason: "accepted_learning_corrupted_rows:\(loaded.corruptedLineCount)"
+                )
+            )
+        }
+
+        let afterStamp = Self.diskStateStamp(historyURL: historyURL)
+        let boundedRecords = Array(loaded.records.suffix(maxRecordCount))
+        let generatedAt = Date()
+        let loadedSummary = Self.loadSummary(from: summaryURL, decoder: decoder)
+        let nextSummary: AIAcceptedLanguageSummary?
+        if loaded.records.count <= maxRecordCount,
+           Self.summary(loadedSummary, matches: boundedRecords) {
+            nextSummary = loadedSummary
+        } else {
+            nextSummary = Self.buildSummary(records: boundedRecords, generatedAt: generatedAt)
+        }
+        let nextSchemaSummaries = Self.buildSchemaSummaries(records: boundedRecords, generatedAt: generatedAt)
+
+        let events: [AIAcceptedLearningSummaryReadyEvent]
+        lock.lock()
+        let wasLoaded = hasLoadedDiskState
+        let previousRecords = records
+        let previousSchemaSummaries = schemaSummaries
+        records = boundedRecords
+        summary = nextSummary
+        schemaSummaries = nextSchemaSummaries
+        hasLoadedDiskState = true
+        lastLoadHadCorruptedRows = loaded.corruptedLineCount > 0
+        lastDiskStateStamp = (afterStamp == currentStamp) ? currentStamp : nil
+        if wasLoaded {
+            var changedSchemaIDs = pendingSummarySchemaIDs
+            let allSchemas = Set(previousRecords.map(\.schemaID))
+                .union(boundedRecords.map(\.schemaID))
+                .union(previousSchemaSummaries.keys)
+                .union(nextSchemaSummaries.keys)
+            for schemaID in allSchemas {
+                let prev = previousRecords.filter { $0.schemaID == schemaID }
+                let next = boundedRecords.filter { $0.schemaID == schemaID }
+                if prev != next
+                    || previousSchemaSummaries[schemaID]?.historyHash != nextSchemaSummaries[schemaID]?.historyHash
+                    || previousSchemaSummaries[schemaID]?.acceptedCount != nextSchemaSummaries[schemaID]?.acceptedCount {
+                    changedSchemaIDs.insert(schemaID)
+                }
+            }
+            pendingSummarySchemaIDs.removeAll()
+            events = Self.summaryReadyEvents(from: nextSchemaSummaries, changedSchemaIDs: changedSchemaIDs)
+        } else {
+            events = []
+        }
+        lock.unlock()
+
+        if notifyOnChange {
+            notifySummaryReady(events)
+        }
+    }
+
+    // MARK: - Incremental Write & Debounced Summary Rebuild
+
     private func append(_ record: AIAcceptedLearningRecord) throws {
         var externalEvents: [AIAcceptedLearningSummaryReadyEvent] = []
         var didCompleteAppend = false
@@ -836,16 +660,49 @@ public final class AIAcceptedLearningStore:
                 notifySummaryReady(externalEvents)
             }
         }
+
         var didCompact = false
-        try withAcceptedLearningFileLock(lockURL: acceptedLearningLockURL(historyURL: historyURL), fileManager: fileManager) {
-            externalEvents = try syncRecordsAfterExternalClearLocked()
+        try withAcceptedLearningFileLock(
+            lockURL: acceptedLearningLockURL(historyURL: historyURL),
+            fileManager: fileManager
+        ) {
             var nextRecords: [AIAcceptedLearningRecord]
-            if let historyURL, fileManager.fileExists(atPath: historyURL.path) {
-                nextRecords = try Self.loadRecordsOrThrow(
-                    from: historyURL,
-                    decoder: decoder,
-                    fileManager: fileManager
-                )
+            var hadCorruptedRows = false
+
+            if let historyURL {
+                let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+                lock.lock()
+                let canUseCachedWindow = hasLoadedDiskState
+                    && lastDiskStateStamp == currentStamp
+                    && !lastLoadHadCorruptedRows
+                let cachedRecords = records
+                lock.unlock()
+
+                if canUseCachedWindow {
+                    nextRecords = cachedRecords
+                } else {
+                    let loaded = try Self.loadRecordsFailOpen(
+                        from: historyURL,
+                        decoder: decoder,
+                        fileManager: fileManager
+                    )
+                    hadCorruptedRows = loaded.corruptedLineCount > 0
+                    if loaded.corruptedLineCount > 0 {
+                        diagnosticSink.record(
+                            AIRecommendationDiagnosticEvent(
+                                stage: .lexicalProfileFallback,
+                                reason: "accepted_learning_corrupted_rows:\(loaded.corruptedLineCount)"
+                            )
+                        )
+                    }
+                    let boundedDiskRecords = Array(loaded.records.suffix(maxRecordCount))
+                    externalEvents = applyExternalDiskReloadLocked(
+                        reloadedRecords: boundedDiskRecords,
+                        stamp: currentStamp,
+                        hadCorruptedRows: hadCorruptedRows
+                    )
+                    nextRecords = loaded.records
+                }
             } else {
                 lock.lock()
                 nextRecords = records
@@ -853,27 +710,19 @@ public final class AIAcceptedLearningStore:
             }
 
             nextRecords.append(record)
-            let evictedRecords: [AIAcceptedLearningRecord]
             let evictedSchemaIDs: Set<String>
             if nextRecords.count > maxRecordCount {
                 let overflowCount = nextRecords.count - maxRecordCount
-                evictedRecords = Array(nextRecords.prefix(overflowCount))
-                evictedSchemaIDs = Set(evictedRecords.map(\.schemaID))
+                evictedSchemaIDs = Set(nextRecords.prefix(overflowCount).map(\.schemaID))
                 nextRecords = Array(nextRecords.suffix(maxRecordCount))
                 didCompact = true
             } else {
-                evictedRecords = []
                 evictedSchemaIDs = []
-                didCompact = false
+                didCompact = hadCorruptedRows
             }
 
             if let historyURL {
                 if didCompact {
-                    try recordAcceptedLearningEvictedCommits(
-                        evictedRecords,
-                        historyURL: historyURL,
-                        fileManager: fileManager
-                    )
                     try Self.writeRecords(
                         nextRecords,
                         to: historyURL,
@@ -885,23 +734,22 @@ public final class AIAcceptedLearningStore:
                     try appendJSONLLine(data, to: historyURL, fileManager: fileManager)
                 }
             }
-            let updatedMetadata = Self.diskStateMetadata(
-                historyURL: historyURL,
-                fileManager: fileManager
-            )
+
+            let updatedStamp = historyURL.map(Self.diskStateStamp(historyURL:))
             lock.lock()
             records = nextRecords
-            lastDiskStateMetadata = updatedMetadata
-            pendingStartupCompaction = false
+            hasLoadedDiskState = true
+            lastDiskStateStamp = updatedStamp
+            lastLoadHadCorruptedRows = false
             if didCompact {
                 let generatedAt = Date()
                 if summary != nil {
                     summary = Self.buildSummary(records: nextRecords, generatedAt: generatedAt)
                 }
                 for evictedSchemaID in evictedSchemaIDs where schemaSummaries[evictedSchemaID] != nil {
-                    let retainedSchemaRecords = nextRecords.filter { $0.schemaID == evictedSchemaID }
+                    let retained = nextRecords.filter { $0.schemaID == evictedSchemaID }
                     schemaSummaries[evictedSchemaID] = Self.buildSummary(
-                        records: retainedSchemaRecords,
+                        records: retained,
                         generatedAt: generatedAt
                     )
                 }
@@ -910,6 +758,7 @@ public final class AIAcceptedLearningStore:
             pendingSummarySchemaIDs.formUnion(evictedSchemaIDs)
             lock.unlock()
         }
+
         didCompleteAppend = true
         notifySummaryReady(externalEvents)
         if didCompact {
@@ -918,12 +767,55 @@ public final class AIAcceptedLearningStore:
         scheduleSummaryRebuild()
     }
 
+    private func applyExternalDiskReloadLocked(
+        reloadedRecords: [AIAcceptedLearningRecord],
+        stamp: DiskStateStamp,
+        hadCorruptedRows: Bool
+    ) -> [AIAcceptedLearningSummaryReadyEvent] {
+        let generatedAt = Date()
+        let nextSummary = Self.buildSummary(records: reloadedRecords, generatedAt: generatedAt)
+        let nextSchemaSummaries = Self.buildSchemaSummaries(records: reloadedRecords, generatedAt: generatedAt)
+
+        lock.lock()
+        let wasLoaded = hasLoadedDiskState
+        let previousRecords = records
+        let previousSchemaSummaries = schemaSummaries
+        records = reloadedRecords
+        summary = nextSummary
+        schemaSummaries = nextSchemaSummaries
+        hasLoadedDiskState = true
+        lastDiskStateStamp = stamp
+        lastLoadHadCorruptedRows = hadCorruptedRows
+        let events: [AIAcceptedLearningSummaryReadyEvent]
+        if wasLoaded {
+            var changedSchemaIDs = pendingSummarySchemaIDs
+            let allSchemas = Set(previousRecords.map(\.schemaID))
+                .union(reloadedRecords.map(\.schemaID))
+                .union(previousSchemaSummaries.keys)
+                .union(nextSchemaSummaries.keys)
+            for schemaID in allSchemas {
+                let prev = previousRecords.filter { $0.schemaID == schemaID }
+                let next = reloadedRecords.filter { $0.schemaID == schemaID }
+                if prev != next
+                    || previousSchemaSummaries[schemaID]?.historyHash != nextSchemaSummaries[schemaID]?.historyHash
+                    || previousSchemaSummaries[schemaID]?.acceptedCount != nextSchemaSummaries[schemaID]?.acceptedCount {
+                    changedSchemaIDs.insert(schemaID)
+                }
+            }
+            pendingSummarySchemaIDs.removeAll()
+            events = Self.summaryReadyEvents(from: nextSchemaSummaries, changedSchemaIDs: changedSchemaIDs)
+        } else {
+            events = []
+        }
+        lock.unlock()
+        return events
+    }
+
     private func scheduleSummaryRebuild() {
         if summaryDelayNanoseconds == 0 {
             lock.lock()
             summaryTask?.cancel()
             summaryTask = nil
-            isSummaryRebuildScheduled = false
             lock.unlock()
             rebuildSummary()
             return
@@ -931,20 +823,15 @@ public final class AIAcceptedLearningStore:
 
         lock.lock()
         summaryTask?.cancel()
-        isSummaryRebuildScheduled = true
         let delay = summaryDelayNanoseconds
         summaryTask = Task.detached(priority: .utility) { [weak self] in
-            guard let self else {
-                return
-            }
+            guard let self else { return }
             do {
                 try await Task.sleep(nanoseconds: delay)
             } catch {
                 return
             }
-            guard !Task.isCancelled else {
-                return
-            }
+            guard !Task.isCancelled else { return }
             self.rebuildSummary()
         }
         lock.unlock()
@@ -952,89 +839,94 @@ public final class AIAcceptedLearningStore:
 
     private func rebuildSummary() {
         var changedSchemaIDsForRetry: Set<String> = []
-        var sawOverflowInRebuild = false
-        var didCompactHistoryInRebuild = false
         do {
             let events = try withAcceptedLearningFileLock(
                 lockURL: acceptedLearningLockURL(historyURL: historyURL),
                 fileManager: fileManager
             ) { () -> [AIAcceptedLearningSummaryReadyEvent] in
-                let externalEvents = try syncRecordsAfterExternalClearLocked()
-                changedSchemaIDsForRetry.formUnion(externalEvents.map(\.schemaID))
-                let currentRecords: [AIAcceptedLearningRecord]
-                if let historyURL, fileManager.fileExists(atPath: historyURL.path) {
-                    let loadedRecords = try Self.loadRecordsOrThrow(
-                        from: historyURL,
-                        decoder: decoder,
-                        fileManager: fileManager
-                    )
-                    if loadedRecords.count > maxRecordCount {
-                        sawOverflowInRebuild = true
-                        let overflowCount = loadedRecords.count - maxRecordCount
-                        let evictedRecords = Array(loadedRecords.prefix(overflowCount))
-                        let evictedSchemas = Set(evictedRecords.map(\.schemaID))
-                        changedSchemaIDsForRetry.formUnion(evictedSchemas)
-                        currentRecords = Array(loadedRecords.suffix(maxRecordCount))
-                        try recordAcceptedLearningEvictedCommits(
-                            evictedRecords,
-                            historyURL: historyURL,
-                            fileManager: fileManager
-                        )
-                        try Self.writeRecords(
-                            currentRecords,
-                            to: historyURL,
-                            encoder: encoder,
-                            fileManager: fileManager
-                        )
-                        didCompactHistoryInRebuild = true
+                var currentRecords: [AIAcceptedLearningRecord]
+                var updatedStamp: DiskStateStamp?
+
+                if let historyURL {
+                    let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+                    lock.lock()
+                    let canReuseInMemory = hasLoadedDiskState
+                        && lastDiskStateStamp == currentStamp
+                        && !lastLoadHadCorruptedRows
+                    let cachedRecords = records
+                    lock.unlock()
+
+                    if canReuseInMemory {
+                        currentRecords = cachedRecords
+                        updatedStamp = currentStamp
                     } else {
-                        currentRecords = loadedRecords
+                        let loaded = try Self.loadRecordsFailOpen(
+                            from: historyURL,
+                            decoder: decoder,
+                            fileManager: fileManager
+                        )
+                        if loaded.corruptedLineCount > 0 {
+                            diagnosticSink.record(
+                                AIRecommendationDiagnosticEvent(
+                                    stage: .lexicalProfileFallback,
+                                    reason: "accepted_learning_corrupted_rows:\(loaded.corruptedLineCount)"
+                                )
+                            )
+                        }
+                        if loaded.records.count > maxRecordCount || loaded.corruptedLineCount > 0 {
+                            let overflowCount = max(0, loaded.records.count - maxRecordCount)
+                            changedSchemaIDsForRetry.formUnion(loaded.records.prefix(overflowCount).map(\.schemaID))
+                            currentRecords = Array(loaded.records.suffix(maxRecordCount))
+                            try Self.writeRecords(
+                                currentRecords,
+                                to: historyURL,
+                                encoder: encoder,
+                                fileManager: fileManager
+                            )
+                            updatedStamp = Self.diskStateStamp(historyURL: historyURL)
+                        } else {
+                            currentRecords = loaded.records
+                            updatedStamp = currentStamp
+                        }
                     }
                 } else {
                     lock.lock()
-                    currentRecords = records
+                    currentRecords = Array(records.suffix(maxRecordCount))
                     lock.unlock()
                 }
-
-                let updatedMetadata = Self.diskStateMetadata(
-                    historyURL: historyURL,
-                    fileManager: fileManager
-                )
-                lock.lock()
-                let previousRecords = records
-                records = currentRecords
-                lastDiskStateMetadata = updatedMetadata
-                var changedSchemaIDs = pendingSummarySchemaIDs.union(changedSchemaIDsForRetry)
-                if previousRecords != currentRecords {
-                    let allSchemas = Set(previousRecords.map(\.schemaID)).union(currentRecords.map(\.schemaID))
-                    for schemaID in allSchemas {
-                        if previousRecords.filter({ $0.schemaID == schemaID }) != currentRecords.filter({ $0.schemaID == schemaID }) {
-                            changedSchemaIDs.insert(schemaID)
-                        }
-                    }
-                }
-                changedSchemaIDsForRetry = changedSchemaIDs
-                pendingSummarySchemaIDs.removeAll()
-                lock.unlock()
 
                 let generatedAt = Date()
                 let nextSummary = Self.buildSummary(records: currentRecords, generatedAt: generatedAt)
                 let nextSchemaSummaries = Self.buildSchemaSummaries(records: currentRecords, generatedAt: generatedAt)
 
                 lock.lock()
+                let previousRecords = records
+                let previousSchemaSummaries = schemaSummaries
+                var changedSchemaIDs = pendingSummarySchemaIDs.union(changedSchemaIDsForRetry)
+                let allSchemas = Set(previousRecords.map(\.schemaID))
+                    .union(currentRecords.map(\.schemaID))
+                    .union(previousSchemaSummaries.keys)
+                    .union(nextSchemaSummaries.keys)
+                for schemaID in allSchemas {
+                    let prev = previousRecords.filter { $0.schemaID == schemaID }
+                    let next = currentRecords.filter { $0.schemaID == schemaID }
+                    if prev != next
+                        || previousSchemaSummaries[schemaID]?.historyHash != nextSchemaSummaries[schemaID]?.historyHash
+                        || previousSchemaSummaries[schemaID]?.acceptedCount != nextSchemaSummaries[schemaID]?.acceptedCount {
+                        changedSchemaIDs.insert(schemaID)
+                    }
+                }
+                changedSchemaIDsForRetry = changedSchemaIDs
+                pendingSummarySchemaIDs.removeAll()
+                records = currentRecords
                 summary = nextSummary
                 schemaSummaries = nextSchemaSummaries
+                hasLoadedDiskState = true
+                lastDiskStateStamp = updatedStamp
+                lastLoadHadCorruptedRows = false
                 lock.unlock()
 
                 try persistSummary(nextSummary)
-                lock.lock()
-                isSummaryRebuildScheduled = false
-                pendingStartupRepair = false
-                pendingStartupCompaction = false
-                pendingStartupSummaryWrite = false
-                nextStartupRepairRetryAt = nil
-                lastFailedRepairEnvironmentStamp = nil
-                lock.unlock()
                 return Self.summaryReadyEvents(
                     from: nextSchemaSummaries,
                     changedSchemaIDs: changedSchemaIDs
@@ -1043,27 +935,8 @@ public final class AIAcceptedLearningStore:
             notifySummaryReady(events)
             synchronizePeerAcceptedLearningStores(for: historyURL, excluding: self)
         } catch {
-            if didCompactHistoryInRebuild {
-                synchronizePeerAcceptedLearningStores(for: historyURL, excluding: self)
-            }
-            let failedStamp = Self.repairEnvironmentStamp(
-                historyURL: historyURL,
-                summaryURL: summaryURL,
-                mirrorURL: mirrorURL,
-                fileManager: fileManager
-            )
             lock.lock()
-            isSummaryRebuildScheduled = false
             pendingSummarySchemaIDs.formUnion(changedSchemaIDsForRetry)
-            pendingStartupCompaction = (pendingStartupCompaction || sawOverflowInRebuild)
-                && !didCompactHistoryInRebuild
-                && historyURL != nil
-            if historyURL != nil || summaryURL != nil || mirrorURL != nil {
-                pendingStartupRepair = true
-                pendingStartupSummaryWrite = true
-                nextStartupRepairRetryAt = ContinuousClock.now.advanced(by: Self.startupRepairRetryInterval)
-                lastFailedRepairEnvironmentStamp = failedStamp
-            }
             lock.unlock()
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
@@ -1074,351 +947,20 @@ public final class AIAcceptedLearningStore:
         }
     }
 
-    private struct DiskSyncCandidate {
-        let reloadedRecords: [AIAcceptedLearningRecord]
-        let finalMetadata: DiskStateMetadata?
-        let markerModifiedAt: Date?
-        var needsCompaction: Bool = false
-        var evictedSchemaIDs: Set<String> = []
-    }
-
-    private func loadDiskSyncCandidate() throws -> DiskSyncCandidate? {
-        guard historyURL != nil else {
-            return nil
-        }
-        let currentMetadata = Self.diskStateMetadata(
-            historyURL: historyURL,
-            fileManager: fileManager
-        )
-        let markerModifiedAt = currentMetadata?.clearMarker.modificationDate
-        lock.lock()
-        let markerChanged = markerModifiedAt != nil
-            && (lastClearMarkerModifiedAt == nil || markerModifiedAt! > (lastClearMarkerModifiedAt ?? .distantPast))
-        let metadataChanged = lastDiskStateMetadata == nil || currentMetadata != lastDiskStateMetadata
-        let shouldReload = markerChanged || metadataChanged
-        lock.unlock()
-        guard shouldReload else {
-            return nil
-        }
-        let loaded = try Self.loadRecordsWithMetadata(
-            from: historyURL,
-            decoder: decoder,
-            fileManager: fileManager
-        )
-        let needsCompaction = loaded.records.count > maxRecordCount
-        let evictedSchemaIDs: Set<String>
-        let reloadedRecords: [AIAcceptedLearningRecord]
-        if needsCompaction {
-            let overflowCount = loaded.records.count - maxRecordCount
-            evictedSchemaIDs = Set(loaded.records.prefix(overflowCount).map(\.schemaID))
-            reloadedRecords = Array(loaded.records.suffix(maxRecordCount))
-        } else {
-            evictedSchemaIDs = []
-            reloadedRecords = loaded.records
-        }
-        return DiskSyncCandidate(
-            reloadedRecords: reloadedRecords,
-            finalMetadata: loaded.metadata,
-            markerModifiedAt: markerModifiedAt,
-            needsCompaction: needsCompaction,
-            evictedSchemaIDs: evictedSchemaIDs
-        )
-    }
-
-    private func applyDiskSyncCandidate(
-        _ candidate: DiskSyncCandidate?,
-        markStartupRepairComplete: Bool = false
-    ) -> [AIAcceptedLearningSummaryReadyEvent] {
-        guard let candidate else {
-            return []
-        }
-        let reloadedRecords = candidate.reloadedRecords
-        let finalMetadata = candidate.finalMetadata
-        let markerModifiedAt = candidate.markerModifiedAt
-        let generatedAt = Date()
-        let reloadedSummary = Self.buildSummary(records: reloadedRecords, generatedAt: generatedAt)
-        let reloadedSchemaSummaries = Self.buildSchemaSummaries(records: reloadedRecords, generatedAt: generatedAt)
-        lock.lock()
-        let previousRecords = records
-        let previousSchemaSummaries = schemaSummaries
-        var changedSchemaIDs = pendingSummarySchemaIDs.union(candidate.evictedSchemaIDs)
-        let allSchemas = Set(previousRecords.map(\.schemaID))
-            .union(reloadedRecords.map(\.schemaID))
-            .union(previousSchemaSummaries.keys)
-            .union(reloadedSchemaSummaries.keys)
-        for schemaID in allSchemas {
-            let previousSchemaRecords = previousRecords.filter { $0.schemaID == schemaID }
-            let reloadedSchemaRecords = reloadedRecords.filter { $0.schemaID == schemaID }
-            if previousSchemaRecords != reloadedSchemaRecords
-                || previousSchemaSummaries[schemaID]?.historyHash != reloadedSchemaSummaries[schemaID]?.historyHash
-                || previousSchemaSummaries[schemaID]?.acceptedCount != reloadedSchemaSummaries[schemaID]?.acceptedCount {
-                changedSchemaIDs.insert(schemaID)
-            }
-        }
-        records = reloadedRecords
-        summary = reloadedSummary
-        schemaSummaries = reloadedSchemaSummaries
-        pendingSummarySchemaIDs.removeAll()
-        if let updatedMarkerDate = finalMetadata?.clearMarker.modificationDate ?? markerModifiedAt {
-            lastClearMarkerModifiedAt = updatedMarkerDate
-        }
-        if markStartupRepairComplete {
-            pendingStartupRepair = false
-            pendingStartupCompaction = false
-            pendingStartupSummaryWrite = false
-            nextStartupRepairRetryAt = nil
-            lastFailedRepairEnvironmentStamp = nil
-        } else if candidate.needsCompaction && historyURL != nil {
-            pendingStartupRepair = true
-            pendingStartupCompaction = true
-            pendingStartupSummaryWrite = true
-            nextStartupRepairRetryAt = nil
-            lastFailedRepairEnvironmentStamp = nil
-        }
-        if let finalMetadata {
-            lastDiskStateMetadata = finalMetadata
-        }
-        lock.unlock()
-        return Self.summaryReadyEvents(
-            from: reloadedSchemaSummaries,
-            changedSchemaIDs: changedSchemaIDs
-        )
-    }
-
-    private func retryPendingStartupRepair() throws -> [AIAcceptedLearningSummaryReadyEvent] {
-        lock.lock()
-        let hasCachedDiskMetadata = lastDiskStateMetadata != nil
-        let forceSummaryFileRepair = pendingStartupSummaryWrite
-        lock.unlock()
-
-        let repairedState: StartupState
-        if hasCachedDiskMetadata {
-            repairedState = try withAcceptedLearningFileLock(
-                lockURL: acceptedLearningLockURL(historyURL: historyURL),
-                fileManager: fileManager
-            ) {
-                try Self.loadStartupState(
-                    historyURL: historyURL,
-                    summaryURL: summaryURL,
-                    mirrorURL: mirrorURL,
-                    fileManager: fileManager,
-                    encoder: encoder,
-                    decoder: decoder,
-                    maxRecordCount: maxRecordCount,
-                    compactPersistentHistory: true,
-                    repairPersistentSummary: true,
-                    forceSummaryFileRepair: forceSummaryFileRepair
-                )
-            }
-        } else {
-            let initialState = try withExistingAcceptedLearningFileLock(
-                lockURL: acceptedLearningLockURL(historyURL: historyURL),
-                fileManager: fileManager
-            ) {
-                try Self.loadStartupState(
-                    historyURL: historyURL,
-                    summaryURL: summaryURL,
-                    mirrorURL: mirrorURL,
-                    fileManager: fileManager,
-                    encoder: encoder,
-                    decoder: decoder,
-                    maxRecordCount: maxRecordCount,
-                    compactPersistentHistory: false,
-                    repairPersistentSummary: false,
-                    forceSummaryFileRepair: forceSummaryFileRepair
-                )
-            }
-            if (initialState.needsCompaction && historyURL != nil)
-                || initialState.needsSummaryFileRepair
-                || initialState.needsMirrorRefresh
-            {
-                repairedState = try withAcceptedLearningFileLock(
-                    lockURL: acceptedLearningLockURL(historyURL: historyURL),
-                    fileManager: fileManager
-                ) {
-                    try Self.loadStartupState(
-                        historyURL: historyURL,
-                        summaryURL: summaryURL,
-                        mirrorURL: mirrorURL,
-                        fileManager: fileManager,
-                        encoder: encoder,
-                        decoder: decoder,
-                        maxRecordCount: maxRecordCount,
-                        compactPersistentHistory: true,
-                        repairPersistentSummary: true,
-                        forceSummaryFileRepair: forceSummaryFileRepair
-                            || (initialState.needsCompaction && historyURL != nil)
-                    )
-                }
-            } else {
-                repairedState = initialState
-            }
-        }
-        if repairedState.didCompactHistoryOnDisk {
-            synchronizePeerAcceptedLearningStores(for: historyURL, excluding: self)
-        }
-        if let repairError = repairedState.repairError {
-            let partialEvents = applyDiskSyncCandidate(
-                DiskSyncCandidate(
-                    reloadedRecords: repairedState.records,
-                    finalMetadata: repairedState.lastDiskStateMetadata,
-                    markerModifiedAt: repairedState.lastClearMarkerModifiedAt,
-                    needsCompaction: repairedState.needsCompaction
-                ),
-                markStartupRepairComplete: false
-            )
-            lock.lock()
-            pendingStartupCompaction = repairedState.needsCompaction && historyURL != nil
-            pendingStartupSummaryWrite = repairedState.needsSummaryFileRepair
-                || (repairedState.needsCompaction && historyURL != nil)
-                || ((forceSummaryFileRepair || repairedState.didCompactHistoryOnDisk)
-                    && repairedState.needsMirrorRefresh)
-            lock.unlock()
-            notifySummaryReady(partialEvents)
-            throw repairError
-        }
-        return applyDiskSyncCandidate(
-            DiskSyncCandidate(
-                reloadedRecords: repairedState.records,
-                finalMetadata: repairedState.lastDiskStateMetadata,
-                markerModifiedAt: repairedState.lastClearMarkerModifiedAt
-            ),
-            markStartupRepairComplete: true
-        )
-    }
-
-    @discardableResult
-    private func syncRecordsAfterExternalClearLocked() throws -> [AIAcceptedLearningSummaryReadyEvent] {
-        let candidate = try loadDiskSyncCandidate()
-        return applyDiskSyncCandidate(candidate)
-    }
-
-    fileprivate func synchronizeWithDiskState() {
-        syncRecordsAfterExternalClear()
-    }
-
-    private enum StartupRepairStepOutcome {
-        case notNeeded
-        case repaired([AIAcceptedLearningSummaryReadyEvent])
-        case deferred(skipUnreadFallback: Bool)
-    }
-
-    private func attemptPendingStartupRepairIfNeeded() -> StartupRepairStepOutcome {
-        lock.lock()
-        let needsStartupRepair = pendingStartupRepair
-            && (pendingStartupCompaction || !(isSummaryRebuildScheduled && lastDiskStateMetadata != nil))
-        lock.unlock()
-        guard needsStartupRepair else {
-            return .notNeeded
-        }
-        let now = ContinuousClock.now
-        let currentStamp = Self.repairEnvironmentStamp(
-            historyURL: historyURL,
-            summaryURL: summaryURL,
-            mirrorURL: mirrorURL,
-            fileManager: fileManager
-        )
-        lock.lock()
-        let shouldRetryRepair = pendingStartupRepair
-            && (pendingStartupCompaction || !(isSummaryRebuildScheduled && lastDiskStateMetadata != nil))
-            && (lastFailedRepairEnvironmentStamp == nil
-                || currentStamp != lastFailedRepairEnvironmentStamp
-                || nextStartupRepairRetryAt.map { now >= $0 } ?? true)
-        if shouldRetryRepair {
-            nextStartupRepairRetryAt = now.advanced(by: Self.startupRepairRetryInterval)
-        }
-        let shouldSkipUnreadFallback = !shouldRetryRepair
-            && lastDiskStateMetadata == nil
-            && currentStamp == lastFailedRepairEnvironmentStamp
-        lock.unlock()
-        guard shouldRetryRepair else {
-            return .deferred(skipUnreadFallback: shouldSkipUnreadFallback)
-        }
-        do {
-            let repairedEvents = try retryPendingStartupRepair()
-            return .repaired(repairedEvents)
-        } catch {
-            let failedStamp = Self.repairEnvironmentStamp(
-                historyURL: historyURL,
-                summaryURL: summaryURL,
-                mirrorURL: mirrorURL,
-                fileManager: fileManager
-            )
-            lock.lock()
-            nextStartupRepairRetryAt = ContinuousClock.now.advanced(by: Self.startupRepairRetryInterval)
-            lastFailedRepairEnvironmentStamp = failedStamp
-            let skipUnreadFallbackAfterFailure = lastDiskStateMetadata == nil
-            lock.unlock()
-            diagnosticSink.record(
-                AIRecommendationDiagnosticEvent(
-                    stage: .lexicalProfileFallback,
-                    reason: "accepted_learning_summary_repair_failed:\(String(describing: type(of: error)))"
-                )
-            )
-            return .deferred(skipUnreadFallback: skipUnreadFallbackAfterFailure)
-        }
-    }
-
-    private func syncRecordsAfterExternalClear() {
-        switch attemptPendingStartupRepairIfNeeded() {
-        case .repaired(let repairedEvents):
-            notifySummaryReady(repairedEvents)
-            return
-        case .deferred(let skipUnreadFallback) where skipUnreadFallback:
-            return
-        case .notNeeded, .deferred:
-            break
-        }
-
-        var detectedOversizedHistory = false
-        let events: [AIAcceptedLearningSummaryReadyEvent]
-        do {
-            events = try withExistingAcceptedLearningFileLock(
-                lockURL: acceptedLearningLockURL(historyURL: historyURL),
-                fileManager: fileManager,
-                {
-                    try loadDiskSyncCandidate()
-                },
-                commit: { candidate in
-                    detectedOversizedHistory = candidate?.needsCompaction == true && historyURL != nil
-                    return applyDiskSyncCandidate(candidate)
-                }
-            )
-        } catch {
-            diagnosticSink.record(
-                AIRecommendationDiagnosticEvent(
-                    stage: .lexicalProfileFallback,
-                    reason: "accepted_learning_clear_sync_failed:\(String(describing: type(of: error)))"
-                )
-            )
-            return
-        }
-        if detectedOversizedHistory {
-            if case .repaired(let repairedEvents) = attemptPendingStartupRepairIfNeeded() {
-                notifySummaryReady(events)
-                notifySummaryReady(repairedEvents)
-                return
-            }
-        }
-        notifySummaryReady(events)
-    }
-
     private func notifySummaryReady(_ events: [AIAcceptedLearningSummaryReadyEvent]) {
-        guard !events.isEmpty else {
-            return
-        }
+        guard !events.isEmpty else { return }
         lock.lock()
         let observers = Array(summaryObservers.values)
         lock.unlock()
-        guard !observers.isEmpty else {
-            return
-        }
+        guard !observers.isEmpty else { return }
         for event in events {
             for observer in observers {
                 observer(event)
             }
         }
     }
+
+    // MARK: - Summary Building & Rendering
 
     public static func buildSummary(
         records: [AIAcceptedLearningRecord],
@@ -1569,7 +1111,7 @@ public final class AIAcceptedLearningStore:
         var lines: [String] = [
             "# KnowType Accepted AI Learning",
             "",
-            "This is a local summary of AI recommendations the user explicitly accepted. Retained history (a sliding window of the latest \(recordCountDescription), plus an eviction ledger capped at 4,096 SHA-256 digests during normal compaction in accepted-ai-learning.evicted-commits.json) stays local and is not injected into provider requests. Clear may temporarily fold in active digests and pins scrub entries in accepted-ai-learning.clear.json until lexical-profile cleanup succeeds.",
+            "This is a local summary of AI recommendations the user explicitly accepted. Retained history (a sliding window of the latest \(recordCountDescription)) stays local and is not injected into provider requests.",
             "",
             "## Stats",
             "- Accepted count: \(summary.acceptedCount)",
@@ -1610,263 +1152,40 @@ public final class AIAcceptedLearningStore:
         return lines.joined(separator: "\n") + "\n"
     }
 
-    private static func loadRecordsOrThrow(
-        from url: URL?,
+    // MARK: - Persistence Helpers
+
+    private static func loadRecordsFailOpen(
+        from url: URL,
         decoder: JSONDecoder,
-        fileManager: FileManager = .default
-    ) throws -> [AIAcceptedLearningRecord] {
-        guard let url else {
-            return []
-        }
+        fileManager: FileManager
+    ) throws -> DecodedJSONLRecords<AIAcceptedLearningRecord> {
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch {
-            if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
-                return []
+            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
+                return DecodedJSONLRecords(records: [], corruptedLineCount: 0)
             }
             throw error
         }
-        var records: [AIAcceptedLearningRecord] = []
-        for row in splitJSONLLines(in: data) {
-            // A partial decode must never become a destructive compaction.
-            records.append(try decoder.decode(AIAcceptedLearningRecord.self, from: row))
-        }
-        return records
-    }
-
-    private static func loadRecords(
-        from url: URL?,
-        decoder: JSONDecoder
-    ) -> [AIAcceptedLearningRecord] {
-        (try? loadRecordsOrThrow(from: url, decoder: decoder)) ?? []
-    }
-
-    private static func loadRecordsWithMetadata(
-        from historyURL: URL?,
-        decoder: JSONDecoder,
-        fileManager: FileManager
-    ) throws -> (records: [AIAcceptedLearningRecord], metadata: DiskStateMetadata?) {
-        guard let historyURL else {
-            return ([], nil)
-        }
-        for _ in 0..<3 {
-            let before = diskStateMetadata(historyURL: historyURL, fileManager: fileManager)
-            let records = try loadRecordsOrThrow(
-                from: historyURL,
-                decoder: decoder,
-                fileManager: fileManager
-            )
-            let after = diskStateMetadata(historyURL: historyURL, fileManager: fileManager)
-            if before == after {
-                return (records, before)
-            }
-        }
-        let fallbackRecords = try loadRecordsOrThrow(
-            from: historyURL,
-            decoder: decoder,
-            fileManager: fileManager
-        )
-        return (fallbackRecords, nil)
+        return decodeJSONLLines(AIAcceptedLearningRecord.self, from: data, decoder: decoder)
     }
 
     private static func loadSummary(
         from url: URL?,
         decoder: JSONDecoder
     ) -> AIAcceptedLanguageSummary? {
-        guard let url,
-              let data = try? Data(contentsOf: url) else {
+        guard let url, let data = try? Data(contentsOf: url) else {
             return nil
         }
         return try? decoder.decode(AIAcceptedLanguageSummary.self, from: data)
     }
 
-    private static func loadStartupState(
-        historyURL: URL?,
-        summaryURL: URL?,
-        mirrorURL: URL?,
-        fileManager: FileManager,
-        encoder: JSONEncoder,
-        decoder: JSONDecoder,
-        maxRecordCount: Int,
-        compactPersistentHistory: Bool,
-        repairPersistentSummary: Bool,
-        forceSummaryFileRepair: Bool = false
-    ) throws -> StartupState {
-        let loaded = try Self.loadRecordsWithMetadata(
-            from: historyURL,
-            decoder: decoder,
-            fileManager: fileManager
+    private static func diskStateStamp(historyURL: URL) -> DiskStateStamp {
+        DiskStateStamp(
+            history: fileStatStamp(at: historyURL),
+            clearMarker: acceptedLearningClearMarkerURL(historyURL: historyURL).flatMap(fileStatStamp(at:))
         )
-        let loadedRecords = loaded.records
-        var diskMetadata = loaded.metadata
-        let needsCompaction = loadedRecords.count > maxRecordCount
-        var didCompactHistoryOnDisk = false
-        var repairError: (any Error)?
-        let records: [AIAcceptedLearningRecord]
-        if needsCompaction {
-            let overflowCount = loadedRecords.count - maxRecordCount
-            let evictedRecords = Array(loadedRecords.prefix(overflowCount))
-            records = Array(loadedRecords.suffix(maxRecordCount))
-            if compactPersistentHistory, let historyURL {
-                do {
-                    try recordAcceptedLearningEvictedCommits(
-                        evictedRecords,
-                        historyURL: historyURL,
-                        fileManager: fileManager
-                    )
-                    try Self.writeRecords(
-                        records,
-                        to: historyURL,
-                        encoder: encoder,
-                        fileManager: fileManager
-                    )
-                    didCompactHistoryOnDisk = true
-                    diskMetadata = Self.diskStateMetadata(
-                        historyURL: historyURL,
-                        fileManager: fileManager
-                    )
-                } catch {
-                    repairError = error
-                }
-            }
-        } else {
-            records = loadedRecords
-        }
-        let loadedSummary = Self.loadSummary(from: summaryURL, decoder: decoder)
-        let rebuiltSummary = Self.buildSummary(records: records, generatedAt: Date())
-        let summaryFileExists = summaryURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
-        let summaryMatchesRecords = !needsCompaction
-            && Self.summary(loadedSummary, matches: records)
-            && (!summaryFileExists || loadedSummary != nil)
-        let nextSummary = summaryMatchesRecords ? loadedSummary : rebuiltSummary
-        let shouldRepairSummaryFile = (needsCompaction || forceSummaryFileRepair) && summaryURL != nil
-        var needsSummaryFileRepair = shouldRepairSummaryFile && !summaryMatchesRecords
-        let mirrorFileExists = mirrorURL.map { fileManager.fileExists(atPath: $0.path) } ?? false
-        let mirrorIsCurrent: Bool
-        if mirrorURL == nil {
-            mirrorIsCurrent = true
-        } else if !mirrorFileExists {
-            mirrorIsCurrent = !(needsCompaction || forceSummaryFileRepair) || nextSummary == nil
-        } else if let nextSummary,
-                  let loadedMirror = mirrorURL.flatMap({ try? String(contentsOf: $0, encoding: .utf8) }) {
-            mirrorIsCurrent = loadedMirror == Self.renderMarkdown(nextSummary, maxRecordCount: maxRecordCount)
-        } else {
-            mirrorIsCurrent = false
-        }
-        var needsMirrorRefresh = !mirrorIsCurrent
-        if repairPersistentSummary, repairError == nil, (needsSummaryFileRepair || needsMirrorRefresh) {
-            do {
-                if needsSummaryFileRepair {
-                    if let nextSummary {
-                        if let summaryURL {
-                            try atomicWrite(try encoder.encode(nextSummary), to: summaryURL, fileManager: fileManager)
-                        }
-                    } else if let summaryURL, fileManager.fileExists(atPath: summaryURL.path) {
-                        try fileManager.removeItem(at: summaryURL)
-                    }
-                    needsSummaryFileRepair = false
-                }
-                if needsMirrorRefresh {
-                    try persistMirror(
-                        nextSummary,
-                        mirrorURL: mirrorURL,
-                        fileManager: fileManager,
-                        maxRecordCount: maxRecordCount
-                    )
-                    needsMirrorRefresh = false
-                }
-            } catch {
-                repairError = error
-            }
-        }
-        return StartupState(
-            records: records,
-            summary: nextSummary,
-            schemaSummaries: Self.buildSchemaSummaries(records: records, generatedAt: Date()),
-            lastClearMarkerModifiedAt: diskMetadata?.clearMarker.modificationDate,
-            lastDiskStateMetadata: diskMetadata,
-            needsCompaction: needsCompaction && !didCompactHistoryOnDisk,
-            needsSummaryFileRepair: needsSummaryFileRepair,
-            needsMirrorRefresh: needsMirrorRefresh,
-            didCompactHistoryOnDisk: didCompactHistoryOnDisk,
-            repairError: repairError
-        )
-    }
-
-    private static func fileMetadataStamp(
-        _ url: URL?,
-        fileManager: FileManager
-    ) -> FileMetadataStamp {
-        guard let url,
-              let attributes = try? fileManager.attributesOfItem(atPath: url.path) else {
-            return FileMetadataStamp(
-                exists: false,
-                fileNumber: nil,
-                size: nil,
-                modificationDate: nil,
-                permissions: nil
-            )
-        }
-        let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
-        let size = (attributes[.size] as? NSNumber)?.uint64Value
-        let modificationDate = attributes[.modificationDate] as? Date
-        let permissions = (attributes[.posixPermissions] as? NSNumber)?.uint16Value
-        return FileMetadataStamp(
-            exists: true,
-            fileNumber: fileNumber,
-            size: size,
-            modificationDate: modificationDate,
-            permissions: permissions
-        )
-    }
-
-    private static func repairEnvironmentStamp(
-        historyURL: URL?,
-        summaryURL: URL?,
-        mirrorURL: URL?,
-        fileManager: FileManager
-    ) -> RepairEnvironmentStamp {
-        RepairEnvironmentStamp(
-            directory: fileMetadataStamp(historyURL?.deletingLastPathComponent(), fileManager: fileManager),
-            summaryDirectory: fileMetadataStamp(summaryURL?.deletingLastPathComponent(), fileManager: fileManager),
-            mirrorDirectory: fileMetadataStamp(mirrorURL?.deletingLastPathComponent(), fileManager: fileManager),
-            history: fileMetadataStamp(historyURL, fileManager: fileManager),
-            summary: fileMetadataStamp(summaryURL, fileManager: fileManager),
-            mirror: fileMetadataStamp(mirrorURL, fileManager: fileManager),
-            evictedCommits: fileMetadataStamp(
-                acceptedLearningEvictedCommitsURL(historyURL: historyURL),
-                fileManager: fileManager
-            )
-        )
-    }
-
-    private static func diskStateMetadata(
-        historyURL: URL?,
-        fileManager: FileManager
-    ) -> DiskStateMetadata? {
-        guard let historyURL else {
-            return nil
-        }
-        return DiskStateMetadata(
-            history: fileMetadataStamp(historyURL, fileManager: fileManager),
-            clearMarker: fileMetadataStamp(
-                acceptedLearningClearMarkerURL(historyURL: historyURL),
-                fileManager: fileManager
-            ),
-            evictedCommits: fileMetadataStamp(
-                acceptedLearningEvictedCommitsURL(historyURL: historyURL),
-                fileManager: fileManager
-            )
-        )
-    }
-
-    private static func fileModificationDate(_ url: URL?, fileManager: FileManager) -> Date? {
-        guard let url,
-              let attributes = try? fileManager.attributesOfItem(atPath: url.path) else {
-            return nil
-        }
-        return attributes[.modificationDate] as? Date
     }
 
     private static func writeRecords(
@@ -1881,78 +1200,27 @@ public final class AIAcceptedLearningStore:
             buffer.append(data)
             buffer.append(0x0A)
         }
-        try atomicWrite(buffer, to: url, fileManager: fileManager)
-    }
-
-    private func atomicWrite(_ data: Data, to url: URL) throws {
-        try Self.atomicWrite(data, to: url, fileManager: fileManager)
-    }
-
-    private static func atomicWrite(_ data: Data, to url: URL, fileManager: FileManager) throws {
-        try secureAtomicWrite(data, to: url, fileManager: fileManager)
+        try secureAtomicWrite(buffer, to: url, fileManager: fileManager)
     }
 
     private func persistSummary(_ summary: AIAcceptedLanguageSummary?) throws {
-        try Self.persistSummary(
-            summary,
-            summaryURL: summaryURL,
-            mirrorURL: mirrorURL,
-            encoder: encoder,
-            fileManager: fileManager,
-            maxRecordCount: maxRecordCount
-        )
-    }
-
-    private static func persistSummary(
-        _ summary: AIAcceptedLanguageSummary?,
-        summaryURL: URL?,
-        mirrorURL: URL?,
-        encoder: JSONEncoder,
-        fileManager: FileManager,
-        maxRecordCount: Int
-    ) throws {
         if let summary {
             if let summaryURL {
-                try atomicWrite(try encoder.encode(summary), to: summaryURL, fileManager: fileManager)
+                try secureAtomicWrite(try encoder.encode(summary), to: summaryURL, fileManager: fileManager)
             }
-            try persistMirror(
-                summary,
-                mirrorURL: mirrorURL,
-                fileManager: fileManager,
-                maxRecordCount: maxRecordCount
-            )
+            if let mirrorURL {
+                try secureAtomicWrite(
+                    Data(Self.renderMarkdown(summary, maxRecordCount: maxRecordCount).utf8),
+                    to: mirrorURL,
+                    fileManager: fileManager
+                )
+            }
             return
         }
-        if let summaryURL,
-           fileManager.fileExists(atPath: summaryURL.path) {
+        if let summaryURL, fileManager.fileExists(atPath: summaryURL.path) {
             try fileManager.removeItem(at: summaryURL)
         }
-        try persistMirror(
-            nil,
-            mirrorURL: mirrorURL,
-            fileManager: fileManager,
-            maxRecordCount: maxRecordCount
-        )
-    }
-
-    private static func persistMirror(
-        _ summary: AIAcceptedLanguageSummary?,
-        mirrorURL: URL?,
-        fileManager: FileManager,
-        maxRecordCount: Int
-    ) throws {
-        guard let mirrorURL else {
-            return
-        }
-        if let summary {
-            try atomicWrite(
-                Data(Self.renderMarkdown(summary, maxRecordCount: maxRecordCount).utf8),
-                to: mirrorURL,
-                fileManager: fileManager
-            )
-            return
-        }
-        if fileManager.fileExists(atPath: mirrorURL.path) {
+        if let mirrorURL, fileManager.fileExists(atPath: mirrorURL.path) {
             try fileManager.removeItem(at: mirrorURL)
         }
     }

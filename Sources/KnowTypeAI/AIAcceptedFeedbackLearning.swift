@@ -144,6 +144,11 @@ public final class AIAcceptedFeedbackStore:
 {
     public static let defaultMaxRecordCount = 500
 
+    private struct DiskStateStamp: Equatable, Sendable {
+        var history: FileStatStamp?
+        var clearMarker: FileStatStamp?
+    }
+
     public let maxRecordCount: Int
     private let historyURL: URL?
     private let summaryURL: URL?
@@ -154,11 +159,13 @@ public final class AIAcceptedFeedbackStore:
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let lock = NSLock()
-    private var records: [AIAcceptedFeedbackRecord]
+    private var records: [AIAcceptedFeedbackRecord] = []
     private var summary: AIAcceptedFeedbackSummary?
-    private var schemaSummaries: [String: AIAcceptedFeedbackSummary]
+    private var schemaSummaries: [String: AIAcceptedFeedbackSummary] = [:]
     private var summaryTask: Task<Void, Never>?
-    private var lastClearMarkerModifiedAt: Date?
+    private var hasLoadedDiskState: Bool
+    private var lastDiskStateStamp: DiskStateStamp?
+    private var lastLoadHadCorruptedRows = false
 
     public init(
         historyURL: URL? = AIAcceptedFeedbackStore.defaultHistoryURL(),
@@ -169,47 +176,12 @@ public final class AIAcceptedFeedbackStore:
         summaryDelayNanoseconds: UInt64 = 1_000_000_000,
         maxRecordCount: Int = AIAcceptedFeedbackStore.defaultMaxRecordCount
     ) {
-        let clampedMaxRecordCount = max(1, maxRecordCount)
         let configuredEncoder = JSONEncoder()
         configuredEncoder.dateEncodingStrategy = .iso8601
         let configuredDecoder = JSONDecoder()
         configuredDecoder.dateDecodingStrategy = .iso8601
 
-        let startup: (
-            records: [AIAcceptedFeedbackRecord],
-            summary: AIAcceptedFeedbackSummary?,
-            clearMarkerModifiedAt: Date?
-        )
-        do {
-            startup = try withExistingAcceptedFeedbackFileLock(
-                lockURL: acceptedFeedbackLockURL(historyURL: historyURL),
-                fileManager: fileManager
-            ) {
-                let rawRecords = Self.loadRecords(from: historyURL, decoder: configuredDecoder)
-                let boundedRecords = Array(rawRecords.suffix(clampedMaxRecordCount))
-                let loadedSummary = Self.loadSummary(from: summaryURL, decoder: configuredDecoder)
-                let clearMarkerDate = Self.fileModificationDate(
-                    acceptedFeedbackClearMarkerURL(historyURL: historyURL),
-                    fileManager: fileManager
-                )
-                return (boundedRecords, loadedSummary, clearMarkerDate)
-            }
-        } catch {
-            startup = (
-                records: [],
-                summary: Self.loadSummary(from: summaryURL, decoder: configuredDecoder),
-                clearMarkerModifiedAt: Self.fileModificationDate(
-                    acceptedFeedbackClearMarkerURL(historyURL: historyURL),
-                    fileManager: fileManager
-                )
-            )
-        }
-
-        let loadedRecords = startup.records
-        let loadedSummary = startup.summary
-        let rebuiltSummary = Self.buildSummary(records: loadedRecords, generatedAt: Date())
-        let summaryMatches = Self.summary(loadedSummary, matches: loadedRecords)
-        self.maxRecordCount = clampedMaxRecordCount
+        self.maxRecordCount = max(1, maxRecordCount)
         self.historyURL = historyURL
         self.summaryURL = summaryURL
         self.mirrorURL = mirrorURL
@@ -218,10 +190,7 @@ public final class AIAcceptedFeedbackStore:
         self.summaryDelayNanoseconds = summaryDelayNanoseconds
         self.encoder = configuredEncoder
         self.decoder = configuredDecoder
-        self.records = loadedRecords
-        self.summary = summaryMatches ? loadedSummary : rebuiltSummary
-        self.schemaSummaries = Self.buildSchemaSummaries(records: loadedRecords, generatedAt: Date())
-        self.lastClearMarkerModifiedAt = startup.clearMarkerModifiedAt
+        self.hasLoadedDiskState = (historyURL == nil)
     }
 
     deinit {
@@ -285,7 +254,7 @@ public final class AIAcceptedFeedbackStore:
     }
 
     public func snapshot() -> AIAcceptedFeedbackContextSnapshot? {
-        syncRecordsAfterExternalClear()
+        syncFromDiskIfNeeded()
         lock.lock()
         let current = summary
         lock.unlock()
@@ -296,7 +265,7 @@ public final class AIAcceptedFeedbackStore:
         guard let schemaID else {
             return snapshot()
         }
-        syncRecordsAfterExternalClear()
+        syncFromDiskIfNeeded()
         lock.lock()
         let current = schemaSummaries[schemaID]
         lock.unlock()
@@ -304,25 +273,110 @@ public final class AIAcceptedFeedbackStore:
     }
 
     public func allRecords() -> [AIAcceptedFeedbackRecord] {
-        syncRecordsAfterExternalClear()
+        syncFromDiskIfNeeded()
         lock.lock()
         let current = records
         lock.unlock()
         return current
     }
 
-    private func append(_ record: AIAcceptedFeedbackRecord) throws {
-        try withAcceptedFeedbackFileLock(lockURL: acceptedFeedbackLockURL(historyURL: historyURL), fileManager: fileManager) {
-            syncRecordsAfterExternalClearLocked()
-            var nextRecords: [AIAcceptedFeedbackRecord]
-            if let historyURL, fileManager.fileExists(atPath: historyURL.path) {
-                nextRecords = try Self.loadRecordsOrThrow(
-                    from: historyURL,
-                    decoder: decoder,
-                    fileManager: fileManager
+    // MARK: - Lock-Free Stat-Cached Read Sync
+
+    private func syncFromDiskIfNeeded() {
+        guard let historyURL else { return }
+        let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+        lock.lock()
+        let isUpToDate = hasLoadedDiskState && lastDiskStateStamp == currentStamp
+        lock.unlock()
+        guard !isUpToDate else { return }
+
+        let loaded: DecodedJSONLRecords<AIAcceptedFeedbackRecord>
+        do {
+            loaded = try Self.loadRecordsFailOpen(
+                from: historyURL,
+                decoder: decoder,
+                fileManager: fileManager
+            )
+        } catch {
+            diagnosticSink.record(
+                AIRecommendationDiagnosticEvent(
+                    stage: .lexicalProfileFallback,
+                    reason: "accepted_feedback_read_failed:\(String(describing: type(of: error)))"
                 )
-            } else if historyURL != nil {
-                nextRecords = []
+            )
+            return
+        }
+
+        if loaded.corruptedLineCount > 0 {
+            diagnosticSink.record(
+                AIRecommendationDiagnosticEvent(
+                    stage: .lexicalProfileFallback,
+                    reason: "accepted_feedback_corrupted_rows:\(loaded.corruptedLineCount)"
+                )
+            )
+        }
+
+        let afterStamp = Self.diskStateStamp(historyURL: historyURL)
+        let boundedRecords = Array(loaded.records.suffix(maxRecordCount))
+        let generatedAt = Date()
+        let loadedSummary = Self.loadSummary(from: summaryURL, decoder: decoder)
+        let nextSummary: AIAcceptedFeedbackSummary?
+        if loaded.records.count <= maxRecordCount,
+           Self.summary(loadedSummary, matches: boundedRecords) {
+            nextSummary = loadedSummary
+        } else {
+            nextSummary = Self.buildSummary(records: boundedRecords, generatedAt: generatedAt)
+        }
+        let nextSchemaSummaries = Self.buildSchemaSummaries(records: boundedRecords, generatedAt: generatedAt)
+
+        lock.lock()
+        records = boundedRecords
+        summary = nextSummary
+        schemaSummaries = nextSchemaSummaries
+        hasLoadedDiskState = true
+        lastLoadHadCorruptedRows = loaded.corruptedLineCount > 0
+        lastDiskStateStamp = (afterStamp == currentStamp) ? currentStamp : nil
+        lock.unlock()
+    }
+
+    // MARK: - Incremental Write & Debounced Summary Rebuild
+
+    private func append(_ record: AIAcceptedFeedbackRecord) throws {
+        try withAcceptedFeedbackFileLock(
+            lockURL: acceptedFeedbackLockURL(historyURL: historyURL),
+            fileManager: fileManager
+        ) {
+            var nextRecords: [AIAcceptedFeedbackRecord]
+            var hadCorruptedRows = false
+
+            if let historyURL {
+                let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+                lock.lock()
+                let canUseCachedWindow = hasLoadedDiskState
+                    && lastDiskStateStamp == currentStamp
+                    && !lastLoadHadCorruptedRows
+                let cachedRecords = records
+                lock.unlock()
+
+                if canUseCachedWindow {
+                    nextRecords = cachedRecords
+                } else {
+                    let loaded = try Self.loadRecordsFailOpen(
+                        from: historyURL,
+                        decoder: decoder,
+                        fileManager: fileManager
+                    )
+                    hadCorruptedRows = loaded.corruptedLineCount > 0
+                    if loaded.corruptedLineCount > 0 {
+                        diagnosticSink.record(
+                            AIRecommendationDiagnosticEvent(
+                                stage: .lexicalProfileFallback,
+                                reason: "accepted_feedback_corrupted_rows:\(loaded.corruptedLineCount)"
+                            )
+                        )
+                    }
+                    nextRecords = loaded.records
+                }
             } else {
                 lock.lock()
                 nextRecords = records
@@ -335,7 +389,7 @@ public final class AIAcceptedFeedbackStore:
                 nextRecords = Array(nextRecords.suffix(maxRecordCount))
                 didCompact = true
             } else {
-                didCompact = false
+                didCompact = hadCorruptedRows
             }
 
             if let historyURL {
@@ -351,8 +405,12 @@ public final class AIAcceptedFeedbackStore:
                     try appendJSONLLine(data, to: historyURL, fileManager: fileManager)
                 }
             }
+            let updatedStamp = historyURL.map(Self.diskStateStamp(historyURL:))
             lock.lock()
             records = nextRecords
+            hasLoadedDiskState = true
+            lastDiskStateStamp = updatedStamp
+            lastLoadHadCorruptedRows = false
             lock.unlock()
         }
         scheduleSummaryRebuild()
@@ -372,17 +430,13 @@ public final class AIAcceptedFeedbackStore:
         summaryTask?.cancel()
         let delay = summaryDelayNanoseconds
         summaryTask = Task.detached(priority: .utility) { [weak self] in
-            guard let self else {
-                return
-            }
+            guard let self else { return }
             do {
                 try await Task.sleep(nanoseconds: delay)
             } catch {
                 return
             }
-            guard !Task.isCancelled else {
-                return
-            }
+            guard !Task.isCancelled else { return }
             self.rebuildSummary()
         }
         lock.unlock()
@@ -390,35 +444,59 @@ public final class AIAcceptedFeedbackStore:
 
     private func rebuildSummary() {
         do {
-            try withAcceptedFeedbackFileLock(lockURL: acceptedFeedbackLockURL(historyURL: historyURL), fileManager: fileManager) {
-                syncRecordsAfterExternalClearLocked()
-                let currentRecords: [AIAcceptedFeedbackRecord]
+            try withAcceptedFeedbackFileLock(
+                lockURL: acceptedFeedbackLockURL(historyURL: historyURL),
+                fileManager: fileManager
+            ) {
+                var currentRecords: [AIAcceptedFeedbackRecord]
+                var updatedStamp: DiskStateStamp?
+
                 if let historyURL {
-                    if fileManager.fileExists(atPath: historyURL.path) {
-                        let loadedRecords = try Self.loadRecordsOrThrow(
+                    let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+                    lock.lock()
+                    let canReuseInMemory = hasLoadedDiskState
+                        && lastDiskStateStamp == currentStamp
+                        && !lastLoadHadCorruptedRows
+                    let cachedRecords = records
+                    lock.unlock()
+
+                    if canReuseInMemory {
+                        currentRecords = cachedRecords
+                        updatedStamp = currentStamp
+                    } else {
+                        let loaded = try Self.loadRecordsFailOpen(
                             from: historyURL,
                             decoder: decoder,
                             fileManager: fileManager
                         )
-                        if loadedRecords.count > maxRecordCount {
-                            currentRecords = Array(loadedRecords.suffix(maxRecordCount))
+                        if loaded.corruptedLineCount > 0 {
+                            diagnosticSink.record(
+                                AIRecommendationDiagnosticEvent(
+                                    stage: .lexicalProfileFallback,
+                                    reason: "accepted_feedback_corrupted_rows:\(loaded.corruptedLineCount)"
+                                )
+                            )
+                        }
+                        if loaded.records.count > maxRecordCount || loaded.corruptedLineCount > 0 {
+                            currentRecords = Array(loaded.records.suffix(maxRecordCount))
                             try Self.writeRecords(
                                 currentRecords,
                                 to: historyURL,
                                 encoder: encoder,
                                 fileManager: fileManager
                             )
+                            updatedStamp = Self.diskStateStamp(historyURL: historyURL)
                         } else {
-                            currentRecords = loadedRecords
+                            currentRecords = loaded.records
+                            updatedStamp = currentStamp
                         }
-                    } else {
-                        currentRecords = []
                     }
                 } else {
                     lock.lock()
                     currentRecords = Array(records.suffix(maxRecordCount))
                     lock.unlock()
                 }
+
                 let generatedAt = Date()
                 let nextSummary = Self.buildSummary(records: currentRecords, generatedAt: generatedAt)
                 let nextSchemaSummaries = Self.buildSchemaSummaries(records: currentRecords, generatedAt: generatedAt)
@@ -426,6 +504,9 @@ public final class AIAcceptedFeedbackStore:
                 records = currentRecords
                 summary = nextSummary
                 schemaSummaries = nextSchemaSummaries
+                hasLoadedDiskState = true
+                lastDiskStateStamp = updatedStamp
+                lastLoadHadCorruptedRows = false
                 lock.unlock()
                 try persistSummary(nextSummary)
             }
@@ -439,51 +520,7 @@ public final class AIAcceptedFeedbackStore:
         }
     }
 
-    private func syncRecordsAfterExternalClear() {
-        do {
-            try withExistingAcceptedFeedbackFileLock(
-                lockURL: acceptedFeedbackLockURL(historyURL: historyURL),
-                fileManager: fileManager
-            ) {
-                syncRecordsAfterExternalClearLocked()
-            }
-        } catch {
-            diagnosticSink.record(
-                AIRecommendationDiagnosticEvent(
-                    stage: .lexicalProfileFallback,
-                    reason: "accepted_feedback_clear_sync_failed:\(String(describing: type(of: error)))"
-                )
-            )
-        }
-    }
-
-    private func syncRecordsAfterExternalClearLocked() {
-        guard let markerURL = acceptedFeedbackClearMarkerURL(historyURL: historyURL) else {
-            return
-        }
-        let markerModifiedAt = Self.fileModificationDate(markerURL, fileManager: fileManager)
-        guard let markerModifiedAt else {
-            return
-        }
-        lock.lock()
-        let shouldReload = lastClearMarkerModifiedAt == nil || markerModifiedAt > (lastClearMarkerModifiedAt ?? .distantPast)
-        lock.unlock()
-        guard shouldReload else {
-            return
-        }
-        let reloadedRecords = Array(Self.loadRecords(from: historyURL, decoder: decoder).suffix(maxRecordCount))
-        let generatedAt = Date()
-        let reloadedSummary = Self.buildSummary(records: reloadedRecords, generatedAt: generatedAt)
-        let reloadedSchemaSummaries = Self.buildSchemaSummaries(records: reloadedRecords, generatedAt: generatedAt)
-        lock.lock()
-        records = reloadedRecords
-        summary = reloadedSummary
-        schemaSummaries = reloadedSchemaSummaries
-        lastClearMarkerModifiedAt = markerModifiedAt
-        summaryTask?.cancel()
-        summaryTask = nil
-        lock.unlock()
-    }
+    // MARK: - Summary Building & Rendering
 
     public static func buildSummary(
         records: [AIAcceptedFeedbackRecord],
@@ -859,41 +896,40 @@ public final class AIAcceptedFeedbackStore:
         return LexicalContextBuilder.sanitizedAcceptedProfileText(clean)
     }
 
-    private static func loadRecordsOrThrow(
-        from url: URL?,
+    // MARK: - Persistence Helpers
+
+    private static func loadRecordsFailOpen(
+        from url: URL,
         decoder: JSONDecoder,
-        fileManager: FileManager = .default
-    ) throws -> [AIAcceptedFeedbackRecord] {
-        guard let url else {
-            return []
-        }
+        fileManager: FileManager
+    ) throws -> DecodedJSONLRecords<AIAcceptedFeedbackRecord> {
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch {
             if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
-                return []
+                return DecodedJSONLRecords(records: [], corruptedLineCount: 0)
             }
             throw error
         }
-        var records: [AIAcceptedFeedbackRecord] = []
-        for row in splitJSONLLines(in: data) {
-            records.append(try decoder.decode(AIAcceptedFeedbackRecord.self, from: row))
-        }
-        return records
+        return decodeJSONLLines(AIAcceptedFeedbackRecord.self, from: data, decoder: decoder)
     }
 
-    private static func loadRecords(
+    private static func loadSummary(
         from url: URL?,
         decoder: JSONDecoder
-    ) -> [AIAcceptedFeedbackRecord] {
-        guard let url,
-              let data = try? Data(contentsOf: url) else {
-            return []
+    ) -> AIAcceptedFeedbackSummary? {
+        guard let url, let data = try? Data(contentsOf: url) else {
+            return nil
         }
-        return splitJSONLLines(in: data).compactMap { row in
-            try? decoder.decode(AIAcceptedFeedbackRecord.self, from: row)
-        }
+        return try? decoder.decode(AIAcceptedFeedbackSummary.self, from: data)
+    }
+
+    private static func diskStateStamp(historyURL: URL) -> DiskStateStamp {
+        DiskStateStamp(
+            history: fileStatStamp(at: historyURL),
+            clearMarker: acceptedFeedbackClearMarkerURL(historyURL: historyURL).flatMap(fileStatStamp(at:))
+        )
     }
 
     private static func writeRecords(
@@ -911,46 +947,22 @@ public final class AIAcceptedFeedbackStore:
         try secureAtomicWrite(buffer, to: url, fileManager: fileManager)
     }
 
-    private static func loadSummary(
-        from url: URL?,
-        decoder: JSONDecoder
-    ) -> AIAcceptedFeedbackSummary? {
-        guard let url,
-              let data = try? Data(contentsOf: url) else {
-            return nil
-        }
-        return try? decoder.decode(AIAcceptedFeedbackSummary.self, from: data)
-    }
-
-    private static func fileModificationDate(_ url: URL?, fileManager: FileManager) -> Date? {
-        guard let url else {
-            return nil
-        }
-        return try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
-    }
-
     private func persistSummary(_ summary: AIAcceptedFeedbackSummary?) throws {
         if let summary {
             if let summaryURL {
-                try atomicWrite(try encoder.encode(summary), to: summaryURL)
+                try secureAtomicWrite(try encoder.encode(summary), to: summaryURL, fileManager: fileManager)
             }
             if let mirrorURL {
-                try atomicWrite(Data(Self.renderMarkdown(summary).utf8), to: mirrorURL)
+                try secureAtomicWrite(Data(Self.renderMarkdown(summary).utf8), to: mirrorURL, fileManager: fileManager)
             }
             return
         }
-        if let summaryURL,
-           fileManager.fileExists(atPath: summaryURL.path) {
+        if let summaryURL, fileManager.fileExists(atPath: summaryURL.path) {
             try fileManager.removeItem(at: summaryURL)
         }
-        if let mirrorURL,
-           fileManager.fileExists(atPath: mirrorURL.path) {
+        if let mirrorURL, fileManager.fileExists(atPath: mirrorURL.path) {
             try fileManager.removeItem(at: mirrorURL)
         }
-    }
-
-    private func atomicWrite(_ data: Data, to url: URL) throws {
-        try secureAtomicWrite(data, to: url, fileManager: fileManager)
     }
 
     private static func defaultApplicationSupportAIDirectory(fileManager: FileManager) -> URL {

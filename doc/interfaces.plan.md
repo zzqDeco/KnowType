@@ -106,11 +106,15 @@ Recommendation requests use
 32 KiB logical and 64 KiB HTTP-body limits; Context Digest uses 64 KiB logical and
 96 KiB HTTP-body limits, with a 48 KiB event claim and 8 KiB ENV projection.
 Generated notes, User Notes, correction, feedback, and lexical projections remain
-within their local 4/4/4/4/6 KiB UTF-8 limits. Generated and User Notes limits
-count their structured bodies without canonical marker/heading separator
-newlines. A local budget rejection is a
-non-provider outcome and its budgeted payload fingerprint is the recommendation
-cache key. `ProviderRequestGate` hashes provider identity, isolates single-flight
+within their local 4/4/4/4/6 KiB UTF-8 limits. `EnvironmentDocumentStore` (`ENV.md`)
+and `CorrectionInstructionStore` (`CORRECTION.md`) fail open by truncating oversized
+user-edited `User Notes` or `CORRECTION.md` content cleanly on a valid UTF-8 scalar
+boundary in memory (matching `LexicalContextSnapshot` and `AIAcceptedFeedbackStore`)
+instead of throwing budget errors and disabling AI; both stores cache loaded snapshots
+keyed by POSIX `stat` `(mtime, size, inode)` and apply mode `0600` only on writes
+rather than calling `chmod` on reads. A local budget rejection on oversized raw input
+or locked prefix remains a non-provider outcome and its budgeted payload fingerprint is
+the recommendation cache key. `ProviderRequestGate` hashes provider identity, isolates single-flight
 (`inFlight`) and retryable cooldowns per `(identityHash, lane)` using
 `ProviderRequestLane` (`.interactive` vs `.background`), fences generations,
 and shares `.rateLimit` (429) and `.auth` (401/403) cooldowns across lanes per
@@ -378,9 +382,10 @@ loading, user selection history, AI learning/feedback files, lexical profiles,
 AI request, or explicit maintenance action needs them.
 Lazy provider wrappers expose provider availability only after their loader has
 resolved a real provider state, so local no-provider fallback rows are not
-suppressed merely because the wrapper exists. Accepted learning and feedback
-startup reads always join their in-process locks and join existing file locks
-when present, but do not create lock files for missing histories.
+suppressed merely because the wrapper exists. Accepted learning, feedback, and
+lexical profile stores initialize lazily with zero `flock` or disk I/O on startup;
+steady-state snapshot reads use lock-free `stat`-cached in-memory views and never
+create directories or lock files.
 If the host process is already running, install/rollback must fail before
 replacement instead of killing it, since forced shutdown can flush Rime userdb
 files and would count as a user-data mutation.
@@ -857,165 +862,99 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
 - requires a usable provider lease before any registry-backed event is
   appended, so text entered with a missing or disabled provider is not retained
   for later upload
-- writes JSONL events under `~/.knowtype/events/typing-events.jsonl`
+- writes JSONL events under `~/.knowtype/events/typing-events.jsonl` via a single
+  `O_WRONLY | O_APPEND` write (setting `0600` only on file creation or atomic
+  compaction/archive rewrites, never `chmod`ing on every append or read)
 - limits AI raw input and locked prefix to 4 KiB UTF-8 before dispatch; event
   text fields are bounded to 2,048 Unicode scalars before JSONL append
-- caps pending data at 500 events or 1 MiB; overflow atomically keeps the newest
-  data within a 450-event/768 KiB compaction target, except that an active exact
-  digest prefix remains protected until both its actor flow and real gate
-  attempt have finished
-- claims no more than the oldest 50 events or 48 KiB for one provider digest,
-  while always allowing one event to make progress; production processing
-  requires at least 50 pending events or a 24-hour pending age, at least 6 hours
-  since the previous successful digest, and fewer than four successful digests
-  in the preceding rolling 24 hours. Schedule loading retains the finite,
-  storage-bounded success history after sorting and exact deduplication; each
-  eligibility check applies its current rolling window to a temporary copy.
-  Ordinary schedule updates preserve the loaded list, while a successful commit
-  replaces it with completion-relative bounded history. A registry-backed live
-  success samples wall time inside `ProviderRuntimeRegistry.commitIfCurrent`,
-  after its generation/revision waits; a direct-provider runtime executes the
-  same persistence closure directly. The final success anchor is the completion
-  sample or, after clock rollback, the prior anchor's smallest representable
-  successor within the existing future-anchor bound. Normalization merges the
-  retained history with the prior last-success anchor only when that anchor is
-  inside the completion-relative rolling window and future bound, then sorts and
-  deduplicates it. A prior anchor within the schedule's `<1 ms` semantic
-  tolerance of the retained history's latest entry is not merged as another
-  slot; all other anchors, including the current success, retain exact identity.
-  After including the current success anchor, live success and completed-claim
-  recovery retain the newest `maximumDigestsPerWindow` slots, including that
-  anchor. The same anchor drives its receipt, history, last success, recovery
-  pending-tail bound/fallback, and persisted/in-memory deadline.
-  If the prior anchor is already at the completion-relative upper bound, the
-  operation fails closed before claim, ENV, archive, receipt, or schedule-success
-  mutation; pending data and prior budget history remain available to the
-  existing local commit-failure cooldown and retry path
-- archives processed event files under `~/.knowtype/events/processed/` and,
-  after every successful local archive, best-effort targets 7 days, 100 files,
-  and 10 MiB in the same existing file-lock critical section; the current
-  destination is excluded from age, file-count, and byte-count deletion, so a
-  failed older-file deletion may leave `processed/` temporarily over target
-- protected-only, blank, malformed, unsendable, oversized, and persisted claim
-  recovery archives use that same retention path; startup or initialization
-  without an archive does not scan or rewrite `processed/`
-- archives protected-only prefixes locally without advancing the successful
-  provider cadence; an unprotected tail follows normal pending
-  scheduling
+- caps pending data at 500 events or 1 MiB; overflow atomically compacts to the
+  newest data within a 450-event/768 KiB target
+- runs a clean 3-step digest flow when pending thresholds (`>= 50` events or
+  oldest event `>= 24h`) and schedule cadence (at least 6 hours since last
+  successful digest and fewer than 4 successful digests in the preceding rolling
+  24 hours) allow:
+  1. reads a bounded pending batch of at most the oldest 50 events or 48 KiB
+     (archiving protected-only, blank, malformed, or single-oversized-line
+     prefixes locally without advancing provider cadence);
+  2. calls the LLM provider on `ProviderRequestLane.background` and atomically
+     replaces `ENV.md`'s managed generated section (preserving raw `User Notes`
+     on disk) inside one synchronous `ProviderRuntimeRegistry.commitIfCurrent`
+     guard;
+  3. archives the exact processed prefix to `~/.knowtype/events/processed/`
+     (applying best-effort 7-day / 100-file / 10 MiB pruning while protecting
+     the newly written archive) and best-effort persists
+     `ENV.digest-schedule.json` (`lastDigestAt` + rolling 24h success timestamps)
+- fails open on corrupt, undecodable, or future-timestamp
+  `ENV.digest-schedule.json`: emits `context_schedule_reset`, removes the bad
+  schedule file, resets schedule state cleanly, and never blocks `record(_:)` or
+  imposes a 24-hour blackout
 - summarizes through one actor-owned deadline task for batch age, interval,
-  provider-cooldown, and shared-gate availability wakeups; a first below-batch
-  pending event has an independent forced deadline; while gate availability is
-  pending, appended records return before another snapshot decode, and locally
-  archived blank, malformed, or oversized prefixes rearm the deadline for tail
-  data; calls arriving during a digest coalesce into one post-completion
-  re-evaluation rather than a concurrent digest, except that an already
-  installed gate waiter remains the sole wake source for its contention
-  episode. Deadline sleep uses the actual target (up to the gate's 30-minute
-  maximum 429 cooldown bound) rather than polling. If such a
-  record, manual, or deadline wake reaches a live-claim
-  guard, one signal is retained until both the actor flow and real gate attempt
-  finish; one actor-owned `processIfNeeded` pass then rechecks pending data,
-  interval, cooldown, gate, and generation eligibility. No blocked wake or
-  pending data causes no post-completion rerun
-- updates only the generated section in canonical `ENV.md`, with one managed
-  marker pair and one User Notes section; markerless documents remain user
-  content, only exact marker lines define managed boundaries, and ambiguous
-  migrations fail closed
+  provider-cooldown, and shared-gate availability wakeups; calls arriving during
+  an active digest coalesce into one post-completion re-evaluation rather than a
+  concurrent digest (unless a gate-availability waiter is already active).
+  Deadline sleep targets the actual deadline (up to the gate's 30-minute maximum
+  429 cooldown bound) without polling
+- updates only the generated section in `ENV.md`; markerless documents and
+  user-edited layouts (including duplicate `## User Notes` headings or disturbed
+  markers) fail open by extracting usable notes and generated text on read and
+  normalizing cleanly on the next digest write (with a single `0600` backup when
+  migrating an existing file)
 - accepts exactly one non-empty generated markdown candidate within 4 KiB and
   200 lines; multipart, titled, marked, or empty output fails without ENV or
   pending-prefix commit
 - sanitizes Level 0 protected content before writing logs
 - is shared across all controllers in the process, so one pending snapshot
   starts at most one digest request
-- creates a registry-backed claim, updates ENV, writes the final-anchor receipt,
-  and only then archives the pending prefix inside one synchronous current-lease
-  guard; a receipt-write failure leaves the claimed prefix pending with no
-  processed archive, stale work before the guard creates no claim, and later
-  appended events stay pending
-- uses a path-shared process inventory for count/byte/protection gates, so
-  below-threshold and unchanged-generation cooldown paths do not decode JSONL;
-  the inventory also carries the oldest retained decoded event timestamp, so a
-  post-claim tail receives its own pending-age anchor
+- uses a path-shared `stat`-validated process inventory for count/byte/protection
+  and oldest-timestamp gates, so below-threshold and unchanged-generation
+  cooldown paths do not decode JSONL
 - emits count-only `context_event_truncated`, `context_backlog_trimmed`,
   `context_digest_deferred`, `context_archive_pruned`, and
-  `context_claim_recovery_blocked` diagnostics
-- persists only privacy-safe claim metadata plus bounded timestamp/count schedule
-  state and a deterministic archive receipt, so an ENV-success/archive-failure
-  path is recoverable without repeating the provider call; appended tail events
-  remain outside the old claim. A receipt preserves the success anchor but is
-  never archive proof. Recovery first validates claim, ENV, and processed/pending
-  facts. It requires the deterministic processed archive's byte count and
-  SHA-256, or an exact hash/count/byte-matched pending prefix; before archiving
-  that prefix it validates or creates a receipt and reuses its timestamp for the
-  schedule. A missing receipt uses bounded recovery time, including a legacy
-  valid archive with no receipt.
-  Recovery accepts an explicitly missing or different pending prefix only when
-  the processed archive is valid, and blocks on truncated,
-  unreadable, or otherwise indeterminate pending evidence; a same-size corrupt
-  archive remains blocked. A pre-ENV claim whose
-  generated hash does not match ENV also remains blocked, and corrupt schedule
-  state cannot trigger an immediate fresh-runtime batch dispatch. In
-  particular, a positive pending count with no persisted time anchor is
-  conservatively delayed. The schedule keeps a bounded successful-digest
-  timestamp list for the rolling 24-hour budget; legacy JSON without the list
-  remains readable and uses its last-success timestamp as a cadence anchor.
-  Only successful digest commits consume that budget, with live cadence counted
-  from the final bounded completion anchor rather than request start; a pending
-  tail waits for the next 6-hour window. Realtime recommendation does not read
-  this budget but remains constrained by the same provider health gate. The first
-  record after restart completes local claim recovery before append or
-  compaction. A blocked claim recovery installs one bounded 60-second actor
-  deadline; records before that deadline return without another recovery read,
-  append, or provider dispatch, and each deadline permits only one retry. The
-  initial recovery registers an actor-owned single-flight token before any
-  cross-actor await; concurrent records and explicit process calls receive the
-  same result, while only that token's owner may update recovery latches,
-  cleanup, or retry scheduling. ENV is
-  chmod 0600 before reads, User Notes must follow the unique
-  managed pair, and existing deterministic backups are verified without
-  following symlinks before repair proceeds
+  `context_schedule_reset` diagnostics
 
 `LexicalProfileStore`:
 
+- initializes lazily (zero `flock` or disk I/O on startup) and serves lock-free
+  reads
 - writes canonical JSON to `~/Library/Application Support/KnowType/AI/lexical-profile.json`
-- writes a readable markdown mirror to `~/.knowtype/LEXICAL_PROFILE.md`
+  and a readable markdown mirror to `~/.knowtype/LEXICAL_PROFILE.md` via simple
+  atomic `0600` writes (`write temp -> rename`, without two-phase `.bak`
+  staging/rollback)
 - stores only top-K terms, recent commits, source counts, and tone metrics
 - never stores full Rime userdb exports, raw provider responses, or API keys
 
 `AIAcceptedLearningStore`:
 
+- initializes lazily (zero `flock` or disk I/O on IMK controller startup)
 - appends accepted AI commit history to
   `~/Library/Application Support/KnowType/AI/accepted-ai-learning.jsonl` under a
-  bounded sliding window (`defaultMaxRecordCount = 500`, clamped to at least 1)
-  and records SHA-256 digests of evicted commit text variants in
-  `~/Library/Application Support/KnowType/AI/accepted-ai-learning.evicted-commits.json`
-  (bounded to the latest 4,096 entries during ordinary compaction; clear can
-  temporarily fold in active-record digests, but retry protection lives in the
-  clear marker rather than depending on this rotating ledger; new entries are
-  SHA-256 digests, not raw text)
+  bounded sliding window (`defaultMaxRecordCount = 500`, clamped to at least 1),
+  maintaining an in-memory record window so steady-state appends write a single
+  JSONL line without re-reading and decoding the whole file and compact only
+  when crossing `maxRecordCount` or self-healing skipped corrupt rows
 - writes bounded language-habit summary JSON to
   `~/Library/Application Support/KnowType/AI/accepted-ai-summary.json`
 - mirrors summary diagnostics to `~/.knowtype/ACCEPTED_AI_LEARNING.md`
 - skips records containing secret-like raw input, locked prefix, or accepted text
 - feeds only bounded summary terms and recent short accepted commits into
   `LEXICAL_PROFILE.md`; it never writes Rime userdb or calls `sync_user_data`
-- requires every nonblank JSONL row to decode before append, startup cap, or
-  delayed rebuild; a malformed or forward-incompatible complete row preserves
-  the original history bytes and blocks those writes until repaired, rather
-  than rewriting only the decoded subset. Cached state survives failed reads;
-  cold-start repair retries after repaired file metadata changes. Blank and
-  whitespace-only lines are ignored, and diagnostics do not include row text
-- accepts a complete final JSON row without LF. Under the file lock, fast
-  append prefixes its new row with LF when needed, preserving existing bytes;
-  a truncated EOF row is undecodable and remains untouched, not auto-repaired
+- serves `snapshot()`, `snapshot(schemaID:)`, and `allRecords()` without
+  acquiring `flock(LOCK_EX)`, refreshing an in-memory cache via lightweight
+  POSIX `stat` checks on history and clear-marker metadata
+- fails open on corrupt or truncated JSONL lines: runtime loads skip
+  undecodable rows while recording a privacy-safe warning count
+  (`accepted_learning_corrupted_rows:<n>`) instead of bricking snapshots or
+  future appends, and compaction/rebuild rewrites only valid bounded rows so the
+  file self-heals. Blank and whitespace-only lines are ignored, and diagnostics
+  never include row text
+- accepts a complete final JSON row without LF (`appendJSONLLine` checks the
+  final byte via `pread` and prefixes LF when needed)
 - emits summary-ready metadata after persisted rebuilds and applied external
   history changes, only for changed schemas. Events contain schema id, history
   hash, and counts, never user text; they cover nonempty surviving schemas and
   zero-count invalidations when a schema's last record is evicted
-- delivers already-applied external invalidations even if the following local
-  append or compaction fails. Callbacks run outside both the store lock and the
-  interprocess file lock, may reenter snapshot reads, and are not replayed merely
-  because later reads see already-current disk metadata
+- runs callbacks outside store and file locks so observers may reenter snapshot
+  reads safely
 
 `knowtype-accepted-learning-tool` and `scripts/accepted-learning.sh`:
 
@@ -1023,51 +962,35 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
   maintenance commands for accepted AI learning
 - report only paths, counts, hashes, mtimes, and freshness state; they never
   print raw input, accepted text, locked prefix, or history records
-- `rebuild` refuses nonblank undecodable accepted-history rows with
-  `AIAcceptedLearningMaintenance.Error.undecodableHistoryRows` before changing
-  history, ledger, or summaries. `status` still reports
-  `invalid_history_lines:<count>`; restoring decodable history permits ordinary
-  bounded rebuild again
+- `status` reports `invalid_history_lines:<count>` and
+  `invalid_feedback_history_lines:<count>` when undecodable JSONL rows exist
+- `rebuild` fails open on corrupt JSONL lines: it skips undecodable accepted
+  learning and feedback rows, rewrites only valid bounded rows to self-heal the
+  history files, rebuilds summaries/mirrors, and reports
+  `skipped_invalid_history_lines:<count>` /
+  `skipped_invalid_feedback_history_lines:<count>` in status warnings
 - `clear --yes` remains explicitly destructive: it removes accepted-learning
-  and feedback history, summary, and mirror files, including undecodable
-  history rows. It writes a clear marker for running stores and scrubs
-  accepted-AI terms/source lines and matching accepted recent commits
-  (including eviction-ledger and pinned-retry matches even after `accepted-ai`
-  markers have disappeared) from the persistent lexical profile while preserving
-  non-AI recent commits and tone data; when accepted history, the ledger, and
-  pinned retry entries are unavailable, markdown-only scrub removes accepted-AI
-  marker/source lines but preserves unknown recent commits; it does not delete
-  ENV, CORRECTION, provider profiles, Keychain secrets, or Rime userdb
-- retry protection extends the existing `accepted-ai-learning.clear.json`
-  marker, not a new sidecar. Schema version remains `1`, with `clearedAt` and
-  optional `[String]` field `pendingEvictedCommitEntries`. Before changing the
-  ledger or deleting history, clear atomically pins the union of prior pending
-  entries, the pre-clear ledger, and active-record commit digests. Pin-write
-  failure leaves ledger/history and other learning files unchanged; no new
-  durable protection can be assumed against future ordinary rotation. Once the pin
-  is durable, later failures still synchronize peers with actual disk history
-  outside the file lock. New entries are digests; inherited legacy ledger
-  entries retain their matching semantics
-- ordinary append/compaction never rewrites the clear marker, so required
-  scrub inputs remain available even after more accepts rotate the ledger back
-  to 4,096 entries. Retry reloads those pins from disk. Only after lexical
-  JSON/markdown scrub succeeds is the eviction ledger removed and the marker
-  rewritten without the pending field; a failure finalizing the marker retains
-  the pins for another retry
-- old schema-version-1 markers without the optional field remain readable as
-  having no pending entries. Unreadable retry entries abort clear before history
-  deletion. Old maintenance writers do not retain the new field when replacing
-  the marker; mixed old/new writers are not guaranteed to preserve pending
-  scrub inputs, so use the current maintenance writer for clear retries
-- runtime and maintenance writes, including startup summary repair, use a shared
-  lock file so rebuild, clear, startup repair, and accepted-record appends do not
-  publish stale summaries across processes
-- runtime snapshot reads observe the clear marker before returning accepted-AI
-  summaries so active input-method processes stop injecting cleared learning
-  without requiring a restart or another accepted record
+  and feedback history, summary, mirror, and any legacy evicted-commits files,
+  writes clear markers (`accepted-ai-learning.clear.json` /
+  `accepted-ai-feedback.clear.json`) so running stores drop cached entries
+  immediately, removes the derived lexical profile cache files
+  (`lexical-profile.json` and `LEXICAL_PROFILE.md`, which regenerate naturally
+  from Rime userdb on subsequent typing) so neither retained nor previously
+  evicted accepted-AI commits survive a clear or retried clear, and never
+  deletes ENV, CORRECTION, provider profiles, Keychain secrets, or Rime userdb
+- runtime and maintenance writes use a shared lock file so rebuild, clear, and
+  accepted-record appends do not publish stale summaries across processes
+- runtime snapshot reads observe the clear marker via `stat` metadata before
+  returning accepted-AI summaries so active input-method processes stop
+  injecting cleared learning without requiring a restart or another accepted
+  record
 
 `AIAcceptedFeedbackStore`:
 
+- initializes lazily (zero `flock` or disk I/O on startup), serves lock-free
+  `stat`-cached snapshot reads, appends incrementally using its in-memory
+  window, and fails open on corrupt JSONL rows
+  (`accepted_feedback_corrupted_rows:<n>`) with self-healing compaction/rebuild
 - appends only verified post-accept edit signals to
   `~/Library/Application Support/KnowType/AI/accepted-ai-feedback.jsonl`
 - writes bounded feedback summary JSON to
@@ -1078,28 +1001,29 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
 - skips feedback containing secret-like deleted or replacement text
 - treats unknown, stale, moved, or unverified cursor ranges as no signal rather
   than negative feedback
-- `LexicalProfileRuntime` reloads the persisted lexical profile when its
-  in-memory cache still contains accepted-AI source data after accepted learning
-  has been cleared, and it filters any remaining accepted-AI terms/source lines
-  before building request-time `LEXICAL_PROFILE.md`
+- `LexicalProfileRuntime` coalesces back-to-back `scheduleRefresh` calls within
+  the debounce window, caches parsed `.userdb.txt` terms by file stat
+  (`mtime`/`size`/`inode`) so unchanged userdb exports skip directory walking
+  and re-parsing, and never performs synchronous `reloadFromDisk()` on the main
+  thread inside `lexicalContextSnapshot` (instead filtering cleared
+  `accepted-ai` entries in memory immediately and dispatching a coalesced
+  background reload)
 - `diagnose-inputmethod.sh --json` includes `userData.acceptedLearning` with the
   same status shape subset used by settings diagnostics
 
-Rime userdb profile refresh is a background-only input-method task. It calls
-librime sync as a best-effort freshness step, reads the live active schema from
-the Rime session, resolves that schema's `translator/user_dict` or
-`translator/dictionary`, scans for that dictionary's
-`*.userdb.txt`, and parses standard `code<TAB>text<TAB>c=... d=... t=...` rows
-while keeping compatibility with legacy `text<TAB>code<TAB>frequency` fixtures.
-Metadata rows identify the lexical text column by treating Rime code columns as
-ASCII lowercase code strings, so both `code<TAB>text<TAB>c=...` snapshots and
-reversed metadata fixtures avoid persisting code strings as user terms.
-Snapshot selection prefers the local `installation_id` sync folder, then chooses
-deterministically by root, mtime, and path. Refreshes use a process-wide store
-and generation gate shared by IMK sessions. JSON/Markdown bytes are staged
-outside the generation gate, and conditional publish re-checks freshness without
-holding the gate lock across filesystem operations. If a refresh becomes stale
-mid-publish, any promoted profile files are rolled back before the task returns.
+Rime userdb profile refresh is a background-only input-method task. It reads the
+live active schema from the Rime session, resolves that schema's
+`translator/user_dict` or `translator/dictionary`, scans for that dictionary's
+`*.userdb.txt` (skipping directory re-scan and re-parse when the cached snapshot
+path's `stat` stamp is unchanged), and parses standard
+`code<TAB>text<TAB>c=... d=... t=...` rows while keeping compatibility with
+legacy `text<TAB>code<TAB>frequency` fixtures. Metadata rows identify the
+lexical text column by treating Rime code columns as ASCII lowercase code
+strings, so both `code<TAB>text<TAB>c=...` snapshots and reversed metadata
+fixtures avoid persisting code strings as user terms. Snapshot selection prefers
+the local `installation_id` sync folder, then chooses deterministically by root,
+mtime, and path. Refreshes use a process-wide store and generation gate shared
+by IMK sessions, publishing atomically via `LexicalProfileStore.saveIfCurrent`.
 AI requests merge persisted `LEXICAL_PROFILE.md` terms only when the stored
 profile schema matches the active Rime schema. They do not add the current
 composition's Rime candidate page to the lexical profile.

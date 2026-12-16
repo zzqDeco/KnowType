@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct AIAcceptedLearningMaintenanceStatus: Codable, Equatable, Sendable {
@@ -75,14 +76,11 @@ public struct AIAcceptedFeedbackSummaryStatus: Codable, Equatable, Sendable {
 public struct AIAcceptedLearningMaintenance {
     public enum Error: LocalizedError, Equatable {
         case clearRequiresConfirmation
-        case undecodableHistoryRows
 
         public var errorDescription: String? {
             switch self {
             case .clearRequiresConfirmation:
                 return "clear requires --yes to delete accepted AI learning history"
-            case .undecodableHistoryRows:
-                return "rebuild refused: accepted AI learning history contains undecodable rows"
             }
         }
     }
@@ -90,7 +88,6 @@ public struct AIAcceptedLearningMaintenance {
     private struct ClearMarker: Codable {
         var schemaVersion: Int = 1
         var clearedAt: String
-        var pendingEvictedCommitEntries: [String]?
     }
 
     public var historyURL: URL
@@ -102,7 +99,6 @@ public struct AIAcceptedLearningMaintenance {
     public var lexicalJSONURL: URL
     public var lexicalMarkdownURL: URL
     public var clearMarkerURL: URL
-    public var evictedCommitsURL: URL
     public var feedbackClearMarkerURL: URL
     public var lockURL: URL
     public var maxRecordCount: Int {
@@ -136,8 +132,6 @@ public struct AIAcceptedLearningMaintenance {
         self.lexicalMarkdownURL = lexicalMarkdownURL
         self.clearMarkerURL = acceptedLearningClearMarkerURL(historyURL: historyURL)
             ?? historyURL.deletingLastPathComponent().appendingPathComponent("accepted-ai-learning.clear.json")
-        self.evictedCommitsURL = acceptedLearningEvictedCommitsURL(historyURL: historyURL)
-            ?? historyURL.deletingLastPathComponent().appendingPathComponent("accepted-ai-learning.evicted-commits.json")
         self.feedbackClearMarkerURL = acceptedFeedbackClearMarkerURL(historyURL: feedbackHistoryURL)
             ?? feedbackHistoryURL.deletingLastPathComponent().appendingPathComponent("accepted-ai-feedback.clear.json")
         self.lockURL = acceptedLearningLockURL(historyURL: historyURL)
@@ -248,7 +242,8 @@ public struct AIAcceptedLearningMaintenance {
             if feedbackRecords.isEmpty, !feedbackSummaryExists {
                 feedbackSummaryIsCurrent = feedbackSummary == nil
             } else {
-                feedbackSummaryIsCurrent = feedbackSummary?.feedbackCount == feedbackRecords.count
+                feedbackSummaryIsCurrent = feedbackRecords.count <= effectiveMaxRecordCount
+                    && feedbackSummary?.feedbackCount == feedbackRecords.count
                     && feedbackSummary?.historyHash == feedbackHistoryHash
             }
             if feedbackSummaryExists, feedbackSummary == nil {
@@ -331,26 +326,21 @@ public struct AIAcceptedLearningMaintenance {
     @discardableResult
     public func rebuild() throws -> AIAcceptedLearningMaintenanceStatus {
         let effectiveMaxRecordCount = max(1, maxRecordCount)
+        var rebuildWarnings: [String] = []
+
         try withAcceptedLearningFileLock(lockURL: lockURL, fileManager: fileManager) {
             let loaded = try loadRecordsOrThrow()
-            guard loaded.warnings.isEmpty else {
-                throw Error.undecodableHistoryRows
-            }
-            let loadedRecords = loaded.records
             let records: [AIAcceptedLearningRecord]
-            if loadedRecords.count > effectiveMaxRecordCount {
-                let overflowCount = loadedRecords.count - effectiveMaxRecordCount
-                try recordAcceptedLearningEvictedCommits(
-                    Array(loadedRecords.prefix(overflowCount)),
-                    historyURL: historyURL,
-                    evictedCommitsURL: evictedCommitsURL,
-                    fileManager: fileManager
-                )
-                records = Array(loadedRecords.suffix(effectiveMaxRecordCount))
+            if loaded.corruptedLineCount > 0 || loaded.records.count > effectiveMaxRecordCount {
+                records = Array(loaded.records.suffix(effectiveMaxRecordCount))
                 try writeHistoryRecords(records)
+                if loaded.corruptedLineCount > 0 {
+                    rebuildWarnings.append("skipped_invalid_history_lines:\(loaded.corruptedLineCount)")
+                }
             } else {
-                records = loadedRecords
+                records = loaded.records
             }
+
             let summary = AIAcceptedLearningStore.buildSummary(records: records, generatedAt: Date())
             if let summary {
                 try atomicWrite(encode(summary), to: summaryURL)
@@ -362,19 +352,30 @@ public struct AIAcceptedLearningMaintenance {
                 try removeIfExists(summaryURL)
                 try removeIfExists(mirrorURL)
             }
+
             try withAcceptedFeedbackFileLock(
                 lockURL: acceptedFeedbackLockURL(historyURL: feedbackHistoryURL),
                 fileManager: fileManager
             ) {
                 let loadedFeedback = try loadFeedbackRecordsOrThrow()
-                guard loadedFeedback.warnings.isEmpty else {
-                    throw Error.undecodableHistoryRows
+                let feedbackRecords: [AIAcceptedFeedbackRecord]
+                if loadedFeedback.corruptedLineCount > 0 || loadedFeedback.records.count > effectiveMaxRecordCount {
+                    feedbackRecords = Array(loadedFeedback.records.suffix(effectiveMaxRecordCount))
+                    try writeFeedbackRecords(feedbackRecords)
+                    if loadedFeedback.corruptedLineCount > 0 {
+                        rebuildWarnings.append("skipped_invalid_feedback_history_lines:\(loadedFeedback.corruptedLineCount)")
+                    }
+                } else {
+                    feedbackRecords = loadedFeedback.records
                 }
-                let feedbackRecords = loadedFeedback.records
+
                 let feedbackSummary = AIAcceptedFeedbackStore.buildSummary(records: feedbackRecords, generatedAt: Date())
                 if let feedbackSummary {
                     try atomicWrite(encode(feedbackSummary), to: feedbackSummaryURL)
-                    try atomicWrite(Data(AIAcceptedFeedbackStore.renderMarkdown(feedbackSummary).utf8), to: feedbackMirrorURL)
+                    try atomicWrite(
+                        Data(AIAcceptedFeedbackStore.renderMarkdown(feedbackSummary).utf8),
+                        to: feedbackMirrorURL
+                    )
                 } else {
                     try removeIfExists(feedbackSummaryURL)
                     try removeIfExists(feedbackMirrorURL)
@@ -382,7 +383,9 @@ public struct AIAcceptedLearningMaintenance {
             }
         }
         synchronizePeerAcceptedLearningStores(for: historyURL)
-        return status(action: "rebuilt")
+        var result = status(action: "rebuilt")
+        result.warnings.append(contentsOf: rebuildWarnings)
+        return result
     }
 
     @discardableResult
@@ -396,35 +399,18 @@ public struct AIAcceptedLearningMaintenance {
                 synchronizePeerAcceptedLearningStores(for: historyURL)
             }
         }
+
         try withAcceptedLearningFileLock(lockURL: lockURL, fileManager: fileManager) {
-            let currentRecords = try loadRecordsOrThrow().records
-            let acceptedCommitTexts = acceptedCommitTextVariants(from: currentRecords)
-            let preClearEvictedEntries = Set(
-                try loadAcceptedLearningEvictedCommitListOrThrow(
-                    from: evictedCommitsURL,
-                    fileManager: fileManager
-                )
-            )
-            let pendingClearEntries = try pendingClearEvictedCommitEntries()
-            let currentRecordDigests = acceptedLearningCommitDigestVariants(from: currentRecords)
-            let evictedCommitEntries = pendingClearEntries
-                .union(preClearEvictedEntries)
-                .union(currentRecordDigests)
-            // Persist scrub inputs before any ledger or history mutation.
-            try atomicWrite(clearMarkerPayload(pendingEvictedCommitEntries: evictedCommitEntries), to: clearMarkerURL)
-            didWriteClearMarkers = true
-            if !currentRecords.isEmpty {
-                try recordAcceptedLearningEvictedCommits(
-                    currentRecords,
-                    historyURL: historyURL,
-                    evictedCommitsURL: evictedCommitsURL,
-                    maxEntries: preClearEvictedEntries.count + currentRecordDigests.count,
-                    fileManager: fileManager
-                )
-            }
             try removeIfExists(historyURL)
             try removeIfExists(summaryURL)
             try removeIfExists(mirrorURL)
+            let legacyEvictedURL = historyURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("accepted-ai-learning.evicted-commits.json")
+            try? removeIfExists(legacyEvictedURL)
+            try atomicWrite(clearMarkerPayload(), to: clearMarkerURL)
+            didWriteClearMarkers = true
+
             try withAcceptedFeedbackFileLock(
                 lockURL: acceptedFeedbackLockURL(historyURL: feedbackHistoryURL),
                 fileManager: fileManager
@@ -434,45 +420,43 @@ public struct AIAcceptedLearningMaintenance {
                 try removeIfExists(feedbackMirrorURL)
                 try atomicWrite(clearMarkerPayload(), to: feedbackClearMarkerURL)
             }
-            try scrubAcceptedAIFromLexicalProfile(
-                acceptedCommitTexts: acceptedCommitTexts,
-                evictedCommitEntries: evictedCommitEntries
-            )
-            try removeIfExists(evictedCommitsURL)
-            try atomicWrite(clearMarkerPayload(), to: clearMarkerURL)
+
+            try removeDerivedLexicalProfileCache()
         }
         return status(action: "cleared")
     }
 
-    private func loadRecordsOrThrow() throws -> (records: [AIAcceptedLearningRecord], warnings: [String]) {
+    // MARK: - Private Helpers
+
+    private func loadRecordsOrThrow() throws -> (
+        records: [AIAcceptedLearningRecord],
+        corruptedLineCount: Int,
+        warnings: [String]
+    ) {
         let data: Data
         do {
             data = try Data(contentsOf: historyURL)
         } catch {
-            if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: historyURL.path) {
-                return ([], [])
+            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: historyURL.path) {
+                return ([], 0, [])
             }
             throw error
         }
-
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var records: [AIAcceptedLearningRecord] = []
-        var invalidLineCount = 0
-        for row in splitJSONLLines(in: data) {
-            guard let record = try? decoder.decode(AIAcceptedLearningRecord.self, from: row) else {
-                invalidLineCount += 1
-                continue
-            }
-            records.append(record)
-        }
-
-        let warnings = invalidLineCount > 0 ? ["invalid_history_lines:\(invalidLineCount)"] : []
-        return (records, warnings)
+        let decoded = decodeJSONLLines(AIAcceptedLearningRecord.self, from: data, decoder: decoder)
+        let warnings = decoded.corruptedLineCount > 0
+            ? ["invalid_history_lines:\(decoded.corruptedLineCount)"]
+            : []
+        return (decoded.records, decoded.corruptedLineCount, warnings)
     }
 
-    private func loadRecords() -> (records: [AIAcceptedLearningRecord], warnings: [String]) {
-        (try? loadRecordsOrThrow()) ?? ([], [])
+    private func loadRecords() -> (
+        records: [AIAcceptedLearningRecord],
+        corruptedLineCount: Int,
+        warnings: [String]
+    ) {
+        (try? loadRecordsOrThrow()) ?? ([], 0, [])
     }
 
     private func loadSummary() -> (exists: Bool, summary: AIAcceptedLanguageSummary?) {
@@ -485,35 +469,35 @@ public struct AIAcceptedLearningMaintenance {
         return (exists, try? decoder.decode(AIAcceptedLanguageSummary.self, from: data))
     }
 
-    private func loadFeedbackRecordsOrThrow() throws -> (records: [AIAcceptedFeedbackRecord], warnings: [String]) {
+    private func loadFeedbackRecordsOrThrow() throws -> (
+        records: [AIAcceptedFeedbackRecord],
+        corruptedLineCount: Int,
+        warnings: [String]
+    ) {
         let data: Data
         do {
             data = try Data(contentsOf: feedbackHistoryURL)
         } catch {
-            if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: feedbackHistoryURL.path) {
-                return ([], [])
+            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: feedbackHistoryURL.path) {
+                return ([], 0, [])
             }
             throw error
         }
-
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var records: [AIAcceptedFeedbackRecord] = []
-        var invalidLineCount = 0
-        for row in splitJSONLLines(in: data) {
-            guard let record = try? decoder.decode(AIAcceptedFeedbackRecord.self, from: row) else {
-                invalidLineCount += 1
-                continue
-            }
-            records.append(record)
-        }
-
-        let warnings = invalidLineCount > 0 ? ["invalid_feedback_history_lines:\(invalidLineCount)"] : []
-        return (records, warnings)
+        let decoded = decodeJSONLLines(AIAcceptedFeedbackRecord.self, from: data, decoder: decoder)
+        let warnings = decoded.corruptedLineCount > 0
+            ? ["invalid_feedback_history_lines:\(decoded.corruptedLineCount)"]
+            : []
+        return (decoded.records, decoded.corruptedLineCount, warnings)
     }
 
-    private func loadFeedbackRecords() -> (records: [AIAcceptedFeedbackRecord], warnings: [String]) {
-        (try? loadFeedbackRecordsOrThrow()) ?? ([], [])
+    private func loadFeedbackRecords() -> (
+        records: [AIAcceptedFeedbackRecord],
+        corruptedLineCount: Int,
+        warnings: [String]
+    ) {
+        (try? loadFeedbackRecordsOrThrow()) ?? ([], 0, [])
     }
 
     private func loadFeedbackSummary() -> (exists: Bool, summary: AIAcceptedFeedbackSummary?) {
@@ -540,6 +524,38 @@ public struct AIAcceptedLearningMaintenance {
         return false
     }
 
+    private func removeDerivedLexicalProfileCache() throws {
+        let lexicalLockURL = lexicalProfileLockURL(
+            jsonURL: lexicalJSONURL,
+            markdownURL: lexicalMarkdownURL
+        )
+        let hasLexicalFiles = pathExistsOrIsSymlink(lexicalJSONURL)
+            || pathExistsOrIsSymlink(lexicalMarkdownURL)
+        guard hasLexicalFiles else { return }
+
+        try withLexicalProfileFileLock(lockURL: lexicalLockURL, fileManager: fileManager) {
+            var firstError: (any Swift.Error)?
+            do {
+                try removeIfExists(lexicalJSONURL)
+            } catch {
+                firstError = error
+            }
+            do {
+                try removeIfExists(lexicalMarkdownURL)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+            if let firstError {
+                throw firstError
+            }
+        }
+    }
+
+    private func pathExistsOrIsSymlink(_ url: URL) -> Bool {
+        var metadata = stat()
+        return url.path.withCString { lstat($0, &metadata) } == 0
+    }
+
     private func encode<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -559,354 +575,35 @@ public struct AIAcceptedLearningMaintenance {
         try atomicWrite(buffer, to: historyURL)
     }
 
+    private func writeFeedbackRecords(_ records: [AIAcceptedFeedbackRecord]) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var buffer = Data()
+        for record in records {
+            let data = try encoder.encode(record)
+            buffer.append(data)
+            buffer.append(0x0A)
+        }
+        try atomicWrite(buffer, to: feedbackHistoryURL)
+    }
+
     private func atomicWrite(_ data: Data, to url: URL) throws {
         try secureAtomicWrite(data, to: url, fileManager: fileManager)
     }
 
     private func removeIfExists(_ url: URL) throws {
-        guard fileManager.fileExists(atPath: url.path) else {
-            return
-        }
-        try fileManager.removeItem(at: url)
-    }
-
-    private func pendingClearEvictedCommitEntries() throws -> Set<String> {
-        let data: Data
         do {
-            data = try Data(contentsOf: clearMarkerURL)
+            try fileManager.removeItem(at: url)
         } catch {
-            if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: clearMarkerURL.path) {
-                return []
-            }
-            throw error
-        }
-        let marker = try JSONDecoder().decode(ClearMarker.self, from: data)
-        return Set(marker.pendingEvictedCommitEntries ?? [])
-    }
-
-    private func clearMarkerPayload(pendingEvictedCommitEntries: Set<String> = []) throws -> Data {
-        try encode(ClearMarker(
-            clearedAt: dateString(Date()),
-            pendingEvictedCommitEntries: pendingEvictedCommitEntries.isEmpty
-                ? nil
-                : pendingEvictedCommitEntries.sorted()
-        ))
-    }
-
-    private func scrubAcceptedAIFromLexicalProfile(
-        acceptedCommitTexts: Set<String>,
-        evictedCommitEntries: Set<String>
-    ) throws {
-        let lexicalLockURL = lexicalProfileLockURL(
-            jsonURL: lexicalJSONURL,
-            markdownURL: lexicalMarkdownURL
-        )
-        let hasLexicalFilesOrLock = try withExistingLexicalProfileFileLock(
-            lockURL: lexicalLockURL,
-            fileManager: fileManager
-        ) {
-            fileManager.fileExists(atPath: lexicalJSONURL.path)
-                || fileManager.fileExists(atPath: lexicalMarkdownURL.path)
-                || (lexicalLockURL.map { fileManager.fileExists(atPath: $0.path) } ?? false)
-        }
-        guard hasLexicalFilesOrLock else {
-            return
-        }
-        try withLexicalProfileFileLock(
-            lockURL: lexicalLockURL,
-            fileManager: fileManager
-        ) {
-            try scrubAcceptedAIFromLexicalProfileLocked(
-                acceptedCommitTexts: acceptedCommitTexts,
-                evictedCommitEntries: evictedCommitEntries
-            )
-        }
-    }
-
-    private func scrubAcceptedAIFromLexicalProfileLocked(
-        acceptedCommitTexts: Set<String>,
-        evictedCommitEntries: Set<String>
-    ) throws {
-        guard fileManager.fileExists(atPath: lexicalJSONURL.path) else {
-            if fileManager.fileExists(atPath: lexicalMarkdownURL.path) {
-                try scrubAcceptedAIFromLexicalMarkdownOnly(
-                    acceptedCommitTexts: acceptedCommitTexts,
-                    evictedCommitEntries: evictedCommitEntries
-                )
-            }
-            return
-        }
-        let data: Data
-        do {
-            data = try Data(contentsOf: lexicalJSONURL)
-        } catch {
-            if fileManager.fileExists(atPath: lexicalMarkdownURL.path) {
-                try? scrubAcceptedAIFromLexicalMarkdownOnly(
-                    acceptedCommitTexts: acceptedCommitTexts,
-                    evictedCommitEntries: evictedCommitEntries
-                )
-            }
-            throw error
-        }
-        if let jsonObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           jsonObject.isEmpty {
-            if fileManager.fileExists(atPath: lexicalMarkdownURL.path) {
-                try scrubAcceptedAIFromLexicalMarkdownOnly(
-                    acceptedCommitTexts: acceptedCommitTexts,
-                    evictedCommitEntries: evictedCommitEntries
-                )
-            }
-            return
-        }
-        let profile: PersistentLexicalProfile
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            profile = try decoder.decode(PersistentLexicalProfile.self, from: data)
-        } catch {
-            if fileManager.fileExists(atPath: lexicalMarkdownURL.path) {
-                try? scrubAcceptedAIFromLexicalMarkdownOnly(
-                    acceptedCommitTexts: acceptedCommitTexts,
-                    evictedCommitEntries: evictedCommitEntries
-                )
-            }
-            throw error
-        }
-
-        let hadAcceptedSource = profile.lexicalContext.sourceSummary.contains {
-            $0.hasPrefix("accepted-ai")
-        } || profile.lexicalContext.terms.contains { $0.source == "accepted-ai" }
-        let scrubbedRecentCommits = profile.lexicalContext.recentCommits.filter {
-            !matchesAcceptedCommit(
-                $0,
-                acceptedCommitTexts: acceptedCommitTexts,
-                evictedCommitEntries: evictedCommitEntries
-            )
-        }
-        let hadMatchingRecentCommit = scrubbedRecentCommits.count != profile.lexicalContext.recentCommits.count
-        guard hadAcceptedSource || hadMatchingRecentCommit else {
-            if fileManager.fileExists(atPath: lexicalMarkdownURL.path) {
-                try scrubAcceptedAIFromLexicalMarkdownOnly(
-                    acceptedCommitTexts: acceptedCommitTexts,
-                    evictedCommitEntries: evictedCommitEntries
-                )
-            }
-            return
-        }
-        let scrubbedContext = LexicalContextSnapshot(
-            terms: profile.lexicalContext.terms.filter { $0.source != "accepted-ai" },
-            recentCommits: scrubbedRecentCommits,
-            toneProfile: profile.lexicalContext.toneProfile,
-            sourceSummary: profile.lexicalContext.sourceSummary.filter { !$0.hasPrefix("accepted-ai") }
-        )
-        let scrubbedProfile = PersistentLexicalProfile(
-            generatedAt: Date(),
-            schemaID: profile.schemaID,
-            rimeSnapshotPath: profile.rimeSnapshotPath,
-            rimeSnapshotModifiedAt: profile.rimeSnapshotModifiedAt,
-            lexicalContext: scrubbedContext
-        )
-        try atomicWrite(encode(scrubbedProfile), to: lexicalJSONURL)
-        try atomicWrite(Data(scrubbedContext.markdown.utf8), to: lexicalMarkdownURL)
-    }
-
-    private func scrubAcceptedAIFromLexicalMarkdownOnly(
-        acceptedCommitTexts: Set<String>,
-        evictedCommitEntries: Set<String>
-    ) throws {
-        guard fileManager.fileExists(atPath: lexicalMarkdownURL.path) else {
-            return
-        }
-        let content: String
-        do {
-            content = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        } catch {
-            if isAcceptedLearningNoSuchFileError(error) || !fileManager.fileExists(atPath: lexicalMarkdownURL.path) {
+            if isStorageNoSuchFileError(error) {
                 return
             }
             throw error
         }
-
-        enum MarkdownSection {
-            case header
-            case recentTerms
-            case recentCommits
-            case sources
-            case other
-        }
-
-        let normalizedContent = content.replacingOccurrences(of: "\r\n", with: "\n")
-        let hadTrailingNewline = normalizedContent.hasSuffix("\n")
-        let stripped = hadTrailingNewline ? String(normalizedContent.dropLast()) : normalizedContent
-        let lines = stripped.isEmpty
-            ? []
-            : stripped.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-
-        var output: [String] = []
-        var section: MarkdownSection = .header
-        var didModify = false
-        var removedInSection = false
-        var remainingItemsInSection = 0
-
-        func finalizeSectionIfNeeded(beforeHeading: Bool) {
-            guard removedInSection, remainingItemsInSection == 0 else { return }
-            let placeholder: String?
-            switch section {
-            case .recentTerms:
-                placeholder = "- No stable terms yet."
-            case .recentCommits:
-                placeholder = "- No recent committed text yet."
-            case .sources:
-                placeholder = "- none"
-            case .header, .other:
-                placeholder = nil
-            }
-            guard let placeholder else { return }
-            var trailingBlanks = 0
-            while output.last == "" {
-                output.removeLast()
-                trailingBlanks += 1
-            }
-            output.append(placeholder)
-            if beforeHeading {
-                for _ in 0..<max(1, trailingBlanks) {
-                    output.append("")
-                }
-            } else if trailingBlanks > 0 {
-                for _ in 0..<trailingBlanks {
-                    output.append("")
-                }
-            }
-        }
-
-        for line in lines {
-            let trimmedCR = line.hasSuffix("\r") ? String(line.dropLast()) : line
-            if trimmedCR.hasPrefix("## ") {
-                finalizeSectionIfNeeded(beforeHeading: true)
-                switch trimmedCR {
-                case "## Recent Terms":
-                    section = .recentTerms
-                case "## Recent Commits":
-                    section = .recentCommits
-                case "## Sources":
-                    section = .sources
-                default:
-                    section = .other
-                }
-                removedInSection = false
-                remainingItemsInSection = 0
-                output.append(line)
-                continue
-            }
-
-            switch section {
-            case .recentTerms:
-                if trimmedCR.hasPrefix("- ") {
-                    if Self.isAcceptedAITermMarkdownLine(trimmedCR) {
-                        didModify = true
-                        removedInSection = true
-                        continue
-                    }
-                    remainingItemsInSection += 1
-                }
-            case .recentCommits:
-                if trimmedCR.hasPrefix("- ") {
-                    let commit = String(trimmedCR.dropFirst(2))
-                    if matchesAcceptedCommit(
-                        commit,
-                        acceptedCommitTexts: acceptedCommitTexts,
-                        evictedCommitEntries: evictedCommitEntries
-                    ) {
-                        didModify = true
-                        removedInSection = true
-                        continue
-                    }
-                    remainingItemsInSection += 1
-                }
-            case .sources:
-                if trimmedCR.hasPrefix("- ") {
-                    if Self.isAcceptedAISourceMarkdownLine(trimmedCR, allowAnyAcceptedAIPrefix: true) {
-                        didModify = true
-                        removedInSection = true
-                        continue
-                    }
-                    remainingItemsInSection += 1
-                }
-            case .header:
-                if Self.isAcceptedAISourceMarkdownLine(trimmedCR, allowAnyAcceptedAIPrefix: false) {
-                    didModify = true
-                    removedInSection = true
-                    continue
-                }
-            case .other:
-                break
-            }
-            output.append(line)
-        }
-        finalizeSectionIfNeeded(beforeHeading: false)
-
-        guard didModify else {
-            return
-        }
-        let rendered = output.isEmpty ? "" : output.joined(separator: "\n") + "\n"
-        try atomicWrite(Data(rendered.utf8), to: lexicalMarkdownURL)
     }
 
-    private static func isAcceptedAITermMarkdownLine(_ line: String) -> Bool {
-        guard line.hasPrefix("- "), line.hasSuffix("]") else {
-            return false
-        }
-        guard let bracketRange = line.range(of: " [", options: .backwards) else {
-            return false
-        }
-        let metadata = line[bracketRange.upperBound..<line.index(before: line.endIndex)]
-        return metadata.hasPrefix("accepted-ai,") || metadata == "accepted-ai"
-    }
-
-    private static func isAcceptedAISourceMarkdownLine(
-        _ line: String,
-        allowAnyAcceptedAIPrefix: Bool
-    ) -> Bool {
-        if allowAnyAcceptedAIPrefix {
-            return line.hasPrefix("- accepted-ai")
-        }
-        return line.hasPrefix("- accepted-ai:") || line.hasPrefix("- accepted-ai-summary:")
-    }
-
-    private func matchesAcceptedCommit(
-        _ text: String,
-        acceptedCommitTexts: Set<String>,
-        evictedCommitEntries: Set<String>
-    ) -> Bool {
-        let normalized = normalizedCommitText(text)
-        guard !normalized.isEmpty else {
-            return false
-        }
-        if acceptedCommitTexts.contains(normalized) || evictedCommitEntries.contains(normalized) {
-            return true
-        }
-        return evictedCommitEntries.contains(acceptedLearningCommitTextDigest(normalized))
-    }
-
-    private func acceptedCommitTextVariants(from records: [AIAcceptedLearningRecord]) -> Set<String> {
-        Set(
-            records.flatMap { record in
-                let clean = normalizedCommitText(record.acceptedText)
-                guard !clean.isEmpty else {
-                    return [String]()
-                }
-                if clean.count <= 48 {
-                    return [clean]
-                }
-                return [clean, String(clean.prefix(48)) + "..."]
-            }
-        )
-    }
-
-    private func normalizedCommitText(_ text: String) -> String {
-        text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    private func clearMarkerPayload() throws -> Data {
+        try encode(ClearMarker(clearedAt: dateString(Date())))
     }
 
     private func modificationDateString(_ url: URL) -> String? {

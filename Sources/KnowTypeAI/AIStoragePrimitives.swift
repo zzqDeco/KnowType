@@ -141,6 +141,97 @@ func isStorageNoSuchFileError(_ error: Error) -> Bool {
     return false
 }
 
+// MARK: - Lightweight File Stat & Bounded Reads
+
+struct FileStatStamp: Sendable, Equatable {
+    var inode: UInt64
+    var size: Int64
+    var mtimeSeconds: Int
+    var mtimeNanoseconds: Int
+}
+
+func fileStatStamp(at url: URL) -> FileStatStamp? {
+    var metadata = stat()
+    let result = url.path.withCString { stat($0, &metadata) }
+    guard result == 0 else {
+        return nil
+    }
+    return FileStatStamp(
+        inode: metadata.st_ino,
+        size: metadata.st_size,
+        mtimeSeconds: metadata.st_mtimespec.tv_sec,
+        mtimeNanoseconds: metadata.st_mtimespec.tv_nsec
+    )
+}
+
+func readBoundedData(at url: URL, limit: Int) throws -> Data {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    return try readBoundedData(from: handle, limit: limit)
+}
+
+func readBoundedData(from handle: FileHandle, limit: Int) throws -> Data {
+    let maxBytes = max(0, limit)
+    var data = Data()
+    while data.count <= maxBytes {
+        let chunkSize = min(64 * 1_024, maxBytes + 1 - data.count)
+        guard chunkSize > 0 else { break }
+        let chunk = try handle.read(upToCount: chunkSize) ?? Data()
+        if chunk.isEmpty { break }
+        data.append(chunk)
+    }
+    guard data.count <= maxBytes else {
+        throw CocoaError(.fileReadTooLarge)
+    }
+    return data
+}
+
+func readFilePrefix(at url: URL, maxBytes: Int) throws -> (data: Data, truncated: Bool) {
+    let limit = max(0, maxBytes)
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var data = Data()
+    while data.count <= limit {
+        let chunkSize = min(64 * 1_024, limit + 1 - data.count)
+        guard chunkSize > 0 else { break }
+        let chunk = try handle.read(upToCount: chunkSize) ?? Data()
+        if chunk.isEmpty { break }
+        data.append(chunk)
+    }
+    if data.count > limit {
+        return (Data(data.prefix(limit)), true)
+    }
+    return (data, false)
+}
+
+func appendPrivateData(
+    _ data: Data,
+    to url: URL,
+    fileManager: FileManager = .default
+) throws {
+    guard !data.isEmpty else { return }
+    let fd = openWithEINTR(url.path, flags: O_WRONLY | O_APPEND | O_CLOEXEC, mode: 0o600)
+    if fd < 0 {
+        let err = errno
+        if err == ENOENT {
+            try secureAtomicWrite(data, to: url, fileManager: fileManager)
+            return
+        }
+        throw posixError(from: err)
+    }
+    var closed = false
+    defer {
+        if !closed {
+            _ = Darwin.close(fd)
+        }
+    }
+    try writeAllWithEINTR(fd, data: data)
+    closed = true
+    if Darwin.close(fd) != 0, errno != EINTR {
+        throw posixError()
+    }
+}
+
 // MARK: - Private Atomic File Writes
 
 func writePrivateTemporaryFile(
@@ -409,4 +500,26 @@ func appendJSONLLine(
         throw posixError()
     }
     try writeAllWithEINTR(fd, data: line)
+}
+
+struct DecodedJSONLRecords<T: Decodable> {
+    var records: [T]
+    var corruptedLineCount: Int
+}
+
+func decodeJSONLLines<T: Decodable>(
+    _ type: T.Type,
+    from data: Data,
+    decoder: JSONDecoder
+) -> DecodedJSONLRecords<T> {
+    var records: [T] = []
+    var corruptedLineCount = 0
+    for row in splitJSONLLines(in: data) {
+        if let decoded = try? decoder.decode(T.self, from: row) {
+            records.append(decoded)
+        } else {
+            corruptedLineCount += 1
+        }
+    }
+    return DecodedJSONLRecords(records: records, corruptedLineCount: corruptedLineCount)
 }

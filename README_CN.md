@@ -281,36 +281,39 @@ OpenAI Chat、OpenAI Responses 与 Anthropic Messages 适配器默认发送
 AI 上下文文件位于 `~/.knowtype/`。`ENV.md` 保存 AI 推荐槽使用的本地上下文
 记忆，`CORRECTION.md` 保存用户可编辑的 AI 纠错说明，`LEXICAL_PROFILE.md`
 是由 Rime userdb 词频、KnowType 近期提交、选择历史，以及用户明确接受过的
-AI 推荐摘要合成的本地 top-K 词汇画像镜像。用户接受 AI 推荐后立即发生、
-且光标范围可验证的编辑会单独汇总为本地 AI feedback；普通 Backspace 不会
-自动当成负反馈。Accepted-AI 历史滑窗保留最近 500 条记录；普通压缩时，
-`accepted-ai-learning.evicted-commits.json` 最多保留 4096 条淘汰提交的
-SHA-256 摘要。失败 clear 的 scrub 输入会固定保存在既有
-`accepted-ai-learning.clear.json` marker 的可选 `pendingEvictedCommitEntries`
-字段中，直到词汇画像清理成功，不受后续 ledger 轮转影响。旧 marker 仍可读取，
-但旧 maintenance writer 不会保留此字段，不能保证混用新旧版本 clear 的安全性。
-即使本地 append 失败，其他进程的变更仍会使学习缓存失效。非空且无法解码的
-history 行保留原始字节，并阻止 append、压缩和 rebuild，直到数据修复。
+AI 推荐摘要合成的本地 top-K 词汇画像镜像。`ENV.md` 与 `CORRECTION.md` 在
+用户笔记超过 4 KiB UTF-8 预算时采用 fail-open 策略，在内存中按合法 UTF-8
+scalar 边界平滑截断而不会禁用 AI，并通过文件 `stat` 元数据缓存读取结果，
+读取时不再反复修改文件权限。用户接受 AI 推荐后立即发生、且光标范围可验证的
+编辑会单独汇总为本地 AI feedback；普通 Backspace 不会自动当成负反馈。
+Accepted-AI 与 feedback 历史均以最近 500 条记录的滑窗保存在本机，按需懒加载
+（不阻塞 IMK 启动）、提供无锁 `stat` 缓存读取，且在遇到损坏的 JSONL 行时
+fail-open：跳过无法解码的行、记录不含原文的告警计数，并在后续压缩或 `rebuild`
+时自动清理自愈。
 Learning 和 feedback 历史只保存在本机 Application Support，不会直接注入
 provider 请求；canonical lexical profile JSON 位于
 `~/Library/Application Support/KnowType/AI/`，传统输入引擎不依赖这些文件。
 可以用 `./scripts/accepted-learning.sh status`、`rebuild` 或 `clear --yes`
-查看、重建或删除 accepted-AI learning/feedback 数据。显式确认的 clear 仍会破坏性
-删除历史，包括无法解码的行；它会清理 accepted-AI 词汇画像上下文，但不会删除
+查看、重建或删除 accepted-AI learning/feedback 数据。`rebuild` 会跳过损坏的
+JSONL 行、重写有效滑窗记录并输出跳过计数告警；显式确认的 `clear --yes` 会
+删除 accepted-AI learning 与 feedback 文件，并一并移除派生的词汇画像缓存
+（`lexical-profile.json` 与 `LEXICAL_PROFILE.md`，后续打字会按 Rime userdb
+自动重建），确保历史或已淘汰的 accepted-AI 提交不会残留，且不会删除
 Rime、provider、Keychain、ENV 或 CORRECTION 数据。
 已提交的 Context Digest 事件会先以 JSONL 保存在本机
 `~/.knowtype/events/`。事件文本字段最多保留 2048 个 Unicode scalar；raw input
 或 locked prefix 超过 4 KiB UTF-8 时跳过 AI 且不做语义截断。pending 最多保留
-500 条或 1 MiB，溢出后丢弃最旧的派生事件。每次 provider digest 最多 claim
+500 条或 1 MiB，溢出后丢弃最旧的派生事件。每次 provider digest 最多处理
 最旧的 50 条或 48 KiB。生产环境只有在 pending 达到 50 条或最旧 pending 已满
-24 小时时才处理；成功 digest 最多每 6 小时一次，滚动 24 小时最多 4 次。成功
-预算会跨重启持久化，claim 后仍有 tail 时也必须等待下一个 6 小时窗口，不会立即
-追赶 backlog。`ENV.md` 最多有一个 managed generated marker pair 和一个 canonical
-User Notes；非法 digest candidate 会在写入或 claim 前拒绝。成功 claim 会移入
-`events/processed/`；该目录的保留目标为 7 天、100 个文件和 10 MiB。每次成功的本地
-归档后都会执行 best-effort 清理，包括 provider digest claim 后的归档和 provider
-digest 前的本地归档。清理会排除当前归档，删除失败时目录可暂时超出这些目标；启动和
-安装时不会清理或写入历史数据。Recommendation 与 digest 使用各自的逻辑/HTTP 预算，并在共享的 privacy-safe
+24 小时时才处理；成功 digest 最多每 6 小时一次，滚动 24 小时最多 4 次。调度状态
+（`ENV.digest-schedule.json`）跨重启 best-effort 持久化，若文件损坏或存在
+未来时间戳则自动 fail-open（输出 `context_schedule_reset` 诊断并重置，不阻塞
+事件记录）。`ENV.md` 仅更新受管的 generated 区块并保留 `User Notes`，用户手改
+标题或标记时读取路径会平滑提取可用内容并在下次 digest 写入时自动规范化；非法
+digest candidate 会在写入和归档前被拒绝。已处理的事件批次会移入
+`events/processed/`，该目录的保留目标为 7 天、100 个文件和 10 MiB。每次成功的
+本地归档后都会执行 best-effort 清理并保护本次归档；启动和安装时不会清理或写入
+历史数据。Recommendation 与 digest 使用各自的逻辑/HTTP 预算，并在共享的 privacy-safe
 provider identity gate 上按 `.interactive` / `.background` 分 lane 隔离 single-flight
 与普通重试冷却，后台长上下文 digest 不会以 busy 阻塞实时打字推荐；429 限流与
 401/403 鉴权冷却仍在同一 provider identity 上跨 lane 共享。有效的标准 `Retry-After`

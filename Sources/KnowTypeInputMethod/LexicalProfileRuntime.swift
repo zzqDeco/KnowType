@@ -1,10 +1,39 @@
 import CryptoKit
+import Darwin
 import Foundation
 import KnowTypeAI
 import KnowTypeCore
 
 final class LexicalProfileRuntime: @unchecked Sendable {
     private static let summaryReadyObserverRegistry = AcceptedSummaryRefreshObserverRegistry()
+
+    private struct UserDBFileStamp: Equatable, Sendable {
+        var inode: UInt64
+        var size: Int64
+        var mtimeSeconds: Int
+        var mtimeNanoseconds: Int
+
+        static func read(at url: URL) -> UserDBFileStamp? {
+            var metadata = stat()
+            guard url.path.withCString({ stat($0, &metadata) }) == 0 else {
+                return nil
+            }
+            return UserDBFileStamp(
+                inode: metadata.st_ino,
+                size: metadata.st_size,
+                mtimeSeconds: metadata.st_mtimespec.tv_sec,
+                mtimeNanoseconds: metadata.st_mtimespec.tv_nsec
+            )
+        }
+    }
+
+    private struct CachedUserDBParse: Sendable {
+        var schemaID: String
+        var fileURL: URL
+        var fileStamp: UserDBFileStamp?
+        var modifiedAt: Date?
+        var terms: [LexicalContextTerm]
+    }
 
     private let store: LexicalProfileStore
     private let rimeMaintenanceService: (any RimeUserDBTextSnapshotProviding)?
@@ -15,7 +44,12 @@ final class LexicalProfileRuntime: @unchecked Sendable {
     private let refreshGate: LexicalProfileRefreshGate
     private let stateLock = NSLock()
     private var refreshTask: Task<Void, Never>?
+    private var backgroundReloadTask: Task<Void, Never>?
     private var latestRefreshContext: LexicalProfileRefreshContext?
+    private var latestRefreshReason: String?
+    private var pendingRefreshGeneration: Int?
+    private var isDebouncePending = false
+    private var cachedUserDBParse: CachedUserDBParse?
 
     init(
         store: LexicalProfileStore,
@@ -37,7 +71,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         diagnosticSink.record(
             AIRecommendationDiagnosticEvent(
                 stage: .lexicalProfileLoad,
-                reason: store.currentSnapshot() == nil ? "empty" : "loaded"
+                reason: "deferred"
             )
         )
     }
@@ -46,7 +80,12 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         stateLock.lock()
         refreshTask?.cancel()
         refreshTask = nil
+        backgroundReloadTask?.cancel()
+        backgroundReloadTask = nil
         latestRefreshContext = nil
+        latestRefreshReason = nil
+        pendingRefreshGeneration = nil
+        isDebouncePending = false
         stateLock.unlock()
         Self.summaryReadyObserverRegistry.unregister(
             runtime: self,
@@ -64,13 +103,14 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         selectionHistory: [String]
     ) -> LexicalContextSnapshot? {
         let acceptedSummary = acceptedLearningProvider?.snapshot(schemaID: schemaID)
-        var persisted = store.currentProfile()
-        var persistedLexicalContext = persisted?.schemaID == schemaID ? persisted?.lexicalContext : nil
-        if acceptedSummary == nil, Self.containsAcceptedAI(persistedLexicalContext) {
-            persisted = store.reloadFromDisk()
-            persistedLexicalContext = persisted?.schemaID == schemaID ? persisted?.lexicalContext : nil
-        }
+        let persisted = store.currentProfile()
+        let persistedLexicalContext = persisted?.schemaID == schemaID ? persisted?.lexicalContext : nil
         let persistedStillHasAcceptedAI = acceptedSummary == nil && Self.containsAcceptedAI(persistedLexicalContext)
+        if persistedStillHasAcceptedAI {
+            // Never block the main thread with synchronous disk reload; refresh in the background
+            // while stripping accepted-AI entries from the in-memory view immediately.
+            scheduleBackgroundStoreReload()
+        }
         let persistentTerms = (persistedLexicalContext?.terms ?? []).filter { $0.source != "accepted-ai" }
         let persistentRecentCommits = persistedStillHasAcceptedAI ? [] : (persistedLexicalContext?.recentCommits ?? [])
         let persistentSourceSummary = (persistedLexicalContext?.sourceSummary ?? []).filter { !$0.hasPrefix("accepted-ai") }
@@ -90,7 +130,12 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         stateLock.lock()
         refreshTask?.cancel()
         refreshTask = nil
+        backgroundReloadTask?.cancel()
+        backgroundReloadTask = nil
         latestRefreshContext = nil
+        latestRefreshReason = nil
+        pendingRefreshGeneration = nil
+        isDebouncePending = false
         stateLock.unlock()
         Self.summaryReadyObserverRegistry.unregister(
             runtime: self,
@@ -121,70 +166,161 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         stateLock.unlock()
     }
 
+    private func scheduleBackgroundStoreReload() {
+        let store = store
+        stateLock.lock()
+        if backgroundReloadTask != nil {
+            stateLock.unlock()
+            return
+        }
+        backgroundReloadTask = Task.detached(priority: .utility) { [weak self] in
+            _ = store.reloadFromDisk()
+            self?.clearBackgroundReloadTask()
+        }
+        stateLock.unlock()
+    }
+
+    private func clearBackgroundReloadTask() {
+        stateLock.lock()
+        backgroundReloadTask = nil
+        stateLock.unlock()
+    }
+
+    private func claimPendingRefreshState(
+        fallbackReason: String
+    ) -> (context: LexicalProfileRefreshContext, reason: String, generation: Int, cachedParse: CachedUserDBParse?)? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        isDebouncePending = false
+        guard let latestContext = latestRefreshContext,
+              let latestGeneration = pendingRefreshGeneration else {
+            return nil
+        }
+        return (latestContext, latestRefreshReason ?? fallbackReason, latestGeneration, cachedUserDBParse)
+    }
+
+    private func storeCachedUserDBParse(_ parse: CachedUserDBParse) {
+        stateLock.lock()
+        cachedUserDBParse = parse
+        stateLock.unlock()
+    }
+
     private func scheduleRefreshLocked(
         reason: String,
         context: LexicalProfileRefreshContext
     ) {
+        guard let rimeMaintenanceService else {
+            latestRefreshContext = nil
+            latestRefreshReason = nil
+            pendingRefreshGeneration = nil
+            isDebouncePending = false
+            return
+        }
+
+        // Coalesce back-to-back calls (e.g. selection + commit from one commit action)
+        // into the single pending debounce window instead of cancelling and respawning tasks.
+        latestRefreshContext = context
+        latestRefreshReason = reason
+        if isDebouncePending, let existingGeneration = pendingRefreshGeneration {
+            if !refreshGate.isCurrent(existingGeneration) {
+                pendingRefreshGeneration = refreshGate.next()
+            }
+            return
+        }
+
+        let generation = refreshGate.next()
+        pendingRefreshGeneration = generation
+        isDebouncePending = true
+        refreshTask?.cancel()
+
         let store = store
-        let rimeMaintenanceService = rimeMaintenanceService
         let diagnosticSink = diagnosticSink
         let builder = builder
         let parser = RimeUserDBTextParser(maxTerms: 64)
         let refreshGate = refreshGate
         let acceptedLearningProvider = acceptedLearningProvider
 
-        guard let rimeMaintenanceService else {
-            latestRefreshContext = nil
-            return
-        }
-        latestRefreshContext = context
-        let generation = refreshGate.next()
-        refreshTask?.cancel()
-        let task = Task.detached(priority: .utility) {
+        let task = Task.detached(priority: .utility) { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: 500_000_000)
             } catch {
                 return
             }
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, let self else {
                 return
             }
-            diagnosticSink.record(
-                AIRecommendationDiagnosticEvent(
-                    stage: .rimeUserDBSnapshotLoadStart,
-                    candidateCount: context.recentCommits.count + context.selectionHistory.count,
-                    reason: reason
-                )
-            )
+
+            guard let claimed = self.claimPendingRefreshState(fallbackReason: reason) else {
+                return
+            }
+            let activeContext = claimed.context
+            let activeReason = claimed.reason
+            let activeGeneration = claimed.generation
+            let cachedParse = claimed.cachedParse
+
             do {
-                let snapshot = try await rimeMaintenanceService.userDBTextSnapshot(schemaID: context.schemaID)
-                guard !Task.isCancelled else {
-                    return
+                let terms: [LexicalContextTerm]
+                let snapshotURL: URL
+                let snapshotModifiedAt: Date?
+
+                if let cached = cachedParse,
+                   cached.schemaID == activeContext.schemaID,
+                   let cachedStamp = cached.fileStamp,
+                   UserDBFileStamp.read(at: cached.fileURL) == cachedStamp {
+                    terms = cached.terms
+                    snapshotURL = cached.fileURL
+                    snapshotModifiedAt = cached.modifiedAt
+                } else {
+                    diagnosticSink.record(
+                        AIRecommendationDiagnosticEvent(
+                            stage: .rimeUserDBSnapshotLoadStart,
+                            candidateCount: activeContext.recentCommits.count + activeContext.selectionHistory.count,
+                            reason: activeReason
+                        )
+                    )
+                    let snapshot = try await rimeMaintenanceService.userDBTextSnapshot(schemaID: activeContext.schemaID)
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    diagnosticSink.record(
+                        AIRecommendationDiagnosticEvent(
+                            stage: .rimeUserDBSnapshotLoadEnd,
+                            reason: "path_hash=\(Self.pathHash(snapshot.fileURL.path))"
+                        )
+                    )
+                    let currentStamp = UserDBFileStamp.read(at: snapshot.fileURL)
+                    terms = parser.parse(snapshot)
+                    diagnosticSink.record(
+                        AIRecommendationDiagnosticEvent(
+                            stage: .rimeUserDBParse,
+                            candidateCount: terms.count,
+                            reason: "schema=\(snapshot.schemaID)"
+                        )
+                    )
+                    let postParseStamp = UserDBFileStamp.read(at: snapshot.fileURL)
+                    snapshotURL = snapshot.fileURL
+                    snapshotModifiedAt = snapshot.modifiedAt
+                    self.storeCachedUserDBParse(
+                        CachedUserDBParse(
+                            schemaID: activeContext.schemaID,
+                            fileURL: snapshotURL,
+                            fileStamp: currentStamp == postParseStamp ? currentStamp : nil,
+                            modifiedAt: snapshotModifiedAt,
+                            terms: terms
+                        )
+                    )
                 }
-                diagnosticSink.record(
-                    AIRecommendationDiagnosticEvent(
-                        stage: .rimeUserDBSnapshotLoadEnd,
-                        reason: "path_hash=\(Self.pathHash(snapshot.fileURL.path))"
-                    )
-                )
-                let terms = parser.parse(snapshot)
-                diagnosticSink.record(
-                    AIRecommendationDiagnosticEvent(
-                        stage: .rimeUserDBParse,
-                        candidateCount: terms.count,
-                        reason: "schema=\(snapshot.schemaID)"
-                    )
-                )
-                let acceptedSummary = acceptedLearningProvider?.snapshot(schemaID: context.schemaID)
+
+                let acceptedSummary = acceptedLearningProvider?.snapshot(schemaID: activeContext.schemaID)
                 guard let lexical = builder.snapshot(
-                    recentCommits: context.recentCommits,
-                    selectionHistory: context.selectionHistory,
+                    recentCommits: activeContext.recentCommits,
+                    selectionHistory: activeContext.selectionHistory,
                     acceptedAITerms: acceptedSummary?.termProfile ?? [],
                     acceptedAIRecentCommits: acceptedSummary?.recentAcceptedCommits ?? [],
                     acceptedAISourceSummary: acceptedSummary?.sourceSummary ?? [],
                     persistentTerms: terms,
                     persistentSourceSummary: [
-                        "rime-userdb-snapshot: \(Self.pathHash(snapshot.fileURL.path))"
+                        "rime-userdb-snapshot: \(Self.pathHash(snapshotURL.path))"
                     ]
                 ) else {
                     diagnosticSink.record(
@@ -199,26 +335,22 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                 guard !Task.isCancelled else {
                     return
                 }
-                let transaction = try store.prepareSave(
+                guard let _ = try store.saveIfCurrent(
                     snapshot: lexical,
-                    schemaID: context.schemaID,
-                    rimeSnapshotURL: snapshot.fileURL,
-                    rimeSnapshotModifiedAt: snapshot.modifiedAt
-                )
-                guard !Task.isCancelled else {
-                    store.discardPreparedSave(transaction)
-                    return
-                }
-                guard let _ = try store.commitPreparedSaveIfCurrent(transaction, shouldCommit: {
-                    !Task.isCancelled && refreshGate.isCurrent(generation)
-                }) else {
+                    schemaID: activeContext.schemaID,
+                    rimeSnapshotURL: snapshotURL,
+                    rimeSnapshotModifiedAt: snapshotModifiedAt,
+                    shouldCommit: {
+                        !Task.isCancelled && refreshGate.isCurrent(activeGeneration)
+                    }
+                ) else {
                     return
                 }
                 diagnosticSink.record(
                     AIRecommendationDiagnosticEvent(
                         stage: .lexicalProfileUpdated,
                         candidateCount: lexical.terms.count,
-                        reason: "generation=\(generation)"
+                        reason: "generation=\(activeGeneration)"
                     )
                 )
             } catch {
@@ -353,7 +485,7 @@ private final class AcceptedSummaryRefreshObserverRegistry: @unchecked Sendable 
     }
 }
 
-private struct LexicalProfileRefreshContext: Sendable {
+private struct LexicalProfileRefreshContext: Equatable, Sendable {
     var schemaID: String
     var recentCommits: [String]
     var selectionHistory: [String]

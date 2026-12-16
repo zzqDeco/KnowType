@@ -1,13 +1,8 @@
 import CryptoKit
-import Darwin
 import Foundation
 
 public enum TypingEventStoreError: Error, Equatable {
     case pendingContentChanged
-}
-
-private enum TypingEventCompactionError: Error {
-    case potentialDigestRecordExceedsRetentionBudget
 }
 
 struct TypingEventInventory: Sendable, Equatable {
@@ -16,13 +11,15 @@ struct TypingEventInventory: Sendable, Equatable {
     var protectedEventCount: Int
     var unprotectedEventCount: Int
     var oldestEventTimestamp: Date?
+    var endsWithNewline: Bool = true
 
     static let empty = TypingEventInventory(
         eventCount: 0,
         byteCount: 0,
         protectedEventCount: 0,
         unprotectedEventCount: 0,
-        oldestEventTimestamp: nil
+        oldestEventTimestamp: nil,
+        endsWithNewline: true
     )
 
     var isProtectedOnly: Bool {
@@ -64,12 +61,6 @@ struct TypingEventRetentionPolicy: Sendable, Equatable {
     static let `default` = TypingEventRetentionPolicy()
 }
 
-enum TypingEventPendingPrefixProtection: Sendable, Equatable {
-    case none
-    case claimed(Data)
-    case potentialDigest
-}
-
 struct TypingEventAppendResult: Sendable, Equatable {
     var inventory: TypingEventInventory
     var truncatedScalarCount: Int
@@ -84,166 +75,8 @@ struct TypingEventArchiveResult: Sendable, Equatable {
     static let empty = TypingEventArchiveResult(deletedFileCount: 0, deletedByteCount: 0)
 }
 
-enum ProcessedArchiveValidation: Sendable, Equatable {
-    case missing
-    case valid
-    case invalid
-}
-
-enum PendingClaimedPrefixValidation: Sendable, Equatable {
-    case missing
-    case notMatching
-    case matching(TypingEventSnapshot)
-    case indeterminate
-}
-
-final class TypingEventStoreTestProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private var inventoryScans = 0
-    private var digestSnapshotDecodes = 0
-    private var atomicRewrites = 0
-    private var maximumBufferedReadBytes = 0
-    private var failedArchiveDeletionsRemaining = 0
-    private var failedPendingArchivesRemaining = 0
-    private var failedPermissionChangesRemaining = 0
-    private var failedClaimedPrefixReadsRemaining = 0
-    private var nextProcessedArchiveModificationDate: Date?
-
-    var inventoryScanCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return inventoryScans
-    }
-
-    var digestSnapshotDecodeCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return digestSnapshotDecodes
-    }
-
-    var atomicRewriteCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return atomicRewrites
-    }
-
-    var maximumBufferedReadByteCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return maximumBufferedReadBytes
-    }
-
-    func failNextArchiveDeletions(_ count: Int) {
-        lock.lock()
-        failedArchiveDeletionsRemaining = max(0, count)
-        lock.unlock()
-    }
-
-    func failNextPendingArchives(_ count: Int) {
-        lock.lock()
-        failedPendingArchivesRemaining = max(0, count)
-        lock.unlock()
-    }
-
-    func failNextPermissionChanges(_ count: Int) {
-        lock.lock()
-        failedPermissionChangesRemaining = max(0, count)
-        lock.unlock()
-    }
-
-    func failNextClaimedPrefixReads(_ count: Int) {
-        lock.lock()
-        failedClaimedPrefixReadsRemaining = max(0, count)
-        lock.unlock()
-    }
-
-    func forceNextProcessedArchiveModificationDate(_ date: Date) {
-        lock.lock()
-        nextProcessedArchiveModificationDate = date
-        lock.unlock()
-    }
-
-    fileprivate func recordInventoryScan() {
-        lock.lock()
-        inventoryScans += 1
-        lock.unlock()
-    }
-
-    fileprivate func recordDigestSnapshotDecode() {
-        lock.lock()
-        digestSnapshotDecodes += 1
-        lock.unlock()
-    }
-
-    fileprivate func recordAtomicRewrite() {
-        lock.lock()
-        atomicRewrites += 1
-        lock.unlock()
-    }
-
-    fileprivate func recordBufferedRead(byteCount: Int) {
-        lock.lock()
-        maximumBufferedReadBytes = max(maximumBufferedReadBytes, byteCount)
-        lock.unlock()
-    }
-
-    fileprivate func shouldFailArchiveDeletion() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard failedArchiveDeletionsRemaining > 0 else {
-            return false
-        }
-        failedArchiveDeletionsRemaining -= 1
-        return true
-    }
-
-    fileprivate func shouldFailPendingArchive() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard failedPendingArchivesRemaining > 0 else {
-            return false
-        }
-        failedPendingArchivesRemaining -= 1
-        return true
-    }
-
-    fileprivate func shouldFailPermissionChange() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard failedPermissionChangesRemaining > 0 else {
-            return false
-        }
-        failedPermissionChangesRemaining -= 1
-        return true
-    }
-
-    fileprivate func shouldFailClaimedPrefixRead() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard failedClaimedPrefixReadsRemaining > 0 else {
-            return false
-        }
-        failedClaimedPrefixReadsRemaining -= 1
-        return true
-    }
-
-    fileprivate func takeNextProcessedArchiveModificationDate() -> Date? {
-        lock.lock()
-        defer { lock.unlock() }
-        let date = nextProcessedArchiveModificationDate
-        nextProcessedArchiveModificationDate = nil
-        return date
-    }
-}
-
-private struct TypingEventFileMetadata: Sendable, Equatable {
-    var byteCount: Int
-    var modificationDate: Date?
-    var fileNumber: UInt64?
-}
-
 private struct TypingEventInventoryCacheEntry: Sendable {
-    var metadata: TypingEventFileMetadata
+    var stamp: FileStatStamp
     var inventory: TypingEventInventory
 }
 
@@ -261,7 +94,6 @@ public final class TypingEventStore: @unchecked Sendable {
     private let processedDirectoryURL: URL
     private let fileManager: FileManager
     private let retentionPolicy: TypingEventRetentionPolicy
-    private let testProbe: TypingEventStoreTestProbe?
     private let now: @Sendable () -> Date
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -274,7 +106,6 @@ public final class TypingEventStore: @unchecked Sendable {
         self.processedDirectoryURL = eventsDirectoryURL.appendingPathComponent("processed", isDirectory: true)
         self.fileManager = fileManager
         self.retentionPolicy = .default
-        self.testProbe = nil
         self.now = Date.init
         self.encoder = JSONEncoder()
         self.decoder = JSONDecoder()
@@ -286,14 +117,12 @@ public final class TypingEventStore: @unchecked Sendable {
         eventsDirectoryURL: URL,
         fileManager: FileManager = .default,
         retentionPolicy: TypingEventRetentionPolicy,
-        testProbe: TypingEventStoreTestProbe? = nil,
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.eventsFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.jsonl")
         self.processedDirectoryURL = eventsDirectoryURL.appendingPathComponent("processed", isDirectory: true)
         self.fileManager = fileManager
         self.retentionPolicy = retentionPolicy
-        self.testProbe = testProbe
         self.now = now
         self.encoder = JSONEncoder()
         self.decoder = JSONDecoder()
@@ -305,10 +134,7 @@ public final class TypingEventStore: @unchecked Sendable {
         _ = try appendBounded(event)
     }
 
-    func appendBounded(
-        _ event: AITypingEvent,
-        prefixProtection: TypingEventPendingPrefixProtection = .none
-    ) throws -> TypingEventAppendResult {
+    func appendBounded(_ event: AITypingEvent) throws -> TypingEventAppendResult {
         try withTypingEventFileLock {
             var boundedEvent = event
             let rawResult = boundedText(event.rawInput)
@@ -322,35 +148,26 @@ public final class TypingEventStore: @unchecked Sendable {
             boundedEvent.appName = appNameResult.text
             boundedEvent.candidateSource = candidateSourceResult.text
 
-            try fileManager.createDirectory(
-                at: eventsFileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let existingInventory = try inventorySynchronously(
-                prefixProtection: prefixProtection
-            )
+            let existingInventory = try inventorySynchronously()
             var line = try encoder.encode(boundedEvent)
             line.append(0x0A)
+
             var appendPayload = Data(capacity: line.count + 1)
-            if try pendingFileNeedsAppendSeparator(
-                expectedByteCount: existingInventory.byteCount
-            ) {
+            if existingInventory.byteCount > 0 && !existingInventory.endsWithNewline {
                 appendPayload.append(0x0A)
             }
             appendPayload.append(line)
-            if fileManager.fileExists(atPath: eventsFileURL.path) {
-                let handle = try secureFileHandleForWriting(at: eventsFileURL)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: appendPayload)
-                try setSecurePermissions(of: eventsFileURL)
+
+            if existingInventory.byteCount == 0 && fileStatStamp(at: eventsFileURL) == nil {
+                try secureAtomicWrite(appendPayload, to: eventsFileURL, fileManager: fileManager)
             } else {
-                try secureAtomicWrite(appendPayload, to: eventsFileURL)
+                try appendPrivateData(appendPayload, to: eventsFileURL, fileManager: fileManager)
             }
 
             var inventory = existingInventory
             inventory.eventCount += 1
             inventory.byteCount += appendPayload.count
+            inventory.endsWithNewline = true
             if Self.isProtectedOnlyEvent(boundedEvent) {
                 inventory.protectedEventCount += 1
             } else {
@@ -358,10 +175,7 @@ public final class TypingEventStore: @unchecked Sendable {
             }
             if boundedEvent.timestamp.timeIntervalSince1970.isFinite {
                 if let oldestEventTimestamp = inventory.oldestEventTimestamp {
-                    inventory.oldestEventTimestamp = min(
-                        oldestEventTimestamp,
-                        boundedEvent.timestamp
-                    )
+                    inventory.oldestEventTimestamp = min(oldestEventTimestamp, boundedEvent.timestamp)
                 } else {
                     inventory.oldestEventTimestamp = boundedEvent.timestamp
                 }
@@ -372,24 +186,10 @@ public final class TypingEventStore: @unchecked Sendable {
             var droppedByteCount = 0
             if inventory.eventCount > retentionPolicy.maximumPendingEventCount
                 || inventory.byteCount > retentionPolicy.maximumPendingByteCount {
-                do {
-                    let compaction = try compactPendingSynchronously(
-                        prefixProtection: prefixProtection,
-                        originalEventCount: inventory.eventCount
-                    )
-                    inventory = compaction.inventory
-                    droppedEventCount = compaction.droppedEventCount
-                    droppedByteCount = compaction.droppedByteCount
-                } catch TypingEventCompactionError.potentialDigestRecordExceedsRetentionBudget {
-                    try rollbackAppendPayloadSynchronously(
-                        appendPayload,
-                        originalByteCount: existingInventory.byteCount
-                    )
-                    inventory = existingInventory
-                    cacheInventory(inventory)
-                    droppedEventCount = 1
-                    droppedByteCount = appendPayload.count
-                }
+                let compaction = try compactPendingSynchronously(originalEventCount: inventory.eventCount)
+                inventory = compaction.inventory
+                droppedEventCount = compaction.droppedEventCount
+                droppedByteCount = compaction.droppedByteCount
             }
 
             return TypingEventAppendResult(
@@ -432,7 +232,6 @@ public final class TypingEventStore: @unchecked Sendable {
 
     func pendingDigestSnapshot() throws -> TypingEventSnapshot {
         try withTypingEventFileLock {
-            testProbe?.recordDigestSnapshotDecode()
             guard fileManager.fileExists(atPath: eventsFileURL.path) else {
                 return TypingEventSnapshot(
                     rawData: Data(),
@@ -449,52 +248,6 @@ public final class TypingEventStore: @unchecked Sendable {
         }
     }
 
-    func pendingDigestSnapshot(
-        prefixByteCount: Int,
-        eventCount: Int
-    ) throws -> TypingEventSnapshot {
-        guard prefixByteCount >= 0,
-              eventCount >= 0,
-              prefixByteCount <= retentionPolicy.maximumDigestByteCount else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        return try withTypingEventFileLock {
-            testProbe?.recordDigestSnapshotDecode()
-            guard prefixByteCount > 0 else {
-                guard eventCount == 0 else {
-                    throw TypingEventStoreError.pendingContentChanged
-                }
-                return TypingEventSnapshot(
-                    rawData: Data(),
-                    requestData: Data(),
-                    events: [],
-                    claimedEventCount: 0
-                )
-            }
-            guard fileManager.fileExists(atPath: eventsFileURL.path) else {
-                throw TypingEventStoreError.pendingContentChanged
-            }
-            let handle = try secureFileHandleForReading(at: eventsFileURL)
-            defer { try? handle.close() }
-            let rawData = try readBounded(
-                from: handle,
-                offset: 0,
-                byteCount: prefixByteCount
-            )
-            guard rawData.count == prefixByteCount else {
-                throw TypingEventStoreError.pendingContentChanged
-            }
-            let snapshot = decodeSnapshot(
-                rawData,
-                requestByteLimit: retentionPolicy.maximumDigestByteCount
-            )
-            guard snapshot.claimedEventCount == eventCount else {
-                throw TypingEventStoreError.pendingContentChanged
-            }
-            return snapshot
-        }
-    }
-
     func pendingFullSnapshot() throws -> TypingEventSnapshot {
         try withTypingEventFileLock {
             try fullSnapshotSynchronously()
@@ -504,17 +257,13 @@ public final class TypingEventStore: @unchecked Sendable {
     public func archivePendingEvents() async throws {
         try withTypingEventFileLock {
             let rawData = try fullSnapshotSynchronously().rawData
-            _ = try archivePendingEventsSynchronously(
-                matchingRawData: rawData
-            )
+            _ = try archivePendingEventsSynchronously(matchingRawData: rawData)
         }
     }
 
     public func archivePendingEvents(matchingRawContent rawContent: String) async throws {
         try withTypingEventFileLock {
-            _ = try archivePendingEventsSynchronously(
-                matchingRawData: Data(rawContent.utf8)
-            )
+            _ = try archivePendingEventsSynchronously(matchingRawData: Data(rawContent.utf8))
         }
     }
 
@@ -542,17 +291,15 @@ public final class TypingEventStore: @unchecked Sendable {
         }
     }
 
-    func archivePendingEvents(matching snapshot: TypingEventSnapshot) throws {
+    @discardableResult
+    func archivePendingEvents(matching snapshot: TypingEventSnapshot) throws -> TypingEventArchiveResult {
         try withTypingEventFileLock {
             if snapshot.events.isEmpty,
                snapshot.claimedEventCount > 0,
                snapshot.rawData.count >= retentionPolicy.maximumDigestByteCount {
-                _ = try archiveOversizedDigestLineSynchronously(expectedRawData: snapshot.rawData)
-                return
+                return try archiveOversizedDigestLineSynchronously(expectedRawData: snapshot.rawData)
             }
-            _ = try archivePendingEventsSynchronously(
-                matchingRawData: snapshot.rawData
-            )
+            return try archivePendingEventsSynchronously(matchingRawData: snapshot.rawData)
         }
     }
 
@@ -563,119 +310,16 @@ public final class TypingEventStore: @unchecked Sendable {
         }
     }
 
-    func hasProcessedArchive(prefixSHA256: String, byteCount: Int) -> Bool {
-        processedArchiveValidation(prefixSHA256: prefixSHA256, byteCount: byteCount) == .valid
+    static func isProtectedOnlyEvent(_ event: AITypingEvent) -> Bool {
+        guard event.candidateSource == "protected" else {
+            return false
+        }
+        let protectedValues = [event.rawInput, event.committedText].compactMap { $0 }
+        return !protectedValues.isEmpty
+            && protectedValues.allSatisfy { $0.hasPrefix("protected:") }
     }
 
-    func processedArchiveValidation(
-        prefixSHA256: String,
-        byteCount: Int
-    ) -> ProcessedArchiveValidation {
-        guard prefixSHA256.count == 64,
-              prefixSHA256.allSatisfy(\.isHexDigit),
-              byteCount >= 0,
-              byteCount <= retentionPolicy.maximumPendingByteCount else { return .invalid }
-        let url = processedDirectoryURL.appendingPathComponent("typing-events-\(prefixSHA256).jsonl")
-        guard fileManager.fileExists(atPath: url.path) else { return .missing }
-        do {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            guard values.isRegularFile != false else { return .invalid }
-            let handle = try secureFileHandleForReading(at: url)
-            defer { try? handle.close() }
-            let data = try readBounded(from: handle, offset: 0, byteCount: byteCount + 1)
-            guard data.count == byteCount else { return .invalid }
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            return digest == prefixSHA256.lowercased() ? .valid : .invalid
-        } catch {
-            return .invalid
-        }
-    }
-
-    func pendingClaimedPrefixValidation(
-        prefixSHA256: String,
-        byteCount: Int,
-        eventCount: Int
-    ) -> PendingClaimedPrefixValidation {
-        guard prefixSHA256.count == 64,
-              prefixSHA256.allSatisfy(\.isHexDigit),
-              byteCount > 0,
-              byteCount <= retentionPolicy.maximumDigestByteCount,
-              eventCount > 0,
-              eventCount <= retentionPolicy.maximumDigestEventCount else {
-            return .indeterminate
-        }
-        return withTypingEventFileLock {
-            let archiveURL = processedDirectoryURL.appendingPathComponent(
-                "typing-events-\(prefixSHA256).jsonl"
-            )
-            do {
-                let archiveAttributes = try fileManager.attributesOfItem(atPath: archiveURL.path)
-                guard (archiveAttributes[.type] as? FileAttributeType) == .typeRegular else {
-                    return .indeterminate
-                }
-                let archiveHandle = try secureFileHandleForReading(at: archiveURL)
-                defer { try? archiveHandle.close() }
-                let expectedData = try readBounded(
-                    from: archiveHandle,
-                    offset: 0,
-                    byteCount: byteCount + 1
-                )
-                guard expectedData.count == byteCount,
-                      Self.sha256(expectedData) == prefixSHA256.lowercased() else {
-                    return .indeterminate
-                }
-
-                do {
-                    let pendingAttributes = try fileManager.attributesOfItem(
-                        atPath: eventsFileURL.path
-                    )
-                    guard (pendingAttributes[.type] as? FileAttributeType) == .typeRegular else {
-                        return .indeterminate
-                    }
-                } catch {
-                    return Self.isExplicitMissingFileError(error) ? .missing : .indeterminate
-                }
-                if testProbe?.shouldFailClaimedPrefixRead() == true {
-                    return .indeterminate
-                }
-                let pendingHandle: FileHandle
-                do {
-                    pendingHandle = try secureFileHandleForReading(at: eventsFileURL)
-                } catch {
-                    return Self.isExplicitMissingFileError(error) ? .missing : .indeterminate
-                }
-                defer { try? pendingHandle.close() }
-                let pendingPrefix: Data
-                do {
-                    pendingPrefix = try readBounded(
-                        from: pendingHandle,
-                        offset: 0,
-                        byteCount: byteCount
-                    )
-                } catch {
-                    return Self.isExplicitMissingFileError(error) ? .missing : .indeterminate
-                }
-                if pendingPrefix.count < byteCount {
-                    return expectedData.starts(with: pendingPrefix)
-                        ? .indeterminate
-                        : .notMatching
-                }
-                guard pendingPrefix == expectedData else {
-                    return .notMatching
-                }
-                let snapshot = decodeSnapshot(
-                    pendingPrefix,
-                    requestByteLimit: retentionPolicy.maximumDigestByteCount
-                )
-                guard snapshot.claimedEventCount == eventCount else {
-                    return .indeterminate
-                }
-                return .matching(snapshot)
-            } catch {
-                return .indeterminate
-            }
-        }
-    }
+    // MARK: - Private Storage Helpers
 
     private func boundedText(_ text: String?) -> (text: String?, removedScalarCount: Int) {
         guard let text else {
@@ -694,66 +338,53 @@ public final class TypingEventStore: @unchecked Sendable {
         return (result.text ?? "", result.removedScalarCount)
     }
 
-    private func inventorySynchronously(
-        prefixProtection: TypingEventPendingPrefixProtection = .none
-    ) throws -> TypingEventInventory {
+    private func inventorySynchronously() throws -> TypingEventInventory {
         let key = Self.normalizedPath(for: eventsFileURL)
-        guard fileManager.fileExists(atPath: eventsFileURL.path) else {
+        guard let stamp = fileStatStamp(at: eventsFileURL) else {
             typingEventInventoryCache.removeValue(forKey: key)
-            testProbe?.recordInventoryScan()
             return .empty
         }
-        if try pendingFileExceedsHardLimit() {
-            let compaction = try compactPendingSynchronously(
-                prefixProtection: prefixProtection,
-                originalEventCount: nil
-            )
-            testProbe?.recordInventoryScan()
-            return compaction.inventory
+        if stamp.size > Int64(retentionPolicy.maximumPendingByteCount) {
+            return try compactPendingSynchronously(originalEventCount: nil).inventory
         }
-        let metadata = fileMetadata()
-        if let metadata,
-           let cached = typingEventInventoryCache[key],
-           cached.metadata == metadata {
+        if let cached = typingEventInventoryCache[key], cached.stamp == stamp {
             return cached.inventory
         }
-        let data = try readPendingFileBounded()
-        if data.count > retentionPolicy.maximumPendingByteCount {
-            let compaction = try compactPendingSynchronously(
-                prefixProtection: prefixProtection,
-                originalEventCount: nil
-            )
-            testProbe?.recordInventoryScan()
-            return compaction.inventory
+
+        let data: Data
+        do {
+            data = try readBoundedData(at: eventsFileURL, limit: retentionPolicy.maximumPendingByteCount)
+        } catch let error as CocoaError where error.code == .fileReadTooLarge {
+            return try compactPendingSynchronously(originalEventCount: nil).inventory
+        } catch {
+            if isStorageNoSuchFileError(error) {
+                typingEventInventoryCache.removeValue(forKey: key)
+                return .empty
+            }
+            throw error
         }
-        let lines = Self.lines(in: data)
-        let inventory = inventory(for: lines, byteCount: data.count)
+
+        let inventory = inventory(for: data)
         if inventory.eventCount > retentionPolicy.maximumPendingEventCount
             || inventory.byteCount > retentionPolicy.maximumPendingByteCount {
-            let compaction = try compactPendingSynchronously(
-                prefixProtection: prefixProtection,
-                originalEventCount: inventory.eventCount
-            )
-            testProbe?.recordInventoryScan()
-            return compaction.inventory
+            return try compactPendingSynchronously(originalEventCount: inventory.eventCount).inventory
         }
-        if let metadata {
+        if let latestStamp = fileStatStamp(at: eventsFileURL), latestStamp == stamp {
             typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
-                metadata: metadata,
+                stamp: stamp,
                 inventory: inventory
             )
         } else {
             typingEventInventoryCache.removeValue(forKey: key)
         }
-        testProbe?.recordInventoryScan()
         return inventory
     }
 
     private func cacheInventory(_ inventory: TypingEventInventory) {
         let key = Self.normalizedPath(for: eventsFileURL)
-        if let metadata = fileMetadata() {
+        if let stamp = fileStatStamp(at: eventsFileURL) {
             typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
-                metadata: metadata,
+                stamp: stamp,
                 inventory: inventory
             )
         } else {
@@ -762,26 +393,19 @@ public final class TypingEventStore: @unchecked Sendable {
     }
 
     private func compactPendingSynchronously(
-        prefixProtection: TypingEventPendingPrefixProtection,
         originalEventCount: Int?
     ) throws -> (
         inventory: TypingEventInventory,
         droppedEventCount: Int,
         droppedByteCount: Int
     ) {
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
+        let handle = try FileHandle(forReadingFrom: eventsFileURL)
         defer { try? handle.close() }
         let fileLength = try handle.seekToEnd()
         guard fileLength <= UInt64(Int.max) else {
             throw TypingEventStoreError.pendingContentChanged
         }
         let originalByteCount = Int(fileLength)
-        let retainedPrefix = try retainedPendingPrefixSynchronously(
-            prefixProtection,
-            from: handle,
-            originalByteCount: originalByteCount
-        )
-        let retainedPrefixEventCount = Self.rawJSONLRecordCount(in: retainedPrefix)
         let compactedEventLimit = min(
             retentionPolicy.compactedPendingEventCount,
             retentionPolicy.maximumPendingEventCount
@@ -790,31 +414,14 @@ public final class TypingEventStore: @unchecked Sendable {
             retentionPolicy.compactedPendingByteCount,
             retentionPolicy.maximumPendingByteCount
         )
-        let requiresSuffixSeparator = !retainedPrefix.isEmpty
-            && retainedPrefix.last != 0x0A
-            && retainedPrefix.count < originalByteCount
-        let suffixSeparatorByteCount = requiresSuffixSeparator ? 1 : 0
-        let availableEventCount = max(
-            0,
-            compactedEventLimit - retainedPrefixEventCount
-        )
-        let availableByteCount = max(
-            0,
-            compactedByteLimit - retainedPrefix.count - suffixSeparatorByteCount
-        )
-        let tailStart = retainedPrefix.count
-        let suffixStart = max(tailStart, originalByteCount - availableByteCount)
-        var tailData = try readBounded(
+        let suffixStart = max(0, originalByteCount - compactedByteLimit)
+        var tailData = try readSlice(
             from: handle,
             offset: suffixStart,
             byteCount: max(0, originalByteCount - suffixStart)
         )
-        if suffixStart > tailStart {
-            let precedingByte = try readBounded(
-                from: handle,
-                offset: suffixStart - 1,
-                byteCount: 1
-            ).first
+        if suffixStart > 0 {
+            let precedingByte = try readSlice(from: handle, offset: suffixStart - 1, byteCount: 1).first
             if precedingByte != 0x0A {
                 if let newline = tailData.firstIndex(of: 0x0A) {
                     tailData = Data(tailData[tailData.index(after: newline)...])
@@ -827,245 +434,31 @@ public final class TypingEventStore: @unchecked Sendable {
         var retainedReversed: [Data] = []
         var retainedByteCount = 0
         for line in tailLines.reversed() {
-            guard retainedReversed.count < availableEventCount else {
+            guard retainedReversed.count < compactedEventLimit else {
                 break
             }
             guard line.count <= retentionPolicy.maximumDigestByteCount else {
                 continue
             }
-            guard retainedByteCount + line.count <= availableByteCount else {
+            guard retainedByteCount + line.count <= compactedByteLimit else {
                 continue
             }
             retainedReversed.append(line)
             retainedByteCount += line.count
         }
-        let retainedLines = retainedReversed.reversed()
-        var retainedData = Data(
-            capacity: retainedPrefix.count + suffixSeparatorByteCount + retainedByteCount
-        )
-        retainedData.append(retainedPrefix)
-        if requiresSuffixSeparator {
-            retainedData.append(0x0A)
+        var retainedData = Data(capacity: retainedByteCount)
+        for line in retainedReversed.reversed() {
+            retainedData.append(line)
         }
-        retainedLines.forEach { retainedData.append($0) }
-        guard retainedData.count <= compactedByteLimit,
-              Self.rawJSONLRecordCount(in: retainedData) <= compactedEventLimit else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        try secureAtomicWrite(retainedData, to: eventsFileURL)
-        testProbe?.recordAtomicRewrite()
+        try secureAtomicWrite(retainedData, to: eventsFileURL, fileManager: fileManager)
         let retainedInventory = inventory(for: retainedData)
         cacheInventory(retainedInventory)
         return (
             retainedInventory,
             originalEventCount.map { max(0, $0 - retainedInventory.eventCount) }
                 ?? (originalByteCount > retainedData.count ? 1 : 0),
-            max(0, originalByteCount - retainedPrefix.count - retainedByteCount)
+            max(0, originalByteCount - retainedData.count)
         )
-    }
-
-    private func retainedPendingPrefixSynchronously(
-        _ protection: TypingEventPendingPrefixProtection,
-        from handle: FileHandle,
-        originalByteCount: Int
-    ) throws -> Data {
-        let compactedEventLimit = min(
-            retentionPolicy.compactedPendingEventCount,
-            retentionPolicy.maximumPendingEventCount
-        )
-        let compactedByteLimit = min(
-            retentionPolicy.compactedPendingByteCount,
-            retentionPolicy.maximumPendingByteCount
-        )
-        let candidate: Data
-        let requiresFileMatchValidation: Bool
-        let permitsUnterminatedCandidate: Bool
-        let candidateByteLimit: Int
-        switch protection {
-        case .none:
-            return Data()
-        case .claimed(let claimedPrefix):
-            candidate = claimedPrefix
-            requiresFileMatchValidation = true
-            permitsUnterminatedCandidate = true
-            candidateByteLimit = retentionPolicy.maximumDigestByteCount
-        case .potentialDigest:
-            let boundedByteCount = min(
-                originalByteCount,
-                retentionPolicy.maximumDigestByteCount
-            )
-            guard boundedByteCount > 0 else { return Data() }
-            let boundedData = try readBounded(
-                from: handle,
-                offset: 0,
-                byteCount: boundedByteCount
-            )
-            let reachedEnd = boundedData.count == originalByteCount
-            let prefix = digestPrefixLength(
-                in: boundedData,
-                reachedEnd: reachedEnd
-            )
-            let boundedRecordCount = Self.rawJSONLRecordCount(in: boundedData)
-            let stoppedAtByteLimitWithTrailingRecord = !reachedEnd
-                && boundedData.count == retentionPolicy.maximumDigestByteCount
-                && boundedData.last != 0x0A
-                && boundedRecordCount <= retentionPolicy.maximumDigestEventCount
-            if stoppedAtByteLimitWithTrailingRecord {
-                guard boundedRecordCount <= compactedEventLimit else {
-                    throw TypingEventCompactionError
-                        .potentialDigestRecordExceedsRetentionBudget
-                }
-                let extensionByteLimit = max(
-                    0,
-                    min(originalByteCount, compactedByteLimit) - boundedData.count
-                )
-                guard let extensionData = try readThroughNextNewline(
-                    from: handle,
-                    offset: boundedData.count,
-                    byteCount: extensionByteLimit
-                ) else {
-                    throw TypingEventCompactionError
-                        .potentialDigestRecordExceedsRetentionBudget
-                }
-                var completedRecordPrefix = boundedData
-                completedRecordPrefix.append(extensionData)
-                candidate = completedRecordPrefix
-            } else {
-                candidate = Data(boundedData.prefix(prefix.byteCount))
-            }
-            requiresFileMatchValidation = false
-            permitsUnterminatedCandidate = reachedEnd
-            candidateByteLimit = compactedByteLimit
-        }
-
-        guard !candidate.isEmpty,
-              candidate.count <= candidateByteLimit,
-              candidate.count <= compactedByteLimit,
-              Self.rawJSONLRecordCount(in: candidate)
-                <= retentionPolicy.maximumDigestEventCount,
-              candidate.count <= originalByteCount,
-              candidate.last == 0x0A || permitsUnterminatedCandidate else {
-            return Data()
-        }
-        if requiresFileMatchValidation,
-           try readBounded(
-               from: handle,
-               offset: 0,
-               byteCount: candidate.count
-           ) != candidate {
-            return Data()
-        }
-        return candidate
-    }
-
-    private func pendingFileNeedsAppendSeparator(
-        expectedByteCount: Int
-    ) throws -> Bool {
-        guard expectedByteCount > 0 else {
-            return false
-        }
-        guard fileManager.fileExists(atPath: eventsFileURL.path) else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
-        defer { try? handle.close() }
-        let fileLength = try handle.seekToEnd()
-        guard fileLength == UInt64(expectedByteCount) else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        guard let finalByte = try readBounded(
-            from: handle,
-            offset: expectedByteCount - 1,
-            byteCount: 1
-        ).first else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        return finalByte != 0x0A
-    }
-
-    private func rollbackAppendPayloadSynchronously(
-        _ appendPayload: Data,
-        originalByteCount: Int
-    ) throws {
-        let (expectedByteCount, overflowed) = originalByteCount.addingReportingOverflow(
-            appendPayload.count
-        )
-        guard !overflowed, expectedByteCount < Int.max else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
-        let currentData: Data
-        do {
-            currentData = try readBounded(
-                from: handle,
-                offset: 0,
-                byteCount: expectedByteCount + 1
-            )
-            try handle.close()
-        } catch {
-            try? handle.close()
-            throw error
-        }
-        guard currentData.count == expectedByteCount,
-              Data(currentData.suffix(appendPayload.count)) == appendPayload else {
-            throw TypingEventStoreError.pendingContentChanged
-        }
-        try secureAtomicWrite(
-            Data(currentData.prefix(originalByteCount)),
-            to: eventsFileURL
-        )
-        testProbe?.recordAtomicRewrite()
-    }
-
-    private func readThroughNextNewline(
-        from handle: FileHandle,
-        offset: Int,
-        byteCount: Int
-    ) throws -> Data? {
-        guard byteCount > 0 else {
-            return nil
-        }
-        try handle.seek(toOffset: UInt64(offset))
-        var data = Data()
-        data.reserveCapacity(min(byteCount, 64 * 1_024))
-        while data.count < byteCount {
-            let remaining = byteCount - data.count
-            let chunk = try handle.read(upToCount: min(64 * 1_024, remaining)) ?? Data()
-            guard !chunk.isEmpty else {
-                break
-            }
-            if let newlineIndex = chunk.firstIndex(of: 0x0A) {
-                data.append(contentsOf: chunk[...newlineIndex])
-                testProbe?.recordBufferedRead(byteCount: data.count)
-                return data
-            }
-            data.append(chunk)
-        }
-        testProbe?.recordBufferedRead(byteCount: data.count)
-        return nil
-    }
-
-    private func readBounded(
-        from handle: FileHandle,
-        offset: Int,
-        byteCount: Int
-    ) throws -> Data {
-        guard byteCount > 0 else {
-            return Data()
-        }
-        try handle.seek(toOffset: UInt64(offset))
-        var data = Data()
-        data.reserveCapacity(byteCount)
-        while data.count < byteCount {
-            let remaining = byteCount - data.count
-            let chunk = try handle.read(upToCount: min(64 * 1_024, remaining)) ?? Data()
-            guard !chunk.isEmpty else {
-                break
-            }
-            data.append(chunk)
-        }
-        testProbe?.recordBufferedRead(byteCount: data.count)
-        return data
     }
 
     private func fullSnapshotSynchronously() throws -> TypingEventSnapshot {
@@ -1077,56 +470,26 @@ public final class TypingEventStore: @unchecked Sendable {
                 claimedEventCount: 0
             )
         }
-        var data = try readPendingFileBounded()
-        if data.count > retentionPolicy.maximumPendingByteCount {
-            _ = try compactPendingSynchronously(
-                prefixProtection: .none,
-                originalEventCount: nil
-            )
-            data = try readPendingFileBounded()
-        }
-        guard data.count <= retentionPolicy.maximumPendingByteCount else {
-            throw TypingEventStoreError.pendingContentChanged
+        let data: Data
+        do {
+            data = try readBoundedData(at: eventsFileURL, limit: retentionPolicy.maximumPendingByteCount)
+        } catch let error as CocoaError where error.code == .fileReadTooLarge {
+            _ = try compactPendingSynchronously(originalEventCount: nil)
+            data = try readBoundedData(at: eventsFileURL, limit: retentionPolicy.maximumPendingByteCount)
         }
         return decodeSnapshot(data)
     }
 
-    private func pendingFileExceedsHardLimit() throws -> Bool {
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
-        defer { try? handle.close() }
-        return !(try readBounded(
-            from: handle,
-            offset: retentionPolicy.maximumPendingByteCount,
-            byteCount: 1
-        )).isEmpty
-    }
-
-    private func readPendingFileBounded() throws -> Data {
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
-        defer { try? handle.close() }
-        return try readBounded(
-            from: handle,
-            offset: 0,
-            byteCount: retentionPolicy.maximumPendingByteCount + 1
-        )
-    }
-
     private func readDigestPrefixSynchronously() throws -> Data {
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
+        let handle = try FileHandle(forReadingFrom: eventsFileURL)
         defer { try? handle.close() }
         var buffer = Data()
         let chunkSize = 64 * 1_024
         while true {
-            let remainingByteBudget = max(
-                1,
-                retentionPolicy.maximumDigestByteCount - buffer.count
-            )
-            let chunk = try handle.read(
-                upToCount: min(chunkSize, remainingByteBudget)
-            ) ?? Data()
+            let remainingByteBudget = max(1, retentionPolicy.maximumDigestByteCount - buffer.count)
+            let chunk = try handle.read(upToCount: min(chunkSize, remainingByteBudget)) ?? Data()
             let reachedEnd = chunk.isEmpty
             buffer.append(chunk)
-            testProbe?.recordBufferedRead(byteCount: buffer.count)
             let prefix = digestPrefixLength(in: buffer, reachedEnd: reachedEnd)
             if prefix.shouldStop {
                 return Data(buffer.prefix(prefix.byteCount))
@@ -1135,6 +498,20 @@ public final class TypingEventStore: @unchecked Sendable {
                 return buffer
             }
         }
+    }
+
+    private func readSlice(from handle: FileHandle, offset: Int, byteCount: Int) throws -> Data {
+        guard byteCount > 0 else { return Data() }
+        try handle.seek(toOffset: UInt64(offset))
+        var data = Data()
+        data.reserveCapacity(byteCount)
+        while data.count < byteCount {
+            let remaining = byteCount - data.count
+            let chunk = try handle.read(upToCount: min(64 * 1_024, remaining)) ?? Data()
+            guard !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        return data
     }
 
     private func digestPrefixLength(in data: Data, reachedEnd: Bool) -> (byteCount: Int, shouldStop: Bool) {
@@ -1160,10 +537,7 @@ public final class TypingEventStore: @unchecked Sendable {
         if reachedEnd, lineStart < data.endIndex {
             let trailingByteCount = data.distance(from: lineStart, to: data.endIndex)
             if claimedCount == 0 {
-                claimedByteCount += min(
-                    trailingByteCount,
-                    retentionPolicy.maximumDigestByteCount
-                )
+                claimedByteCount += min(trailingByteCount, retentionPolicy.maximumDigestByteCount)
             } else if claimedCount < retentionPolicy.maximumDigestEventCount
                 && claimedByteCount + trailingByteCount <= retentionPolicy.maximumDigestByteCount {
                 claimedByteCount += trailingByteCount
@@ -1172,9 +546,7 @@ public final class TypingEventStore: @unchecked Sendable {
         }
         if data.count >= retentionPolicy.maximumDigestByteCount {
             return (
-                claimedByteCount > 0
-                    ? claimedByteCount
-                    : retentionPolicy.maximumDigestByteCount,
+                claimedByteCount > 0 ? claimedByteCount : retentionPolicy.maximumDigestByteCount,
                 true
             )
         }
@@ -1213,13 +585,6 @@ public final class TypingEventStore: @unchecked Sendable {
 
     private func inventory(for data: Data) -> TypingEventInventory {
         let lines = Self.lines(in: data)
-        return inventory(for: lines, byteCount: data.count)
-    }
-
-    private func inventory(
-        for lines: [Data],
-        byteCount: Int
-    ) -> TypingEventInventory {
         var protectedCount = 0
         var unprotectedCount = 0
         var oldestEventTimestamp: Date?
@@ -1240,24 +605,19 @@ public final class TypingEventStore: @unchecked Sendable {
         }
         return TypingEventInventory(
             eventCount: lines.count,
-            byteCount: byteCount,
+            byteCount: data.count,
             protectedEventCount: protectedCount,
             unprotectedEventCount: unprotectedCount,
-            oldestEventTimestamp: oldestEventTimestamp
+            oldestEventTimestamp: oldestEventTimestamp,
+            endsWithNewline: data.isEmpty || data.last == 0x0A
         )
     }
 
     private func decodeEvent(_ line: Data) -> AITypingEvent? {
         var payload = line
-        if payload.last == 0x0A {
-            payload.removeLast()
-        }
-        if payload.last == 0x0D {
-            payload.removeLast()
-        }
-        guard !payload.isEmpty else {
-            return nil
-        }
+        if payload.last == 0x0A { payload.removeLast() }
+        if payload.last == 0x0D { payload.removeLast() }
+        guard !payload.isEmpty else { return nil }
         return try? decoder.decode(AITypingEvent.self, from: payload)
     }
 
@@ -1269,120 +629,68 @@ public final class TypingEventStore: @unchecked Sendable {
               fileManager.fileExists(atPath: eventsFileURL.path) else {
             return .empty
         }
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
-        defer { try? handle.close() }
-        let currentData = try readBounded(
-            from: handle,
-            offset: 0,
-            byteCount: retentionPolicy.maximumPendingByteCount + 1
-        )
-        guard currentData.count <= retentionPolicy.maximumPendingByteCount,
-              currentData.starts(with: rawData) else {
+        let currentData: Data
+        do {
+            currentData = try readBoundedData(at: eventsFileURL, limit: retentionPolicy.maximumPendingByteCount)
+        } catch let error as CocoaError where error.code == .fileReadTooLarge {
             throw TypingEventStoreError.pendingContentChanged
         }
-        if testProbe?.shouldFailPendingArchive() == true {
+        guard currentData.starts(with: rawData) else {
             throw TypingEventStoreError.pendingContentChanged
         }
         try beforeArchive()
         try fileManager.createDirectory(at: processedDirectoryURL, withIntermediateDirectories: true)
-        let filename = archiveFilename(for: rawData)
-        let destination = processedDirectoryURL.appendingPathComponent(filename)
-        try secureAtomicWrite(rawData, to: destination)
-        applyTestProcessedArchiveModificationDate(to: destination)
-        let pruneResult = pruneProcessedArchivesSynchronously(
-            protecting: destination
-        )
+        let destination = processedDirectoryURL.appendingPathComponent(archiveFilename(for: rawData))
+        try secureAtomicWrite(rawData, to: destination, fileManager: fileManager)
+        let pruneResult = pruneProcessedArchivesSynchronously(protecting: destination)
 
         var remainingOffset = rawData.count
         if rawData.last != 0x0A,
            remainingOffset < currentData.count,
-           currentData[
-               currentData.index(
-                   currentData.startIndex,
-                   offsetBy: remainingOffset
-               )
-           ] == 0x0A {
+           currentData[currentData.index(currentData.startIndex, offsetBy: remainingOffset)] == 0x0A {
             remainingOffset += 1
         }
         let remainingData = Data(currentData.dropFirst(remainingOffset))
         if remainingData.isEmpty {
             try fileManager.removeItem(at: eventsFileURL)
         } else {
-            try secureAtomicWrite(remainingData, to: eventsFileURL)
+            try secureAtomicWrite(remainingData, to: eventsFileURL, fileManager: fileManager)
         }
-        testProbe?.recordAtomicRewrite()
         cacheInventory(inventory(for: remainingData))
         return pruneResult
     }
 
     private func archiveOversizedDigestLineSynchronously(expectedRawData: Data) throws -> TypingEventArchiveResult {
         guard fileManager.fileExists(atPath: eventsFileURL.path) else { return .empty }
-        let handle = try secureFileHandleForReading(at: eventsFileURL)
-        defer { try? handle.close() }
-        let currentData = try readBounded(
-            from: handle,
-            offset: 0,
-            byteCount: retentionPolicy.maximumPendingByteCount + 1
-        )
-        guard currentData.count <= retentionPolicy.maximumPendingByteCount,
-              currentData.starts(with: expectedRawData) else {
+        let currentData: Data
+        do {
+            currentData = try readBoundedData(at: eventsFileURL, limit: retentionPolicy.maximumPendingByteCount)
+        } catch let error as CocoaError where error.code == .fileReadTooLarge {
             throw TypingEventStoreError.pendingContentChanged
         }
-        guard !currentData.isEmpty else { return .empty }
+        guard currentData.starts(with: expectedRawData), !currentData.isEmpty else {
+            throw TypingEventStoreError.pendingContentChanged
+        }
         let lineEnd = currentData.firstIndex(of: 0x0A).map { currentData.index(after: $0) } ?? currentData.endIndex
         let line = Data(currentData[..<lineEnd])
         try fileManager.createDirectory(at: processedDirectoryURL, withIntermediateDirectories: true)
-        let destination = processedDirectoryURL.appendingPathComponent(
-            archiveFilename(for: line)
-        )
-        try secureAtomicWrite(line, to: destination)
-        applyTestProcessedArchiveModificationDate(to: destination)
-        let pruneResult = pruneProcessedArchivesSynchronously(
-            protecting: destination
-        )
+        let destination = processedDirectoryURL.appendingPathComponent(archiveFilename(for: line))
+        try secureAtomicWrite(line, to: destination, fileManager: fileManager)
+        let pruneResult = pruneProcessedArchivesSynchronously(protecting: destination)
+
         let remainingData = Data(currentData[lineEnd...])
         if remainingData.isEmpty {
             try fileManager.removeItem(at: eventsFileURL)
         } else {
-            try secureAtomicWrite(remainingData, to: eventsFileURL)
+            try secureAtomicWrite(remainingData, to: eventsFileURL, fileManager: fileManager)
         }
-        testProbe?.recordAtomicRewrite()
         cacheInventory(inventory(for: remainingData))
         return pruneResult
     }
 
     private func archiveFilename(for data: Data) -> String {
-        let digest = Self.sha256(data)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         return "typing-events-\(digest).jsonl"
-    }
-
-    private static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func isExplicitMissingFileError(_ error: Error) -> Bool {
-        var current: NSError? = error as NSError
-        var visited: Set<ObjectIdentifier> = []
-        while let error = current {
-            guard visited.insert(ObjectIdentifier(error)).inserted else { return false }
-            if error.domain == NSCocoaErrorDomain {
-                if error.code == NSFileNoSuchFileError ||
-                    error.code == NSFileReadNoSuchFileError {
-                    return true
-                }
-            } else if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) {
-                return true
-            }
-            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
-        }
-        return false
-    }
-
-    private func applyTestProcessedArchiveModificationDate(to url: URL) {
-        guard let date = testProbe?.takeNextProcessedArchiveModificationDate() else {
-            return
-        }
-        try? fileManager.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
     }
 
     private func pruneProcessedArchivesSynchronously(
@@ -1401,23 +709,15 @@ public final class TypingEventStore: @unchecked Sendable {
             var date: Date
             var byteCount: Int
         }
-        for url in urls where url.lastPathComponent.hasPrefix("typing-events-") && url.pathExtension == "jsonl" {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
-                  values.isRegularFile != false else {
-                continue
-            }
-            try? setSecurePermissions(of: url)
-        }
         var archives = urls.compactMap { url -> Archive? in
             guard url.lastPathComponent.hasPrefix("typing-events-"),
-                  url.pathExtension == "jsonl" else {
-                return nil
-            }
-            guard let values = try? url.resourceValues(forKeys: [
-                .contentModificationDateKey,
-                .fileSizeKey,
-                .isRegularFileKey
-            ]), values.isRegularFile != false else {
+                  url.pathExtension == "jsonl",
+                  let values = try? url.resourceValues(forKeys: [
+                      .contentModificationDateKey,
+                      .fileSizeKey,
+                      .isRegularFileKey
+                  ]),
+                  values.isRegularFile != false else {
                 return nil
             }
             return Archive(
@@ -1448,9 +748,6 @@ public final class TypingEventStore: @unchecked Sendable {
             guard expired || overCount || overBytes else {
                 continue
             }
-            if testProbe?.shouldFailArchiveDeletion() == true {
-                continue
-            }
             do {
                 try fileManager.removeItem(at: archive.url)
                 remainingCount -= 1
@@ -1467,56 +764,12 @@ public final class TypingEventStore: @unchecked Sendable {
         )
     }
 
-    private func secureFileHandleForReading(at url: URL) throws -> FileHandle {
-        try setSecurePermissions(of: url)
-        return try FileHandle(forReadingFrom: url)
-    }
-
-    private func secureFileHandleForWriting(at url: URL) throws -> FileHandle {
-        try setSecurePermissions(of: url)
-        return try FileHandle(forWritingTo: url)
-    }
-
-    private func secureAtomicWrite(_ data: Data, to url: URL) throws {
-        try KnowTypeAI.secureAtomicWrite(
-            data,
-            to: url,
-            fileManager: fileManager,
-            beforePermissions: {
-                if self.testProbe?.shouldFailPermissionChange() == true {
-                    throw CocoaError(.fileWriteNoPermission)
-                }
-            }
-        )
-    }
-
-    private func setSecurePermissions(of url: URL) throws {
-        if testProbe?.shouldFailPermissionChange() == true {
-            throw CocoaError(.fileWriteNoPermission)
-        }
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    }
-
-    private func fileMetadata() -> TypingEventFileMetadata? {
-        guard let attributes = try? fileManager.attributesOfItem(atPath: eventsFileURL.path),
-              let byteCount = (attributes[.size] as? NSNumber)?.intValue else {
-            return nil
-        }
-        return TypingEventFileMetadata(
-            byteCount: byteCount,
-            modificationDate: attributes[.modificationDate] as? Date,
-            fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
-        )
-    }
-
     private static func normalizedPath(for url: URL) -> String {
         url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     private static func lines(in data: Data) -> [Data] {
-        guard !data.isEmpty else {
-            return []
-        }
+        guard !data.isEmpty else { return [] }
         var lines: [Data] = []
         var start = data.startIndex
         for index in data.indices where data[index] == 0x0A {
@@ -1532,22 +785,5 @@ public final class TypingEventStore: @unchecked Sendable {
         return lines.filter { line in
             line.contains { $0 != 0x0A && $0 != 0x0D }
         }
-    }
-
-    private static func rawJSONLRecordCount(in data: Data) -> Int {
-        guard !data.isEmpty else { return 0 }
-        let newlineCount = data.reduce(0) { count, byte in
-            count + (byte == 0x0A ? 1 : 0)
-        }
-        return data.last == 0x0A ? newlineCount : newlineCount + 1
-    }
-
-    static func isProtectedOnlyEvent(_ event: AITypingEvent) -> Bool {
-        guard event.candidateSource == "protected" else {
-            return false
-        }
-        let protectedValues = [event.rawInput, event.committedText].compactMap { $0 }
-        return !protectedValues.isEmpty
-            && protectedValues.allSatisfy { $0.hasPrefix("protected:") }
     }
 }

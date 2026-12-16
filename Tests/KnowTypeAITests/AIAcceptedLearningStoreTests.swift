@@ -41,7 +41,7 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.snapshot()?.acceptedCount, 3)
     }
 
-    func testAppendPreservesTruncatedFinalRecordWithoutLineFeed() async throws {
+    func testAppendSkipsTruncatedFinalRecordAndSelfHealsHistory() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
@@ -60,30 +60,26 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         encoder.dateEncodingStrategy = .iso8601
         var truncatedRow = try encoder.encode(records[1])
         XCTAssertEqual(truncatedRow.removeLast(), 0x7D)
-        var original = firstRow
-        original.append(truncatedRow)
-        XCTAssertNotEqual(original.last, 0x0A)
-        try original.write(to: historyURL, options: .atomic)
+        var corrupted = firstRow
+        corrupted.append(truncatedRow)
+        try corrupted.write(to: historyURL, options: .atomic)
 
+        // Append skips the truncated row, warns, and self-heals the history file.
         await store.recordAcceptedAI(records[2])
 
-        XCTAssertEqual(try Data(contentsOf: historyURL), original)
-        XCTAssertEqual(store.allRecords().map(\.textHash), [records[0].textHash])
-        XCTAssertTrue(diagnostics.events.contains { $0.reason?.hasPrefix("accepted_learning_write_failed:") == true })
+        XCTAssertEqual(store.allRecords().map(\.textHash), [records[0].textHash, records[2].textHash])
+        XCTAssertTrue(diagnostics.events.contains { $0.reason == "accepted_learning_corrupted_rows:1" })
         let reloaded = AIAcceptedLearningStore(
             historyURL: historyURL,
             summaryURL: nil,
             mirrorURL: nil,
             summaryDelayNanoseconds: 0
         )
-        _ = reloaded.snapshot()
-        XCTAssertEqual(try Data(contentsOf: historyURL), original)
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("accepted-ai-learning.evicted-commits.json").path
-        ))
+        XCTAssertEqual(reloaded.allRecords().map(\.textHash), [records[0].textHash, records[2].textHash])
+        XCTAssertEqual(reloaded.snapshot()?.acceptedCount, 2)
     }
 
-    func testAppendRefusesUndecodableHistoryRowsAndRecoversAfterRepair() async throws {
+    func testAppendSkipsUndecodableHistoryRowsAndSelfHealsOnCompaction() async throws {
         for undecodableRow in try undecodableHistoryRows() {
             let directory = temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -92,7 +88,11 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
             let records = acceptedHistoryRecords(501)
             let validHistory = try acceptedHistoryData(Array(records.prefix(500)))
-            try validHistory.write(to: historyURL, options: .atomic)
+            var corrupted = validHistory
+            corrupted.append(undecodableRow)
+            corrupted.append(0x0A)
+            try corrupted.write(to: historyURL, options: .atomic)
+
             let diagnostics = RecordingDiagnosticSink()
             let store = AIAcceptedLearningStore(
                 historyURL: historyURL,
@@ -101,30 +101,18 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
                 diagnosticSink: diagnostics,
                 summaryDelayNanoseconds: 0
             )
+            // Read skips undecodable row without throwing or touching disk.
             XCTAssertEqual(store.snapshot()?.acceptedCount, 500)
-            var original = validHistory
-            original.append(undecodableRow)
-            original.append(0x0A)
-            try original.write(to: historyURL, options: .atomic)
+            XCTAssertTrue(diagnostics.events.contains { $0.reason == "accepted_learning_corrupted_rows:1" })
+            XCTAssertEqual(try Data(contentsOf: historyURL), corrupted)
 
-            await store.recordAcceptedAI(records[500])
-
-            XCTAssertEqual(try Data(contentsOf: historyURL), original)
-            XCTAssertEqual(store.snapshot()?.acceptedCount, 500)
-            XCTAssertEqual(store.allRecords().map(\.textHash), records.prefix(500).map(\.textHash))
-            XCTAssertFalse(FileManager.default.fileExists(atPath: summaryURL.path))
-            XCTAssertFalse(FileManager.default.fileExists(atPath: mirrorURL.path))
-            XCTAssertFalse(FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent("accepted-ai-learning.evicted-commits.json").path
-            ))
-            XCTAssertTrue(diagnostics.events.contains { $0.reason?.hasPrefix("accepted_learning_write_failed:") == true })
-
-            // An explicit external repair removes only the incompatible row.
-            try validHistory.write(to: historyURL, options: .atomic)
+            // Append compacts and rewrites only valid rows, self-healing the JSONL file.
             await store.recordAcceptedAI(records[500])
             let expectedHashes = records.suffix(500).map(\.textHash)
             XCTAssertEqual(store.allRecords().map(\.textHash), expectedHashes)
             XCTAssertEqual(store.snapshot()?.acceptedCount, 500)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: summaryURL.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: mirrorURL.path))
             let reloaded = AIAcceptedLearningStore(
                 historyURL: historyURL,
                 summaryURL: summaryURL,
@@ -135,19 +123,20 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         }
     }
 
-    func testStartupCapPreservesUndecodableHistoryBytesAndRetriesAfterRepair() throws {
+    func testLazyInitAndSnapshotBoundOversizedCorruptHistoryInMemoryWithoutLockingOrWriting() throws {
         for undecodableRow in try undecodableHistoryRows() {
             let directory = temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
             let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
             let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
             let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
+            let lockURL = directory.appendingPathComponent("accepted-ai-learning.lock")
             let records = acceptedHistoryRecords(501)
-            let validHistory = try acceptedHistoryData(records)
-            var original = validHistory
+            var original = try acceptedHistoryData(records)
             original.append(undecodableRow)
             original.append(0x0A)
             try original.write(to: historyURL, options: .atomic)
+
             let diagnostics = RecordingDiagnosticSink()
             let store = AIAcceptedLearningStore(
                 historyURL: historyURL,
@@ -156,28 +145,22 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
                 diagnosticSink: diagnostics,
                 summaryDelayNanoseconds: 0
             )
-            _ = store.snapshot()
-            XCTAssertEqual(try Data(contentsOf: historyURL), original)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: summaryURL.path))
-            XCTAssertFalse(FileManager.default.fileExists(atPath: mirrorURL.path))
-            XCTAssertFalse(FileManager.default.fileExists(
-                atPath: directory.appendingPathComponent("accepted-ai-learning.evicted-commits.json").path
-            ))
-            XCTAssertTrue(diagnostics.events.contains {
-                $0.reason?.hasPrefix("accepted_learning_summary_repair_failed:") == true
-            })
+            // Init must do zero I/O and zero lock creation.
+            XCTAssertTrue(diagnostics.events.isEmpty)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: lockURL.path))
 
-            try validHistory.write(to: historyURL, options: .atomic)
+            // Snapshot reads lock-free, skips corrupt row with warning, bounds to 500, and does not rewrite disk.
             XCTAssertEqual(store.snapshot()?.acceptedCount, 500)
             XCTAssertEqual(store.allRecords().map(\.textHash), records.suffix(500).map(\.textHash))
-            let compacted = try String(contentsOf: historyURL, encoding: .utf8)
-            XCTAssertEqual(compacted.split(whereSeparator: \.isNewline).count, 500)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: summaryURL.path))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: mirrorURL.path))
+            XCTAssertTrue(diagnostics.events.contains { $0.reason == "accepted_learning_corrupted_rows:1" })
+            XCTAssertEqual(try Data(contentsOf: historyURL), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: lockURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: summaryURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: mirrorURL.path))
         }
     }
 
-    func testMaintenanceRebuildRefusesUndecodableHistoryRowsBeforeAnyWrite() throws {
+    func testMaintenanceRebuildSkipsUndecodableHistoryRowsSelfHealsAndReportsWarnings() throws {
         for recordCount in [1, 501] {
             for undecodableRow in try undecodableHistoryRows() {
                 let directory = temporaryDirectory()
@@ -186,15 +169,11 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
                 let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
                 let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
                 let records = acceptedHistoryRecords(recordCount)
-                let validHistory = try acceptedHistoryData(records)
-                var original = validHistory
-                original.append(undecodableRow)
-                original.append(0x0A)
-                try original.write(to: historyURL, options: .atomic)
-                let summaryBytes = Data("preexisting summary bytes".utf8)
-                let mirrorBytes = Data("preexisting mirror bytes".utf8)
-                try summaryBytes.write(to: summaryURL, options: .atomic)
-                try mirrorBytes.write(to: mirrorURL, options: .atomic)
+                var corrupted = try acceptedHistoryData(records)
+                corrupted.append(undecodableRow)
+                corrupted.append(0x0A)
+                try corrupted.write(to: historyURL, options: .atomic)
+
                 let maintenance = AIAcceptedLearningMaintenance(
                     historyURL: historyURL,
                     summaryURL: summaryURL,
@@ -207,33 +186,33 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
                 )
 
                 XCTAssertTrue(maintenance.status().warnings.contains("invalid_history_lines:1"))
-                XCTAssertThrowsError(try maintenance.rebuild()) { error in
-                    XCTAssertEqual(error as? AIAcceptedLearningMaintenance.Error, .undecodableHistoryRows)
-                }
-                XCTAssertEqual(try Data(contentsOf: historyURL), original)
-                XCTAssertEqual(try Data(contentsOf: summaryURL), summaryBytes)
-                XCTAssertEqual(try Data(contentsOf: mirrorURL), mirrorBytes)
-                XCTAssertFalse(FileManager.default.fileExists(atPath: maintenance.evictedCommitsURL.path))
-                XCTAssertFalse(FileManager.default.fileExists(atPath: maintenance.feedbackSummaryURL.path))
-                XCTAssertFalse(FileManager.default.fileExists(atPath: maintenance.feedbackMirrorURL.path))
 
-                try validHistory.write(to: historyURL, options: .atomic)
                 let rebuilt = try maintenance.rebuild()
                 XCTAssertEqual(rebuilt.history.recordCount, min(500, recordCount))
                 XCTAssertTrue(rebuilt.summary.isCurrentWithHistory)
-                XCTAssertFalse(rebuilt.warnings.contains("invalid_history_lines:1"))
+                XCTAssertTrue(rebuilt.warnings.contains("skipped_invalid_history_lines:1"))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: summaryURL.path))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: mirrorURL.path))
+
+                // File is now self-healed: subsequent status has zero invalid-line warnings.
+                let afterStatus = maintenance.status()
+                XCTAssertEqual(afterStatus.history.recordCount, min(500, recordCount))
+                XCTAssertTrue(afterStatus.warnings.isEmpty)
             }
         }
     }
 
-    func testExplicitClearCanRemoveUndecodableHistoryRows() throws {
+    func testExplicitClearRemovesUndecodableHistoryAndLegacyEvictedCommits() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
+        let legacyEvictedURL = directory.appendingPathComponent("accepted-ai-learning.evicted-commits.json")
         var history = try acceptedHistoryData(acceptedHistoryRecords(1))
         history.append(try XCTUnwrap(undecodableHistoryRows().first))
         history.append(0x0A)
         try history.write(to: historyURL, options: .atomic)
+        try Data("[]".utf8).write(to: legacyEvictedURL, options: .atomic)
+
         let maintenance = AIAcceptedLearningMaintenance(
             historyURL: historyURL,
             summaryURL: directory.appendingPathComponent("accepted-ai-summary.json"),
@@ -248,42 +227,7 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: historyURL), history)
         XCTAssertEqual(try maintenance.clear(confirm: true).action, "cleared")
         XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL.path))
-    }
-
-    func testClearReadsLegacyMarkerAndRefusesUndecodablePendingEntries() throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
-        let originalHistory = try acceptedHistoryData(acceptedHistoryRecords(1))
-        try originalHistory.write(to: historyURL, options: .atomic)
-        let maintenance = AIAcceptedLearningMaintenance(
-            historyURL: historyURL,
-            summaryURL: directory.appendingPathComponent("accepted-ai-summary.json"),
-            mirrorURL: directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md"),
-            feedbackHistoryURL: directory.appendingPathComponent("feedback.jsonl"),
-            feedbackSummaryURL: directory.appendingPathComponent("feedback-summary.json"),
-            feedbackMirrorURL: directory.appendingPathComponent("FEEDBACK.md"),
-            lexicalJSONURL: directory.appendingPathComponent("lexical-profile.json"),
-            lexicalMarkdownURL: directory.appendingPathComponent("LEXICAL_PROFILE.md")
-        )
-        let invalidMarker = try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1,
-            "clearedAt": "2026-10-19T00:00:00Z",
-            "pendingEvictedCommitEntries": 42
-        ] as [String: Any])
-        try invalidMarker.write(to: maintenance.clearMarkerURL, options: .atomic)
-        XCTAssertThrowsError(try maintenance.clear(confirm: true))
-        XCTAssertEqual(try Data(contentsOf: historyURL), originalHistory)
-        XCTAssertEqual(try Data(contentsOf: maintenance.clearMarkerURL), invalidMarker)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: maintenance.evictedCommitsURL.path))
-
-        let legacyMarker = try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1,
-            "clearedAt": "2026-10-19T00:00:00Z"
-        ] as [String: Any])
-        try legacyMarker.write(to: maintenance.clearMarkerURL, options: .atomic)
-        XCTAssertEqual(try maintenance.clear(confirm: true).action, "cleared")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyEvictedURL.path))
     }
 
     func testStoreWritesHistorySummaryAndMirror() async throws {
@@ -462,8 +406,28 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             sourceSummary: ["accepted-ai-summary: terms=0 commits=0 history=stale"]
         )
         try encoder.encode(staleSummary).write(to: summaryURL, options: .atomic)
-        try Data("{}".utf8).write(to: lexicalJSONURL)
-        try Data("- accepted-ai-summary: terms=1 commits=1 history=old\n".utf8).write(to: lexicalMarkdownURL)
+        let envURL = directory.appendingPathComponent("ENV.md")
+        try Data("## User Notes\n保留笔记\n".utf8).write(to: envURL)
+        let existingLexicalProfile = PersistentLexicalProfile(
+            generatedAt: Date(timeIntervalSince1970: 10),
+            schemaID: "pinyin_simp",
+            rimeSnapshotPath: nil,
+            rimeSnapshotModifiedAt: nil,
+            lexicalContext: LexicalContextSnapshot(
+                terms: [
+                    LexicalContextTerm(text: "工作流", score: 5, source: "rime-userdb"),
+                    LexicalContextTerm(text: "JSON Schema", score: 3, source: "accepted-ai")
+                ],
+                recentCommits: ["工作流继续推进", "JSON Schema 可以继续推进"],
+                toneProfile: ToneProfile(),
+                sourceSummary: [
+                    "rime-userdb: terms=1",
+                    "accepted-ai-summary: terms=1 commits=1 history=old"
+                ]
+            )
+        )
+        try encoder.encode(existingLexicalProfile).write(to: lexicalJSONURL, options: .atomic)
+        try Data(existingLexicalProfile.lexicalContext.markdown.utf8).write(to: lexicalMarkdownURL)
 
         let maintenance = AIAcceptedLearningMaintenance(
             historyURL: historyURL,
@@ -495,8 +459,12 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: summaryURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: mirrorURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: envURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(cleared.lexicalProfile.jsonExists)
+        XCTAssertFalse(cleared.lexicalProfile.markdownExists)
+        XCTAssertFalse(cleared.lexicalProfile.containsAcceptedAISummary)
     }
 
     func testMaintenanceClearPreventsRunningStoreFromRestoringOldRecords() async throws {
@@ -589,13 +557,16 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertNil(store.snapshot(schemaID: "pinyin_simp"))
     }
 
-    func testMaintenanceClearScrubsAcceptedAIFromPersistentLexicalProfile() throws {
+    func testMaintenanceClearRemovesDerivedLexicalProfileCacheIncludingEvictedCommitsAndRetriesCleanly() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let lexicalDir = directory.appendingPathComponent("lexical", isDirectory: true)
+        try FileManager.default.createDirectory(at: lexicalDir, withIntermediateDirectories: true)
         let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
         let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
         let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
-        let lexicalJSONURL = directory.appendingPathComponent("lexical-profile.json")
-        let lexicalMarkdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let lexicalJSONURL = lexicalDir.appendingPathComponent("lexical-profile.json")
+        let lexicalMarkdownURL = lexicalDir.appendingPathComponent("LEXICAL_PROFILE.md")
         let acceptedRecord = AIAcceptedLearningRecord(
             schemaID: "pinyin_simp",
             rawInput: "json",
@@ -614,7 +585,11 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
                 LexicalContextTerm(text: "JSON", score: 1, source: "accepted-ai"),
                 LexicalContextTerm(text: "长期高频", score: 0.9, source: "rime-userdb")
             ],
-            recentCommits: ["JSON Schema 可以继续推进", "普通提交保留"],
+            recentCommits: [
+                "OlderEvictedAICommit 已被淘汰的AI提交",
+                "JSON Schema 可以继续推进",
+                "普通提交保留"
+            ],
             toneProfile: ToneProfile(codeSwitchingRatio: 0.5),
             sourceSummary: [
                 "accepted-ai-summary: terms=1 commits=1 history=abc123",
@@ -637,42 +612,35 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             lexicalJSONURL: lexicalJSONURL,
             lexicalMarkdownURL: lexicalMarkdownURL
         )
-        try maintenance.clear(confirm: true)
 
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let scrubbed = try decoder.decode(PersistentLexicalProfile.self, from: Data(contentsOf: lexicalJSONURL))
-        let markdown = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertFalse(scrubbed.lexicalContext.terms.contains { $0.source == "accepted-ai" })
-        XCTAssertTrue(scrubbed.lexicalContext.terms.contains { $0.text == "长期高频" })
-        XCTAssertEqual(scrubbed.lexicalContext.recentCommits, ["普通提交保留"])
-        XCTAssertEqual(scrubbed.lexicalContext.toneProfile.codeSwitchingRatio, 0.5)
-        XCTAssertFalse(scrubbed.lexicalContext.sourceSummary.contains { $0.hasPrefix("accepted-ai") })
-        XCTAssertFalse(markdown.contains("accepted-ai"))
-        XCTAssertFalse(markdown.contains("JSON Schema 可以继续推进"))
-        XCTAssertTrue(markdown.contains("长期高频"))
-        XCTAssertTrue(markdown.contains("普通提交保留"))
+        // Simulate a failed first clear where history is deleted but derived lexical cache cannot be removed yet.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: lexicalDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lexicalDir.path)
+        }
+        XCTAssertThrowsError(try maintenance.clear(confirm: true))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+
+        // Retrying clear after permissions recover must still delete both derived lexical cache files
+        // even though accepted-learning history is already absent (so neither retained nor evicted commits survive).
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lexicalDir.path)
+        let cleared = try maintenance.clear(confirm: true)
+        XCTAssertEqual(cleared.action, "cleared")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(cleared.lexicalProfile.jsonExists)
+        XCTAssertFalse(cleared.lexicalProfile.markdownExists)
+        XCTAssertFalse(cleared.lexicalProfile.containsAcceptedAISummary)
     }
 
-    func testMaintenanceClearScrubsMarkdownOnlyAcceptedContext() throws {
+    func testMaintenanceClearRemovesDerivedMarkdownWhenCanonicalLexicalJSONIsMissing() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
         let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
         let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
         let lexicalMarkdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
-        let acceptedRecord = AIAcceptedLearningRecord(
-            schemaID: "pinyin_simp",
-            rawInput: "json",
-            acceptedText: "JSON Schema 可以继续推进",
-            provider: "ai-test",
-            contextVersion: "test",
-            candidateSource: "ai:ai-test"
-        )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try String(data: encoder.encode(acceptedRecord), encoding: .utf8)?
-            .appending("\n")
-            .write(to: historyURL, atomically: true, encoding: .utf8)
         try Data(
             """
             # LEXICAL_PROFILE.md
@@ -680,10 +648,6 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             ## Recent Terms
             - JSON [accepted-ai, 1.00]
             - 长期高频 [rime-userdb, 0.90]
-
-            ## Recent Commits
-            - JSON Schema 可以继续推进
-            - 普通提交保留
 
             ## Sources
             - accepted-ai-summary: terms=1 commits=1 history=abc123
@@ -698,53 +662,11 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             lexicalJSONURL: directory.appendingPathComponent("missing-lexical-profile.json"),
             lexicalMarkdownURL: lexicalMarkdownURL
         )
-        try maintenance.clear(confirm: true)
+        let status = try maintenance.clear(confirm: true)
 
-        let markdown = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertFalse(markdown.contains("accepted-ai"))
-        XCTAssertFalse(markdown.contains("JSON Schema 可以继续推进"))
-        XCTAssertTrue(markdown.contains("长期高频"))
-        XCTAssertTrue(markdown.contains("普通提交保留"))
-    }
-
-    func testMaintenanceClearMarkdownOnlyPreservesUnknownRecentCommitsWhenHistoryIsMissing() throws {
-        let directory = temporaryDirectory()
-        let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
-        let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
-        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
-        let lexicalMarkdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
-        try Data(
-            """
-            # LEXICAL_PROFILE.md
-
-            ## Recent Terms
-            - JSON [accepted-ai, 1.00]
-            - 长期高频 [rime-userdb, 0.90]
-
-            ## Recent Commits
-            - JSON Schema 可以继续推进
-            - 普通提交保留
-
-            ## Sources
-            - accepted-ai-summary: terms=1 commits=1 history=abc123
-            - rime-userdb: 1
-            """.utf8
-        ).write(to: lexicalMarkdownURL)
-
-        let maintenance = AIAcceptedLearningMaintenance(
-            historyURL: historyURL,
-            summaryURL: summaryURL,
-            mirrorURL: mirrorURL,
-            lexicalJSONURL: directory.appendingPathComponent("missing-lexical-profile.json"),
-            lexicalMarkdownURL: lexicalMarkdownURL
-        )
-        try maintenance.clear(confirm: true)
-
-        let markdown = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertFalse(markdown.contains("accepted-ai"))
-        XCTAssertTrue(markdown.contains("长期高频"))
-        XCTAssertTrue(markdown.contains("JSON Schema 可以继续推进"))
-        XCTAssertTrue(markdown.contains("普通提交保留"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(status.lexicalProfile.markdownExists)
+        XCTAssertFalse(status.lexicalProfile.containsAcceptedAISummary)
     }
 
     func testMaintenanceStatusTreatsUnreadableSummaryAsStale() throws {
@@ -1296,35 +1218,17 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: feedbackMirrorURL), savedMirror)
     }
 
-    func testMaintenanceClearMarkdownOnlyScrubPreservesOrdinaryAcceptedAISubstringAndSingleTrailingNewline() throws {
+    func testMaintenanceStatusDetectsCRLFAcceptedSummaryAndClearRemovesStandaloneMarkdown() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
-        let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
-        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
         let lexicalMarkdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
-
-        let initialMarkdown = """
-        # KnowType Lexical Profile
-
-        ## Recent Terms
-        - JSON [accepted-ai, 1.00]
-        - accepted-ai-docs [rime-userdb, 0.90]
-
-        ## Recent Commits
-        - discuss accepted-ai workflow with team
-
-        ## Sources
-        - accepted-ai: terms=1 commits=1
-        - accepted-ai-summary: terms=1 commits=1 history=abc123
-        - rime-userdb: 1
-        """ + "\n"
-        try Data(initialMarkdown.utf8).write(to: lexicalMarkdownURL)
+        let crlfMarkdown = "# KnowType Lexical Profile\r\n\r\n## Sources\r\n- accepted-ai-summary: terms=1 commits=1 history=abc123\r\n"
+        try Data(crlfMarkdown.utf8).write(to: lexicalMarkdownURL)
 
         let maintenance = AIAcceptedLearningMaintenance(
-            historyURL: historyURL,
-            summaryURL: summaryURL,
-            mirrorURL: mirrorURL,
+            historyURL: directory.appendingPathComponent("accepted-ai-learning.jsonl"),
+            summaryURL: directory.appendingPathComponent("accepted-ai-summary.json"),
+            mirrorURL: directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md"),
             feedbackHistoryURL: directory.appendingPathComponent("feedback.jsonl"),
             feedbackSummaryURL: directory.appendingPathComponent("feedback-summary.json"),
             feedbackMirrorURL: directory.appendingPathComponent("FEEDBACK.md"),
@@ -1332,30 +1236,9 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
             lexicalMarkdownURL: lexicalMarkdownURL
         )
 
+        XCTAssertTrue(maintenance.status().lexicalProfile.containsAcceptedAISummary)
         _ = try maintenance.clear(confirm: true)
-        let afterFirstClear = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertFalse(afterFirstClear.contains("- JSON [accepted-ai, 1.00]"))
-        XCTAssertFalse(afterFirstClear.contains("- accepted-ai: terms=1"))
-        XCTAssertFalse(afterFirstClear.contains("- accepted-ai-summary:"))
-        XCTAssertTrue(afterFirstClear.contains("- accepted-ai-docs [rime-userdb, 0.90]"))
-        XCTAssertTrue(afterFirstClear.contains("- discuss accepted-ai workflow with team"))
-        XCTAssertTrue(afterFirstClear.contains("- rime-userdb: 1"))
-        XCTAssertTrue(afterFirstClear.hasSuffix("- rime-userdb: 1\n"))
-        XCTAssertFalse(afterFirstClear.hasSuffix("\n\n"))
-
-        // Second clear must be strictly idempotent with zero added blank lines.
-        _ = try maintenance.clear(confirm: true)
-        let afterSecondClear = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertEqual(afterSecondClear, afterFirstClear)
-
-        // CRLF markdown files must also be detected by status() and scrubbed cleanly by clear().
-        let crlfMarkdown = initialMarkdown.replacingOccurrences(of: "\n", with: "\r\n")
-        try Data(crlfMarkdown.utf8).write(to: lexicalMarkdownURL)
-        let crlfStatus = maintenance.status()
-        XCTAssertTrue(crlfStatus.lexicalProfile.containsAcceptedAISummary)
-        _ = try maintenance.clear(confirm: true)
-        let afterCRLFClear = try String(contentsOf: lexicalMarkdownURL, encoding: .utf8)
-        XCTAssertEqual(afterCRLFClear, afterFirstClear)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
         XCTAssertFalse(maintenance.status().lexicalProfile.containsAcceptedAISummary)
     }
 }
