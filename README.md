@@ -337,45 +337,47 @@ memory for the AI recommendation slot, `CORRECTION.md` stores user-editable AI
 correction instructions, and `LEXICAL_PROFILE.md` mirrors the local top-K
 lexical profile built from Rime userdb frequency plus recent KnowType commits
 and selections plus bounded summaries of AI recommendations the user explicitly
-accepted. Verified edits made immediately after accepting AI recommendations
-are summarized separately as local AI feedback; ordinary Backspace is ignored
-unless the cursor range proves the edit is inside the just-accepted AI span.
-Accepted-AI history retains the latest 500 records; its eviction ledger,
-`accepted-ai-learning.evicted-commits.json`, retains at most 4,096 SHA-256
-digests during ordinary compaction. Failed clears pin scrub inputs in optional
-`pendingEvictedCommitEntries` within the existing
-`accepted-ai-learning.clear.json` marker until lexical-profile cleanup succeeds,
-even if further compaction rotates the ledger. Old markers remain readable,
-but old maintenance writers do not retain this field; mixed-version clear
-writers are not guaranteed safe. Peer changes still invalidate cached learning
-if a local append fails. Nonblank undecodable history rows retain their original
-bytes and block append, compaction, and rebuild until repaired.
+accepted. Both `ENV.md` and `CORRECTION.md` fail open on oversized user notes:
+content exceeding the 4 KiB UTF-8 budget is truncated cleanly on a UTF-8 scalar
+boundary in memory instead of disabling AI, and reads are cached by file `stat`
+metadata without changing file permissions on read. Verified edits made
+immediately after accepting AI recommendations are summarized separately as
+local AI feedback; ordinary Backspace is ignored unless the cursor range proves
+the edit is inside the just-accepted AI span.
+Accepted-AI and feedback histories retain sliding windows of the latest 500
+records, initialize lazily without blocking IMK startup, serve lock-free
+stat-cached snapshot reads, and fail open on corrupted JSONL rows by skipping
+undecodable lines with a privacy-safe warning count and self-healing on
+compaction or rebuild.
 Learning and feedback history stay local under Application Support and are not
 injected directly into provider requests. Canonical lexical profile JSON lives
 under `~/Library/Application Support/KnowType/AI/`; traditional input does not
 depend on these files. Use `./scripts/accepted-learning.sh status`, `rebuild`, or
 `clear --yes` to inspect, rebuild, or delete accepted-AI learning and feedback
-data. Confirmed clear remains destructive, including undecodable history rows;
-it scrubs accepted-AI lexical context without deleting Rime, provider, Keychain,
-ENV, or CORRECTION data.
+data. `rebuild` skips corrupt JSONL rows, rewrites bounded valid rows, and
+reports skipped-line warnings; confirmed `clear --yes` removes accepted-AI
+learning and feedback files, strips accepted-AI entries from
+`lexical-profile.json` and regenerates (or removes) `LEXICAL_PROFILE.md`
+cleanly without touching Rime, provider profiles, Keychain, ENV, or CORRECTION.
 Committed Context Digest events are queued locally as JSONL under
 `~/.knowtype/events/`. Event text fields are limited to 2,048 Unicode scalars;
 raw input and locked prefixes over 4 KiB UTF-8 skip an AI request without
 semantic truncation. Pending data keeps at most 500 events or 1 MiB by dropping
-the oldest derived events after overflow. Each provider digest claims at most
+the oldest derived events after overflow. Each provider digest processes at most
 the oldest 50 events or 48 KiB. Production sends a digest only after 50 pending
 events or 24 hours of pending age, at most once every 6 hours and at most four
-successful digests in any rolling 24 hours. The success budget is persisted
-across restart, and a pending tail waits for the next 6-hour window rather than
-triggering a catch-up request.
-`ENV.md` has one managed generated pair and one canonical User Notes section;
-invalid digest candidates are rejected before any write or archive claim.
-Successful claims move to `events/processed/`; its retention targets are 7 days,
-100 files, and 10 MiB. Every successful local archive is followed by
-best-effort cleanup, including archives made by a provider digest claim or
-before a provider digest. Cleanup excludes the current archive, and deletion
-failures may temporarily leave the directory above those targets; startup and
-install never clean up or write history.
+successful digests in any rolling 24 hours. The schedule state
+(`ENV.digest-schedule.json`) is persisted best-effort across restarts and fails
+open if corrupt or clock-skewed (logging `context_schedule_reset` and resetting
+without blocking event recording).
+`ENV.md` updates only its managed generated section while preserving `User Notes`;
+user-edited marker or heading variations are extracted gracefully on read and
+normalized cleanly on the next digest write, while invalid digest candidates are
+rejected before writing or archiving.
+Processed event batches move to `events/processed/`; its retention targets are
+7 days, 100 files, and 10 MiB. Every successful local archive is followed by
+best-effort cleanup protecting the newly written archive; startup and install
+never clean up or write history.
 Recommendation and digest requests use separate logical/body budgets and
 separate single-flight lanes (`.interactive` vs `.background`) on one hashed
 provider gate, so background context digests never block live typing

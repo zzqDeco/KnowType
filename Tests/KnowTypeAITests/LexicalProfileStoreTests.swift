@@ -151,8 +151,9 @@ final class LexicalProfileStoreTests: XCTestCase {
         XCTAssertFalse(try String(contentsOf: markdownURL, encoding: .utf8).contains("不应覆盖"))
     }
 
-    func testLexicalProfileStoreRollsBackPartialPublishWhenGenerationTurnsStale() throws {
+    func testLexicalProfileStoreSkipsCommitUnderLockWhenGenerationTurnsStale() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let jsonURL = directory.appendingPathComponent("lexical-profile.json")
         let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
         let store = LexicalProfileStore(jsonURL: jsonURL, markdownURL: markdownURL)
@@ -185,7 +186,7 @@ final class LexicalProfileStoreTests: XCTestCase {
             rimeSnapshotModifiedAt: nil,
             shouldCommit: {
                 checks += 1
-                return checks < 5
+                return checks == 1
             }
         )
 

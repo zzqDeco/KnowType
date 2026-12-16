@@ -1586,20 +1586,22 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertTrue(updated.content.contains("## User Notes"))
     }
 
-    func testCorrectionStoreRejectsContentOverFourKiBWithBoundedRead() throws {
+    func testCorrectionStoreTruncatesContentOverFourKiBFailOpen() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let correctionURL = directory.appendingPathComponent("CORRECTION.md")
-        try Data(repeating: 0x61, count: 4 * 1_024 + 1).write(to: correctionURL)
+        try Data(repeating: 0x61, count: 4 * 1_024 + 100).write(to: correctionURL)
         let store = CorrectionInstructionStore(fileURL: correctionURL)
 
-        XCTAssertThrowsError(try store.loadSnapshot()) { error in
-            XCTAssertEqual(error as? EnvironmentDocumentError, .userNotesTooLarge)
-        }
+        let snapshot = try store.loadSnapshot()
+        XCTAssertLessThanOrEqual(Data(snapshot.content.utf8).count, AIRequestBudget.correction)
+        XCTAssertFalse(snapshot.content.isEmpty)
     }
 
-    func testCorrectionStoreForcesPrivatePermissionsForCreatedAndExistingFile() throws {
+    func testCorrectionStoreSetsPrivatePermissionsOnCreateWithoutChmodOnRead() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let correctionURL = directory.appendingPathComponent("CORRECTION.md")
         let store = CorrectionInstructionStore(fileURL: correctionURL)
 
@@ -1617,7 +1619,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         permissions = try FileManager.default.attributesOfItem(
             atPath: correctionURL.path
         )[.posixPermissions] as? NSNumber
-        XCTAssertEqual(permissions?.intValue, 0o600)
+        XCTAssertEqual(permissions?.intValue, 0o644)
     }
 
     func testEnvironmentReplacementPreservesExistingContentWhenMarkersAreMissing() {
@@ -1700,8 +1702,9 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertTrue(repaired.contains("- Keep this manual note."))
     }
 
-    func testEnvironmentLoadRepairsDuplicateGeneratedMarkersAndPersistsRepair() throws {
+    func testEnvironmentLoadNormalizesDuplicateGeneratedMarkersFailOpenAndDigestPersistsCleanly() throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let environmentURL = directory.appendingPathComponent("ENV.md")
         let polluted = """
@@ -1724,17 +1727,18 @@ final class AIRecommendationRuntimeTests: XCTestCase {
 
         let store = EnvironmentDocumentStore(fileURL: environmentURL)
         let snapshot = try store.loadSnapshot()
-        let diskContent = try String(contentsOf: environmentURL, encoding: .utf8)
-
-        XCTAssertNotEqual(diskContent, polluted)
-        XCTAssertEqual(snapshot.content, diskContent)
         XCTAssertEqual(snapshot.content.components(separatedBy: EnvironmentDocumentStore.generatedStart).count - 1, 1)
         XCTAssertEqual(snapshot.content.components(separatedBy: EnvironmentDocumentStore.generatedEnd).count - 1, 1)
         XCTAssertFalse(snapshot.content.contains("Remove duplicate"))
         XCTAssertTrue(snapshot.content.contains("- Keep user note."))
+
+        let updated = try store.replaceGeneratedSection(with: "## Global Style\n- Fresh digest.")
+        let diskContent = try String(contentsOf: environmentURL, encoding: .utf8)
+        XCTAssertEqual(updated.content, diskContent)
+        XCTAssertTrue(diskContent.contains("- Keep user note."))
     }
 
-    func testEnvironmentLoadFailsClosedWhenCanonicalRepairWriteFails() throws {
+    func testEnvironmentLoadSucceedsFailOpenInReadOnlyDirectory() throws {
         let fileManager = FileManager.default
         let directory = temporaryDirectory()
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1756,14 +1760,16 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
 
         let store = EnvironmentDocumentStore(fileURL: environmentURL)
-        XCTAssertThrowsError(try store.loadSnapshot())
+        let snapshot = try store.loadSnapshot()
+        XCTAssertTrue(snapshot.content.contains("- Keep generated."))
+        XCTAssertTrue(snapshot.content.contains("- Keep user note."))
         let diskContent = try String(contentsOf: environmentURL, encoding: .utf8)
-
         XCTAssertEqual(diskContent, polluted)
     }
 
     func testCorruptGatePersistenceFailsOpenResetsCacheAndServesRecommendationImmediately() async throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let gateStateURL = directory.appendingPathComponent("gate.json")
         try Data("corrupt-gate-state".utf8).write(to: gateStateURL)
@@ -1776,17 +1782,13 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         )
         let environmentURL = directory.appendingPathComponent("ENV.md")
         let correctionURL = directory.appendingPathComponent("CORRECTION.md")
-        let environmentProbe = EnvironmentDocumentStoreTestProbe()
         let provider = RecordingLLMProvider(response: LLMResponse(candidates: [
             LLMCandidate(text: "恢复成功", confidence: 0.9)
         ]))
         let diagnostics = RecordingDiagnosticSink()
         let runtime = AIRecommendationRuntime(
             provider: provider,
-            environmentStore: EnvironmentDocumentStore(
-                fileURL: environmentURL,
-                testProbe: environmentProbe
-            ),
+            environmentStore: EnvironmentDocumentStore(fileURL: environmentURL),
             correctionStore: CorrectionInstructionStore(fileURL: correctionURL),
             debounceMilliseconds: 0,
             diagnosticSink: diagnostics,
@@ -1806,7 +1808,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertEqual(gateProbe.persistenceResetCount, 1)
         XCTAssertEqual(gateProbe.admittedAttemptCount, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: gateStateURL.path))
-        XCTAssertGreaterThan(environmentProbe.environmentDocumentReadCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: environmentURL.path))
         XCTAssertFalse(String(describing: diagnostics.events).contains(sensitiveInput))
     }
 

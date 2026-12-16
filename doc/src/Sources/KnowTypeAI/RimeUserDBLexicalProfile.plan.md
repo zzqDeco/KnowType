@@ -18,11 +18,12 @@ frequency data and provider context documents.
 - Does not read Rime `.ldb` files or retain complete userdb exports.
 - Persists canonical profile JSON under Application Support and a readable
   `~/.knowtype/LEXICAL_PROFILE.md` mirror.
-- Stages JSON/Markdown writes and rollback backups as private `0600` temporary
-  files via `AIStoragePrimitives`; conditional commits serialize `shouldCommit`,
-  `publish`, `atomicRename` rollback, and in-memory `profile` updates under
-  `withLexicalProfileFileLock` -> `LexicalProfileStore.lock`, while `init` and
-  `reloadFromDisk()` use read-only `withExistingLexicalProfileFileLock`.
+- `LexicalProfileStore` initializes lazily (zero `flock` or disk I/O on startup),
+  serves lock-free reads (`currentProfile()`, `currentSnapshot()`,
+  `reloadFromDisk()`), and publishes updates through simple atomic `0600` writes
+  (`secureAtomicWrite` temp file -> POSIX `rename(2)`) inside
+  `saveIfCurrent(_:shouldCommit:)` without two-phase `.bak` staging/rollback
+  transactions.
 - Carries the Rime schema id with the persisted profile; the input method merges
   persisted terms into AI requests only when it matches the active schema.
 - Filters protected text, technical-only tokens, paths, URLs, and numeric-only

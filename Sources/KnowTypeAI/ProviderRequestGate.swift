@@ -1219,7 +1219,7 @@ public actor ProviderRequestGate {
                 throw CocoaError(.fileReadCorruptFile)
             }
         } catch {
-            if Self.isExplicitMissingFileError(error) {
+            if isStorageNoSuchFileError(error) {
                 return LoadedPersistedState(entries: [:], needsRewrite: false)
             }
             throw error
@@ -1451,7 +1451,7 @@ public actor ProviderRequestGate {
                 }
                 try fileManager.removeItem(at: persistenceURL)
             } catch {
-                guard Self.isExplicitMissingFileError(error) else { throw error }
+                guard isStorageNoSuchFileError(error) else { throw error }
             }
             return
         }
@@ -1479,7 +1479,7 @@ public actor ProviderRequestGate {
                         throw CocoaError(.fileWriteUnknown)
                     }
                 } catch {
-                    guard Self.isExplicitMissingFileError(error) else { throw error }
+                    guard isStorageNoSuchFileError(error) else { throw error }
                 }
             }
         )
@@ -1513,38 +1513,11 @@ public actor ProviderRequestGate {
         )
     }
 
-    private static func isExplicitMissingFileError(_ error: Error) -> Bool {
-        var current: NSError? = error as NSError
-        var visited: Set<ObjectIdentifier> = []
-        while let error = current {
-            guard visited.insert(ObjectIdentifier(error)).inserted else { return false }
-            if error.domain == NSCocoaErrorDomain {
-                if error.code == NSFileNoSuchFileError ||
-                    error.code == NSFileReadNoSuchFileError {
-                    return true
-                }
-            } else if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) {
-                return true
-            }
-            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
-        }
-        return false
-    }
-
     private func boundedData(at url: URL, limit: Int) throws -> Data {
         if testProbe?.shouldFailRead() == true {
             throw CocoaError(.fileReadUnknown)
         }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var data = Data()
-        while data.count <= limit {
-            let chunk = try handle.read(upToCount: min(64 * 1_024, limit + 1 - data.count)) ?? Data()
-            if chunk.isEmpty { break }
-            data.append(chunk)
-        }
-        guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
-        return data
+        return try readBoundedData(at: url, limit: limit)
     }
 
     private static func nanoseconds(until deadline: Date, now: Date) -> UInt64 {

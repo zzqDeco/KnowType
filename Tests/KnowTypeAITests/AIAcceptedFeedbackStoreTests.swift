@@ -600,10 +600,91 @@ final class AIAcceptedFeedbackStoreTests: XCTestCase {
         )
     }
 
+    func testFeedbackStoreSkipsCorruptJSONLRowsWithWarningAndSelfHealsOnAppendAndRebuild() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let historyURL = directory.appendingPathComponent("accepted-ai-feedback.jsonl")
+        let summaryURL = directory.appendingPathComponent("accepted-ai-feedback-summary.json")
+        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_FEEDBACK.md")
+        let lockURL = directory.appendingPathComponent("accepted-ai-feedback.lock")
+
+        let validRecord = AIAcceptedFeedbackRecord(
+            acceptID: UUID(uuidString: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")!,
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "valid-hash",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 4)],
+            deletedTexts: ["冗长词条"],
+            deletedVisibleCharacterCount: 4,
+            deletedRatio: 0.5,
+            strength: .strong,
+            reason: "delete_idle"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var payload = try encoder.encode(validRecord)
+        payload.append(0x0A)
+        payload.append(Data("{corrupt-feedback-row\n".utf8))
+        try payload.write(to: historyURL, options: .atomic)
+
+        let diagnostics = FeedbackDiagnosticRecorder()
+        let store = AIAcceptedFeedbackStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            diagnosticSink: diagnostics,
+            summaryDelayNanoseconds: 0
+        )
+
+        // Lazy init + lock-free snapshot skips corrupt row with diagnostic warning.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lockURL.path))
+        XCTAssertEqual(store.snapshot()?.summary.feedbackCount, 1)
+        XCTAssertEqual(store.allRecords().map(\.acceptedTextHash), ["valid-hash"])
+        XCTAssertTrue(diagnostics.reasons.contains("accepted_feedback_corrupted_rows:1"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lockURL.path))
+
+        // Maintenance rebuild skips corrupt row, self-heals file, and reports warning.
+        let maintenance = AIAcceptedLearningMaintenance(
+            historyURL: directory.appendingPathComponent("accepted-ai-learning.jsonl"),
+            summaryURL: directory.appendingPathComponent("accepted-ai-summary.json"),
+            mirrorURL: directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md"),
+            feedbackHistoryURL: historyURL,
+            feedbackSummaryURL: summaryURL,
+            feedbackMirrorURL: mirrorURL,
+            lexicalJSONURL: directory.appendingPathComponent("lexical-profile.json"),
+            lexicalMarkdownURL: directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        )
+        XCTAssertTrue(maintenance.status().warnings.contains("invalid_feedback_history_lines:1"))
+        let rebuilt = try maintenance.rebuild()
+        XCTAssertEqual(rebuilt.feedback.history.recordCount, 1)
+        XCTAssertTrue(rebuilt.warnings.contains("skipped_invalid_feedback_history_lines:1"))
+        XCTAssertTrue(maintenance.status().warnings.isEmpty)
+    }
+
     private func temporaryDirectory() -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeAcceptedFeedbackTests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+}
+
+private final class FeedbackDiagnosticRecorder: AIRecommendationDiagnosticSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedReasons: [String] = []
+
+    func record(_ event: AIRecommendationDiagnosticEvent) {
+        if let reason = event.reason {
+            lock.lock()
+            recordedReasons.append(reason)
+            lock.unlock()
+        }
+    }
+
+    var reasons: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedReasons
     }
 }

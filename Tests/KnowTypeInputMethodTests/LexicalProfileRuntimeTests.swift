@@ -261,8 +261,9 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         XCTAssertEqual(requestCount, 2)
     }
 
-    func testLexicalContextReloadsScrubbedProfileAfterAcceptedLearningClear() throws {
+    func testLexicalContextReloadsScrubbedProfileAsynchronouslyAfterAcceptedLearningClear() async throws {
         let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let jsonURL = directory.appendingPathComponent("lexical-profile.json")
         let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
         let store = LexicalProfileStore(jsonURL: jsonURL, markdownURL: markdownURL)
@@ -309,17 +310,77 @@ final class LexicalProfileRuntimeTests: XCTestCase {
             refreshGate: LexicalProfileRefreshGate()
         )
 
-        let lexical = try XCTUnwrap(runtime.lexicalContextSnapshot(
+        // Immediate call strips accepted-AI in memory without synchronous disk reload on main thread.
+        let immediate = try XCTUnwrap(runtime.lexicalContextSnapshot(
             schemaID: "pinyin_simp",
             recentCommits: [],
             selectionHistory: []
         ))
+        XCTAssertFalse(immediate.terms.contains { $0.source == "accepted-ai" })
+        XCTAssertFalse(immediate.sourceSummary.contains { $0.hasPrefix("accepted-ai-summary:") })
+        XCTAssertFalse(immediate.recentCommits.contains("JSON Schema 可以继续推进"))
+        XCTAssertTrue(immediate.terms.contains { $0.text == "长期高频" })
 
-        XCTAssertFalse(lexical.terms.contains { $0.source == "accepted-ai" })
-        XCTAssertFalse(lexical.sourceSummary.contains { $0.hasPrefix("accepted-ai-summary:") })
-        XCTAssertFalse(lexical.recentCommits.contains("JSON Schema 可以继续推进"))
-        XCTAssertTrue(lexical.recentCommits.contains("普通提交保留"))
-        XCTAssertTrue(lexical.terms.contains { $0.text == "长期高频" })
+        // Background reload refreshes the store from disk and restores non-AI recent commits.
+        let reloaded = await waitUntil {
+            runtime.lexicalContextSnapshot(
+                schemaID: "pinyin_simp",
+                recentCommits: [],
+                selectionHistory: []
+            )?.recentCommits.contains("普通提交保留") == true
+        }
+        XCTAssertTrue(reloaded)
+    }
+
+    func testBackToBackScheduleRefreshCoalescesAndSkipsUserDBReloadWhenMtimeUnchanged() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let userDBURL = directory.appendingPathComponent("pinyin_simp.userdb.txt")
+        try Data("高频词\tgao pin ci\t12\n".utf8).write(to: userDBURL)
+        let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let store = LexicalProfileStore(
+            jsonURL: directory.appendingPathComponent("lexical-profile.json"),
+            markdownURL: markdownURL
+        )
+        let fileProvider = FileBackedRimeUserDBTextSnapshotProvider(fileURL: userDBURL)
+        let runtime = LexicalProfileRuntime(
+            store: store,
+            rimeMaintenanceService: fileProvider,
+            acceptedLearningProvider: nil,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            refreshGate: LexicalProfileRefreshGate()
+        )
+        defer { runtime.cancelRefresh() }
+
+        // Simulate back-to-back selection + commit refresh from a single commit.
+        runtime.scheduleRefresh(reason: "selection", schemaID: "pinyin_simp", recentCommits: [], selectionHistory: ["词一"])
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["第一条提交"], selectionHistory: ["词一"])
+
+        let firstDone = await waitUntil {
+            (try? String(contentsOf: markdownURL, encoding: .utf8).contains("第一条提交")) == true
+        }
+        XCTAssertTrue(firstDone)
+        let countAfterCoalesced = await fileProvider.requestCount
+        XCTAssertEqual(countAfterCoalesced, 1, "Back-to-back selection+commit must coalesce into one userdb load")
+
+        // Second refresh with unchanged userdb file mtime must reuse cached parse without calling provider.
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["第一条提交", "第二条提交"], selectionHistory: ["词一"])
+        let secondDone = await waitUntil {
+            (try? String(contentsOf: markdownURL, encoding: .utf8).contains("第二条提交")) == true
+        }
+        XCTAssertTrue(secondDone)
+        let countAfterUnchangedMtime = await fileProvider.requestCount
+        XCTAssertEqual(countAfterUnchangedMtime, 1, "Unchanged .userdb.txt mtime must skip re-walk and re-parse")
+
+        // Updating .userdb.txt invalidates the stat cache and triggers a fresh load + parse.
+        try Data("更新词\tgeng xin ci\t30\n".utf8).write(to: userDBURL, options: .atomic)
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["第三条提交"], selectionHistory: [])
+        let thirdDone = await waitUntil {
+            (try? String(contentsOf: markdownURL, encoding: .utf8).contains("更新词")) == true
+        }
+        XCTAssertTrue(thirdDone)
+        let countAfterFileChange = await fileProvider.requestCount
+        XCTAssertEqual(countAfterFileChange, 2)
     }
 
     func testCancelRefreshClearsSummaryReadyContext() async throws {
@@ -481,6 +542,32 @@ private actor StaticRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProvid
             schemaID: schemaID,
             fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
             content: "长期高频\tchang qi gao pin\t5\n"
+        )
+    }
+
+    var requestCount: Int {
+        count
+    }
+}
+
+private actor FileBackedRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
+    private let fileURL: URL
+    private var count = 0
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+    }
+
+    func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
+        count += 1
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let modifiedAt = attributes?[.modificationDate] as? Date
+        let content = try String(contentsOf: fileURL, encoding: .utf8)
+        return RimeUserDBTextSnapshot(
+            schemaID: schemaID,
+            fileURL: fileURL,
+            modifiedAt: modifiedAt,
+            content: content
         )
     }
 

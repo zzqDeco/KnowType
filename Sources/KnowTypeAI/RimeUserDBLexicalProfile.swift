@@ -184,27 +184,13 @@ public struct PersistentLexicalProfile: Codable, Sendable, Equatable {
     }
 }
 
-public struct LexicalProfileSaveTransaction: Sendable {
-    public let profile: PersistentLexicalProfile
-    fileprivate let stagedWrites: [StagedLexicalProfileWrite]
-}
-
-private struct StagedLexicalProfileWrite: Sendable {
-    var temporaryURL: URL
-    var destinationURL: URL
-}
-
-private struct PublishedLexicalProfileBackup: Sendable {
-    var destinationURL: URL
-    var backupURL: URL?
-}
-
 public final class LexicalProfileStore: @unchecked Sendable {
     private let jsonURL: URL?
     private let markdownURL: URL?
     private let fileManager: FileManager
     private let lock = NSLock()
     private var profile: PersistentLexicalProfile?
+    private var hasLoadedFromDisk: Bool
 
     public init(
         jsonURL: URL = LexicalProfileStore.defaultJSONURL(),
@@ -214,12 +200,8 @@ public final class LexicalProfileStore: @unchecked Sendable {
         self.jsonURL = jsonURL
         self.markdownURL = markdownURL
         self.fileManager = fileManager
-        self.profile = (try? withExistingLexicalProfileFileLock(
-            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
-            fileManager: fileManager
-        ) {
-            Self.loadProfile(from: jsonURL, fileManager: fileManager)
-        }) ?? nil
+        self.profile = nil
+        self.hasLoadedFromDisk = false
     }
 
     private init(fileManager: FileManager = .default) {
@@ -227,6 +209,7 @@ public final class LexicalProfileStore: @unchecked Sendable {
         self.markdownURL = nil
         self.fileManager = fileManager
         self.profile = nil
+        self.hasLoadedFromDisk = true
     }
 
     public static func inMemory() -> LexicalProfileStore {
@@ -248,6 +231,19 @@ public final class LexicalProfileStore: @unchecked Sendable {
 
     public func currentProfile() -> PersistentLexicalProfile? {
         lock.lock()
+        if hasLoadedFromDisk {
+            let current = profile
+            lock.unlock()
+            return current
+        }
+        lock.unlock()
+
+        let loaded = jsonURL.flatMap { Self.loadProfile(from: $0, fileManager: fileManager) }
+        lock.lock()
+        if !hasLoadedFromDisk {
+            profile = loaded
+            hasLoadedFromDisk = true
+        }
         let current = profile
         lock.unlock()
         return current
@@ -261,17 +257,12 @@ public final class LexicalProfileStore: @unchecked Sendable {
         guard let jsonURL else {
             return currentProfile()
         }
-        let reloaded = (try? withExistingLexicalProfileFileLock(
-            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
-            fileManager: fileManager
-        ) {
-            let loaded = Self.loadProfile(from: jsonURL, fileManager: fileManager)
-            lock.lock()
-            profile = loaded
-            lock.unlock()
-            return loaded
-        })
-        return reloaded ?? currentProfile()
+        let loaded = Self.loadProfile(from: jsonURL, fileManager: fileManager)
+        lock.lock()
+        profile = loaded
+        hasLoadedFromDisk = true
+        lock.unlock()
+        return loaded
     }
 
     @discardableResult
@@ -282,14 +273,14 @@ public final class LexicalProfileStore: @unchecked Sendable {
         rimeSnapshotModifiedAt: Date?,
         generatedAt: Date = Date()
     ) throws -> PersistentLexicalProfile {
-        let transaction = try prepareSave(
+        try saveIfCurrent(
             snapshot: snapshot,
             schemaID: schemaID,
             rimeSnapshotURL: rimeSnapshotURL,
             rimeSnapshotModifiedAt: rimeSnapshotModifiedAt,
-            generatedAt: generatedAt
-        )
-        return try commitPreparedSave(transaction)
+            generatedAt: generatedAt,
+            shouldCommit: { true }
+        )!
     }
 
     @discardableResult
@@ -304,27 +295,6 @@ public final class LexicalProfileStore: @unchecked Sendable {
         guard shouldCommit() else {
             return nil
         }
-        let transaction = try prepareSave(
-            snapshot: snapshot,
-            schemaID: schemaID,
-            rimeSnapshotURL: rimeSnapshotURL,
-            rimeSnapshotModifiedAt: rimeSnapshotModifiedAt,
-            generatedAt: generatedAt
-        )
-        guard shouldCommit() else {
-            discardPreparedSave(transaction)
-            return nil
-        }
-        return try commitPreparedSaveIfCurrent(transaction, shouldCommit: shouldCommit)
-    }
-
-    public func prepareSave(
-        snapshot: LexicalContextSnapshot,
-        schemaID: String,
-        rimeSnapshotURL: URL?,
-        rimeSnapshotModifiedAt: Date?,
-        generatedAt: Date = Date()
-    ) throws -> LexicalProfileSaveTransaction {
         let next = PersistentLexicalProfile(
             generatedAt: generatedAt,
             schemaID: schemaID,
@@ -332,60 +302,31 @@ public final class LexicalProfileStore: @unchecked Sendable {
             rimeSnapshotModifiedAt: rimeSnapshotModifiedAt,
             lexicalContext: snapshot
         )
-        var stagedWrites: [StagedLexicalProfileWrite] = []
-        do {
-            if let jsonURL {
-                stagedWrites.append(try stageJSON(next, to: jsonURL))
-            }
-            if let markdownURL {
-                stagedWrites.append(try stageWrite(Data(snapshot.markdown.utf8), to: markdownURL))
-            }
-            return LexicalProfileSaveTransaction(profile: next, stagedWrites: stagedWrites)
-        } catch {
-            cleanup(stagedWrites)
-            throw error
-        }
-    }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let jsonData = jsonURL != nil ? try encoder.encode(next) : nil
+        let markdownData = markdownURL != nil ? Data(snapshot.markdown.utf8) : nil
 
-    @discardableResult
-    public func commitPreparedSave(_ transaction: LexicalProfileSaveTransaction) throws -> PersistentLexicalProfile {
-        try withLexicalProfileFileLock(
-            lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
-            fileManager: fileManager
-        ) {
-            lock.lock()
-            defer { lock.unlock() }
-            _ = try publish(transaction, shouldContinue: { true })
-            profile = transaction.profile
-            return transaction.profile
-        }
-    }
-
-    @discardableResult
-    public func commitPreparedSaveIfCurrent(
-        _ transaction: LexicalProfileSaveTransaction,
-        shouldCommit: () -> Bool
-    ) throws -> PersistentLexicalProfile? {
-        try withLexicalProfileFileLock(
+        return try withLexicalProfileFileLock(
             lockURL: lexicalProfileLockURL(jsonURL: jsonURL, markdownURL: markdownURL),
             fileManager: fileManager
         ) {
             lock.lock()
             defer { lock.unlock() }
             guard shouldCommit() else {
-                discardPreparedSave(transaction)
                 return nil
             }
-            guard try publish(transaction, shouldContinue: shouldCommit) else {
-                return nil
+            if let jsonURL, let jsonData {
+                try secureAtomicWrite(jsonData, to: jsonURL, fileManager: fileManager)
             }
-            profile = transaction.profile
-            return transaction.profile
+            if let markdownURL, let markdownData {
+                try secureAtomicWrite(markdownData, to: markdownURL, fileManager: fileManager)
+            }
+            profile = next
+            hasLoadedFromDisk = true
+            return next
         }
-    }
-
-    public func discardPreparedSave(_ transaction: LexicalProfileSaveTransaction) {
-        cleanup(transaction.stagedWrites)
     }
 
     private static func loadProfile(from url: URL, fileManager: FileManager) -> PersistentLexicalProfile? {
@@ -396,113 +337,5 @@ public final class LexicalProfileStore: @unchecked Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(PersistentLexicalProfile.self, from: data)
-    }
-
-    private func stageJSON(_ profile: PersistentLexicalProfile, to url: URL) throws -> StagedLexicalProfileWrite {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(profile)
-        return try stageWrite(data, to: url)
-    }
-
-    private func atomicWrite(_ content: String, to url: URL) throws {
-        try atomicWrite(Data(content.utf8), to: url)
-    }
-
-    private func atomicWrite(_ data: Data, to url: URL) throws {
-        let stagedWrite = try stageWrite(data, to: url)
-        try promote(stagedWrite)
-    }
-
-    private func stageWrite(_ data: Data, to url: URL) throws -> StagedLexicalProfileWrite {
-        let temporaryURL = try writePrivateTemporaryFile(
-            data: data,
-            nextTo: url,
-            suffix: "tmp",
-            fileManager: fileManager
-        )
-        return StagedLexicalProfileWrite(temporaryURL: temporaryURL, destinationURL: url)
-    }
-
-    private func promote(_ stagedWrite: StagedLexicalProfileWrite) throws {
-        try atomicRename(from: stagedWrite.temporaryURL, to: stagedWrite.destinationURL)
-    }
-
-    private func publish(
-        _ transaction: LexicalProfileSaveTransaction,
-        shouldContinue: () -> Bool
-    ) throws -> Bool {
-        var backups: [PublishedLexicalProfileBackup] = []
-        do {
-            for stagedWrite in transaction.stagedWrites {
-                guard shouldContinue() else {
-                    rollback(backups)
-                    cleanup(transaction.stagedWrites)
-                    return false
-                }
-                let backup = try backupDestination(stagedWrite.destinationURL)
-                backups.append(backup)
-                try promote(stagedWrite)
-            }
-            guard shouldContinue() else {
-                rollback(backups)
-                cleanup(transaction.stagedWrites)
-                return false
-            }
-            cleanupBackups(backups)
-            return true
-        } catch {
-            rollback(backups)
-            cleanup(transaction.stagedWrites)
-            throw error
-        }
-    }
-
-    private func backupDestination(_ destinationURL: URL) throws -> PublishedLexicalProfileBackup {
-        let existingData: Data
-        do {
-            existingData = try Data(contentsOf: destinationURL)
-        } catch {
-            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: destinationURL.path) {
-                return PublishedLexicalProfileBackup(destinationURL: destinationURL, backupURL: nil)
-            }
-            throw error
-        }
-        let backupURL = try writePrivateTemporaryFile(
-            data: existingData,
-            nextTo: destinationURL,
-            suffix: "bak",
-            fileManager: fileManager
-        )
-        return PublishedLexicalProfileBackup(destinationURL: destinationURL, backupURL: backupURL)
-    }
-
-    private func rollback(_ backups: [PublishedLexicalProfileBackup]) {
-        for backup in backups.reversed() {
-            if let backupURL = backup.backupURL {
-                try? atomicRename(from: backupURL, to: backup.destinationURL)
-            } else if fileManager.fileExists(atPath: backup.destinationURL.path) {
-                try? fileManager.removeItem(at: backup.destinationURL)
-            }
-        }
-    }
-
-    private func cleanupBackup(_ backup: PublishedLexicalProfileBackup) {
-        if let backupURL = backup.backupURL {
-            try? fileManager.removeItem(at: backupURL)
-        }
-    }
-
-    private func cleanupBackups(_ backups: [PublishedLexicalProfileBackup]) {
-        for backup in backups {
-            cleanupBackup(backup)
-        }
-    }
-
-    private func cleanup(_ stagedWrites: [StagedLexicalProfileWrite]) {
-        for stagedWrite in stagedWrites {
-            try? fileManager.removeItem(at: stagedWrite.temporaryURL)
-        }
     }
 }

@@ -4,7 +4,9 @@ Status: Active
 
 `Sources/KnowTypeInputMethod/LexicalProfileRuntime.swift` owns the input-method side of persistent lexical profile refresh.
 
-It keeps userdb snapshot reads, Rime userdb parsing, accepted-AI summary merging, lexical profile merging, profile file writes, and AI diagnostic logging outside `InputControllerCoordinator`. `InputLexicalCommitRuntime` passes recent commit/selection snapshots and a schema id after a commit or selection, while this runtime schedules the delayed background work and writes `LEXICAL_PROFILE.md` through `LexicalProfileStore`.
+It keeps userdb snapshot reads, Rime userdb parsing, accepted-AI summary merging, lexical profile merging, profile file writes, and AI diagnostic logging outside `InputControllerCoordinator`. `InputLexicalCommitRuntime` passes recent commit/selection snapshots and a schema id after a commit or selection, while this runtime schedules the delayed background work and writes `LEXICAL_PROFILE.md` through `LexicalProfileStore.saveIfCurrent`.
+
+Back-to-back `scheduleRefresh` calls from a single commit or burst of events within the 500 ms debounce window are coalesced in-place into one pending refresh task rather than cancelling and spawning duplicate tasks. Parsed `.userdb.txt` terms are cached by POSIX `stat` metadata (`mtime`, `size`, `inode`) for real snapshot files on disk, skipping directory walking and file re-parsing whenever the userdb export has not changed.
 
 Accepted-AI summary rebuilds can finish after the first commit-triggered profile refresh. The runtime subscribes to summary-ready metadata and schedules a second background refresh for the latest matching schema so the persistent markdown/JSON mirrors eventually include `accepted-ai` source counts.
 
@@ -12,4 +14,4 @@ Summary-ready observation is tracked per `AIAcceptedLearningStore` provider via 
 
 The runtime reads only existing Rime userdb text snapshots through `RimeMaintenanceService`'s `RimeUserDBTextSnapshotProviding` surface. It must not call explicit `sync_user_data`; sync remains a maintenance/manual/idle concern owned by `RimeMaintenanceService`.
 
-AI request construction may ask through `InputLexicalCommitRuntime` for a request-local `LexicalContextSnapshot`, which merges persisted profile terms, accepted-AI summaries, and in-memory recent commits/selections. Current-page Rime candidates and full accepted-AI history are not sent. This read is memory-only and safe for the IMK hot path.
+AI request construction may ask through `InputLexicalCommitRuntime` for a request-local `LexicalContextSnapshot`, which merges persisted profile terms, accepted-AI summaries, and in-memory recent commits/selections. Current-page Rime candidates and full accepted-AI history are not sent. This read is strictly memory-only and safe for the IMK hot path: if persisted accepted-AI entries have been cleared externally, `lexicalContextSnapshot` filters them out in memory immediately and dispatches a coalesced background reload instead of calling synchronous `store.reloadFromDisk()` on the main thread.
