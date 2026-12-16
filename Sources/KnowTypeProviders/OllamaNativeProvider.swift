@@ -32,7 +32,7 @@ public struct OllamaNativeProvider: LLMProvider {
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
         let raw = try decodeJSONObject(from: data)
-        guard let content = ResponseNormalizer.string(at: ["message", "content"], in: raw) else {
+        guard let content = JSONValueTyping.string(at: ["message", "content"], in: raw) else {
             throw ProviderError.invalidResponse("missing message.content")
         }
         return try StructuredResponseNormalizer.normalizeText(content, task: request.task)

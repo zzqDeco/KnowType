@@ -7,7 +7,6 @@ public struct KnowTypeSettingsRootView: View {
         case injected(
             viewModel: ProviderProfilesViewModel,
             runtimePreferencesViewModel: RuntimePreferencesViewModel,
-            lexiconViewModel: LexiconSettingsViewModel,
             inputModeViewModel: InputModePreferencesViewModel
         )
     }
@@ -21,13 +20,11 @@ public struct KnowTypeSettingsRootView: View {
     public init(
         viewModel: ProviderProfilesViewModel,
         runtimePreferencesViewModel: RuntimePreferencesViewModel,
-        lexiconViewModel: LexiconSettingsViewModel,
         inputModeViewModel: InputModePreferencesViewModel
     ) {
         self.ownership = .injected(
             viewModel: viewModel,
             runtimePreferencesViewModel: runtimePreferencesViewModel,
-            lexiconViewModel: lexiconViewModel,
             inputModeViewModel: inputModeViewModel
         )
     }
@@ -39,12 +36,10 @@ public struct KnowTypeSettingsRootView: View {
         case .injected(
             let viewModel,
             let runtimePreferencesViewModel,
-            let lexiconViewModel,
             let inputModeViewModel
         ):
             ProviderProfilesView(
                 viewModel: viewModel,
-                lexiconViewModel: lexiconViewModel,
                 inputModeViewModel: inputModeViewModel,
                 runtimePreferencesViewModel: runtimePreferencesViewModel
             )
@@ -67,13 +62,11 @@ public struct KnowTypeSettingsRootView: View {
 private struct OwnedSettingsRootView: View {
     @StateObject private var viewModel = KnowTypeSettingsRootView.makeProviderProfilesViewModel()
     @StateObject private var runtimePreferencesViewModel = RuntimePreferencesViewModel()
-    @StateObject private var lexiconViewModel = LexiconSettingsViewModel()
     @StateObject private var inputModeViewModel = InputModePreferencesViewModel()
 
     var body: some View {
         ProviderProfilesView(
             viewModel: viewModel,
-            lexiconViewModel: lexiconViewModel,
             inputModeViewModel: inputModeViewModel,
             runtimePreferencesViewModel: runtimePreferencesViewModel
         )

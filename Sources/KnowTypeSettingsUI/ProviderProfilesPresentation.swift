@@ -7,7 +7,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
     case aiProvider
     case input
     case candidates
-    case lexicons
     case privacy
     case advanced
 
@@ -23,8 +22,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
             SettingsLocalization.string("settings.section.input")
         case .candidates:
             SettingsLocalization.string("settings.section.candidates")
-        case .lexicons:
-            SettingsLocalization.string("settings.section.lexicons")
         case .privacy:
             SettingsLocalization.string("settings.section.privacy")
         case .advanced:
@@ -42,8 +39,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
             "keyboard"
         case .candidates:
             "list.bullet.rectangle"
-        case .lexicons:
-            "folder"
         case .privacy:
             "lock.shield"
         case .advanced:
@@ -61,12 +56,10 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
             ["输入", "输入体验", "标点", "符号", "前缀", "Input", "punctuation"]
         case .candidates:
             ["候选", "候选窗", "翻页", "快捷键", "Candidates", "panel"]
-        case .lexicons:
-            ["Rime", "用户数据", "词库", "目录", "lexicon", "data"]
         case .privacy:
             ["隐私", "云端", "本地", "保护", "Privacy"]
         case .advanced:
-            ["高级", "诊断", "安装", "日志", "Diagnostics", "logs"]
+            ["高级", "诊断", "安装", "日志", "Rime", "用户数据", "词库", "目录", "Diagnostics", "logs"]
         }
     }
 }
@@ -95,22 +88,20 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
     var statusRows: [SettingsKeyValuePresentation]
     var checkInstallActionLabel: String
     var configureAIActionLabel: String
-    var manageLexiconActionLabel: String
+    var openRimeUserFolderActionLabel: String
     var openLogsActionLabel: String
 
     init(
         profiles: [ProviderProfile],
         selectedProfileID: String?,
         runtimePreferences: InputMethodRuntimePreferences,
-        totalLoadedEntryCount: Int,
-        isLoadingLexicons: Bool = false,
         diagnosticsStatus: InstallationDiagnosticsStatus?
     ) {
         self.title = SettingsLocalization.string("settings.overview.title")
         self.subtitle = SettingsLocalization.string("settings.overview.subtitle")
         self.checkInstallActionLabel = SettingsLocalization.string("settings.overview.action.checkInstall")
         self.configureAIActionLabel = SettingsLocalization.string("settings.overview.action.configureAI")
-        self.manageLexiconActionLabel = SettingsLocalization.string("settings.overview.action.manageLexicon")
+        self.openRimeUserFolderActionLabel = SettingsLocalization.string("settings.overview.action.openRimeUserFolder")
         self.openLogsActionLabel = SettingsLocalization.string("settings.overview.action.openLogs")
 
         let inputStatus: String
@@ -143,15 +134,6 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
             aiStatus = SettingsLocalization.string("settings.overview.ai.disabled")
         }
 
-        let lexiconStatus: String
-        if isLoadingLexicons {
-            lexiconStatus = SettingsLocalization.string("settings.overview.lexicon.loading")
-        } else {
-            lexiconStatus = String(
-                format: SettingsLocalization.string("settings.overview.lexicon.loaded"),
-                totalLoadedEntryCount
-            )
-        }
         let privacyStatus = runtimePreferences.cloudContinuationEnabled
             ? SettingsLocalization.string("settings.overview.privacy.cloudEnabled")
             : SettingsLocalization.string("settings.overview.privacy.localOnly")
@@ -166,11 +148,6 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
                 id: "overview.ai",
                 label: SettingsLocalization.string("settings.overview.ai"),
                 value: aiStatus
-            ),
-            SettingsKeyValuePresentation(
-                id: "overview.lexicon",
-                label: SettingsLocalization.string("settings.overview.lexicon"),
-                value: lexiconStatus
             ),
             SettingsKeyValuePresentation(
                 id: "overview.privacy",

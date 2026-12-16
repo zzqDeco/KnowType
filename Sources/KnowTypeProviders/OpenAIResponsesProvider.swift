@@ -96,7 +96,7 @@ public struct OpenAIResponsesProvider: LLMProvider {
 
         if let status = response["status"] as? String, status != "completed" {
             if status == "incomplete" {
-                let reason = ResponseNormalizer.string(
+                let reason = JSONValueTyping.string(
                     at: ["incomplete_details", "reason"],
                     in: response
                 )

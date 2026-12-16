@@ -1,5 +1,6 @@
 import XCTest
 import KnowTypeAI
+import KnowTypeCore
 @testable import KnowTypeInputMethod
 
 final class InputCommitResultPolicyTests: XCTestCase {
@@ -75,5 +76,72 @@ final class InputCommitResultPolicyTests: XCTestCase {
 
     func testAIShortcutPolicyLeavesOtherOptionNumbersForLegacyContinuations() {
         XCTAssertNil(InputCommitResultPolicy.aiShortcutResult(for: .optionNumber(2), aiRecommendationState: readyAI))
+    }
+
+    func testSessionCommitPolicyHandlesCandidateSelectionAndRejectsStaleSuggestions() {
+        let suggestion = SuggestionResponse(
+            prefixCandidates: [
+                CorrectionCandidate(text: "我觉得这个方案", source: "rime:0", confidence: 0.95, correctionLevel: .contextual),
+                CorrectionCandidate(text: "我觉得这个方法", source: "rime:1", confidence: 0.85, correctionLevel: .contextual)
+            ],
+            lockedPrefix: LockedPrefix(text: "我觉得这个方案", rawInput: "wojuedezhegefangan", candidateID: "rime:0"),
+            continuationCandidates: [
+                ContinuationCandidate(text: "还有进一步优化空间", lengthLevel: .medium, confidence: 0.9, provider: "test"),
+                ContinuationCandidate(text: "在落地成本上可能偏高", lengthLevel: .medium, confidence: 0.8, provider: "test")
+            ],
+            latencyMs: 5
+        )
+
+        let selectedPrefix = InputSessionCommitPolicy.result(
+            for: .tab,
+            rawInput: "wojuedezhegefangan",
+            suggestion: suggestion,
+            suggestionRawInput: "wojuedezhegefangan",
+            selectedCandidate: .prefixCandidate(index: 1)
+        )
+        let selectedContinuation = InputSessionCommitPolicy.result(
+            for: .space,
+            rawInput: "wojuedezhegefangan",
+            suggestion: suggestion,
+            suggestionRawInput: "wojuedezhegefangan",
+            selectedCandidate: .continuationCandidate(index: 1)
+        )
+        let staleResult = InputSessionCommitPolicy.result(
+            for: .space,
+            rawInput: "wojuedezhegefangan",
+            suggestion: suggestion,
+            suggestionRawInput: "stale"
+        )
+
+        XCTAssertEqual(selectedPrefix, .commit("我觉得这个方法"))
+        XCTAssertEqual(selectedContinuation, .commit("我觉得这个方案在落地成本上可能偏高"))
+        XCTAssertEqual(staleResult, .noAction)
+
+        XCTAssertEqual(
+            InputSessionCommitPolicy.resultForCandidateNumber(
+                0,
+                rawInput: "wojuedezhegefangan",
+                suggestion: suggestion,
+                suggestionRawInput: "wojuedezhegefangan"
+            ),
+            .commit("wojuedezhegefangan")
+        )
+        XCTAssertEqual(
+            InputSessionCommitPolicy.resultForCandidateNumber(
+                2,
+                rawInput: "wojuedezhegefangan",
+                suggestion: suggestion,
+                suggestionRawInput: "wojuedezhegefangan"
+            ),
+            .commit("我觉得这个方法")
+        )
+        XCTAssertNil(
+            InputSessionCommitPolicy.resultForCandidateNumber(
+                1,
+                rawInput: "wojuedezhegefangan",
+                suggestion: suggestion,
+                suggestionRawInput: "stale"
+            )
+        )
     }
 }

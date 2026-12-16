@@ -145,7 +145,6 @@ final class InputTurnSequencingRuntimeTests: XCTestCase {
     private func snapshot(rawInput: String, compositionID: Int) -> InputCompositionStateSnapshot {
         InputCompositionStateSnapshot(
             rawInput: rawInput,
-            compositionBuffer: CompositionBuffer(rawInput: rawInput),
             compositionID: compositionID,
             rawRevision: 3,
             deleteCountBeforeCommit: 0

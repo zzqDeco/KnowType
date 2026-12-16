@@ -32,7 +32,6 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
     func testUserDefaultsStorePersistsRuntimePreferences() throws {
         let store = makeStore()
         let preferences = InputMethodRuntimePreferences(
-            inputScheme: .xiaohe,
             candidatePageSize: 6,
             candidateLayoutMode: .verticalPreferred,
             cloudContinuationEnabled: false,
@@ -82,7 +81,7 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
 
         let json = """
         {
-          "inputScheme": "fullPinyin",
+          "inputScheme": "xiaohe",
           "candidatePageSize": -10,
           "candidateLayoutMode": "verticalPreferred",
           "cloudContinuationEnabled": true,
@@ -93,6 +92,8 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         """
         let decoded = try JSONDecoder().decode(InputMethodRuntimePreferences.self, from: Data(json.utf8))
         XCTAssertEqual(decoded.candidatePageSize, 1)
+        XCTAssertEqual(decoded.candidateLayoutMode, .verticalPreferred)
+        XCTAssertEqual(decoded.continuationLengthLevel, .short)
         XCTAssertEqual(decoded.maxContinuationCandidates, 6)
     }
 

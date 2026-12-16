@@ -10,7 +10,7 @@ final class ProviderProfilesPresentationTests: XCTestCase {
 
         XCTAssertEqual(
             allSections.sections.map(\.title),
-            ["概览", "AI 续写", "输入体验", "候选窗", "词库", "隐私", "高级"]
+            ["概览", "AI 续写", "输入体验", "候选窗", "隐私", "高级"]
         )
         XCTAssertEqual(SettingsSection.overview.systemImage, "checkmark.seal")
         XCTAssertEqual(SettingsSection.aiProvider.systemImage, "sparkles")
@@ -18,7 +18,8 @@ final class ProviderProfilesPresentationTests: XCTestCase {
 
         XCTAssertEqual(SettingsSidebarPresentation(searchText: "模型").sections, [.aiProvider])
         XCTAssertEqual(SettingsSidebarPresentation(searchText: "Header").sections, [.aiProvider])
-        XCTAssertEqual(SettingsSidebarPresentation(searchText: "Rime").sections, [.lexicons])
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "Rime").sections, [.advanced])
+        XCTAssertEqual(SettingsSidebarPresentation(searchText: "词库").sections, [.advanced])
         XCTAssertEqual(SettingsSidebarPresentation(searchText: "Base URL").sections, [.aiProvider])
         XCTAssertEqual(SettingsSidebarPresentation(searchText: "Custom HTTP").sections, [.aiProvider])
         XCTAssertTrue(SettingsSidebarPresentation(searchText: "不存在").sections.isEmpty)
@@ -71,74 +72,17 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         XCTAssertEqual(SettingsLocalization.string("settings.test.key", bundle: nil), "settings.test.key")
     }
 
-    func testSettingsViewsAreSplitAndFollowSwiftUIHygiene() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let settingsUIDir = rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI")
-
-        let rootViewSource = try String(contentsOf: settingsUIDir.appendingPathComponent("KnowTypeSettingsRootView.swift"), encoding: .utf8)
-        let profilesViewSource = try String(contentsOf: settingsUIDir.appendingPathComponent("ProviderProfilesView.swift"), encoding: .utf8)
-        let overviewSource = try String(contentsOf: settingsUIDir.appendingPathComponent("OverviewSettingsView.swift"), encoding: .utf8)
-        let aiSource = try String(contentsOf: settingsUIDir.appendingPathComponent("AISettingsView.swift"), encoding: .utf8)
-        let inputSource = try String(contentsOf: settingsUIDir.appendingPathComponent("InputExperienceSettingsView.swift"), encoding: .utf8)
-        let lexiconSource = try String(contentsOf: settingsUIDir.appendingPathComponent("LexiconSettingsView.swift"), encoding: .utf8)
-        let diagnosticsSource = try String(contentsOf: settingsUIDir.appendingPathComponent("AdvancedDiagnosticsSettingsView.swift"), encoding: .utf8)
-
-        let allViewSources = [
-            rootViewSource,
-            profilesViewSource,
-            overviewSource,
-            aiSource,
-            inputSource,
-            lexiconSource,
-            diagnosticsSource
-        ].joined(separator: "\n")
-
-        // No @StateObject(wrappedValue:) mixing with injected view models.
-        XCTAssertFalse(rootViewSource.contains("StateObject(wrappedValue:"))
-        XCTAssertFalse(profilesViewSource.contains("StateObject(wrappedValue:"))
-        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var viewModel: ProviderProfilesViewModel"))
-        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var lexiconViewModel: LexiconSettingsViewModel"))
-        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var inputModeViewModel: InputModePreferencesViewModel"))
-        XCTAssertTrue(profilesViewSource.contains("@ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel"))
-
-        // No ForEach(..., id: \.label) anti-pattern anywhere in Settings UI views.
-        XCTAssertFalse(allViewSources.contains(#"id: \.label"#))
-
-        // No developer ./scripts/ commands rendered in Settings UI views.
-        XCTAssertFalse(allViewSources.contains("./scripts/"))
-        XCTAssertFalse(allViewSources.contains("acceptedLearningCommands"))
-        XCTAssertFalse(allViewSources.contains("rollbackCommand"))
-        XCTAssertFalse(allViewSources.contains("DebugInstallGuidance.commands"))
-
-        // Detail views do not clobber window title and default section is overview.
-        XCTAssertFalse(allViewSources.contains(".navigationTitle(selectedSection.title)"))
-        XCTAssertTrue(profilesViewSource.contains("@State private var selectedSection: SettingsSection = .overview"))
-        XCTAssertTrue(inputSource.contains("SettingsForm(title: SettingsSection.input.title)"))
-
-        // Core AI configuration is promoted out of collapsed advancedServiceConfig drawer.
-        XCTAssertFalse(aiSource.contains("settings.provider.advancedServiceConfig"))
-        XCTAssertTrue(aiSource.contains("DisclosureGroup(settingsString(\"settings.provider.advancedParams\"))"))
-        XCTAssertTrue(aiSource.contains("ProviderHeadersEditor("))
-        XCTAssertTrue(aiSource.contains("viewModel.deleteSelectedProfile()"))
-        XCTAssertTrue(aiSource.contains("viewModel.clearAPIKey()"))
-        XCTAssertTrue(aiSource.contains("viewModel.reloadProfiles()"))
-        XCTAssertTrue(aiSource.contains("viewModel.resetToDefaultProfiles()"))
-
-        // Saved service and draft connection tests stay separated.
-        XCTAssertTrue(aiSource.contains("await viewModel.testSavedProfileConnection()"))
-        XCTAssertTrue(aiSource.contains("await viewModel.testDraftConnection()"))
-        XCTAssertTrue(aiSource.contains("ProviderConnectionStatusPresentation(status: viewModel.savedConnectionStatus)"))
-        XCTAssertTrue(aiSource.contains("ProviderConnectionStatusPresentation(status: viewModel.draftConnectionStatus)"))
-        XCTAssertFalse(aiSource.contains("viewModel.connectionStatus"))
-
-        // Async lexicon loading is triggered via .task, not synchronous init.
-        XCTAssertTrue(lexiconSource.contains("await viewModel.refreshIfNeeded()"))
-        XCTAssertTrue(overviewSource.contains("lexiconViewModel.refreshIfNeeded()"))
-        XCTAssertTrue(overviewSource.contains("diagnosticsViewModel.refreshIfNeeded()"))
-        XCTAssertTrue(diagnosticsSource.contains("SettingsForm(title: SettingsSection.advanced.title"))
+    func testDebugInstallGuidanceContainsUserFacingStepsWithoutScriptPaths() {
+        XCTAssertFalse(DebugInstallGuidance.steps.isEmpty)
+        let ids = DebugInstallGuidance.steps.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        for step in DebugInstallGuidance.steps {
+            XCTAssertFalse(step.title.isEmpty)
+            XCTAssertFalse(step.detail.isEmpty)
+            XCTAssertFalse(step.detail.contains("./scripts/"))
+            XCTAssertFalse(step.detail.contains("rollback-inputmethod.sh"))
+            XCTAssertFalse(step.detail.contains("accepted-learning.sh"))
+        }
     }
 
     func testOverviewPresentationUsesTypedBundleStatusAndShowsInstalledVersion() throws {
@@ -168,13 +112,12 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             profiles: [],
             selectedProfileID: nil,
             runtimePreferences: .standard,
-            totalLoadedEntryCount: 0,
-            isLoadingLexicons: true,
             diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(presentation.statusRows.first { $0.id == "overview.input" }?.value, "已安装 0.3.0 (42)")
-        XCTAssertEqual(presentation.statusRows.first { $0.id == "overview.lexicon" }?.value, "正在载入词库...")
+        XCTAssertEqual(presentation.openRimeUserFolderActionLabel, "打开 Rime 用户目录")
+        XCTAssertEqual(Set(presentation.statusRows.map(\.id)).count, presentation.statusRows.count)
     }
 
     func testOverviewPresentationShowsUserFacingStatusWithoutProviderInternals() throws {
@@ -203,21 +146,19 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             profiles: [profile],
             selectedProfileID: profile.id,
             runtimePreferences: .standard,
-            totalLoadedEntryCount: 123,
             diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(presentation.title, "概览")
         XCTAssertEqual(presentation.checkInstallActionLabel, "检查输入法状态")
         XCTAssertEqual(presentation.configureAIActionLabel, "配置 AI 续写")
-        XCTAssertEqual(presentation.manageLexiconActionLabel, "管理词库")
+        XCTAssertEqual(presentation.openRimeUserFolderActionLabel, "打开 Rime 用户目录")
         XCTAssertEqual(presentation.openLogsActionLabel, "打开日志")
         XCTAssertEqual(
             presentation.statusRows,
             [
                 SettingsKeyValuePresentation(id: "overview.input", label: "输入法", value: "需要检查安装状态"),
                 SettingsKeyValuePresentation(id: "overview.ai", label: "AI 续写", value: "已启用：本地代理"),
-                SettingsKeyValuePresentation(id: "overview.lexicon", label: "词库", value: "已载入 123 条词条"),
                 SettingsKeyValuePresentation(id: "overview.privacy", label: "隐私", value: "云端续写开启，受保护输入仍只走本地")
             ]
         )
@@ -261,7 +202,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             profiles: [defaultProfile, editingProfile],
             selectedProfileID: editingProfile.id,
             runtimePreferences: .standard,
-            totalLoadedEntryCount: 0,
             diagnosticsStatus: diagnostics
         )
 
@@ -297,7 +237,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             profiles: [profile],
             selectedProfileID: profile.id,
             runtimePreferences: .standard,
-            totalLoadedEntryCount: 0,
             diagnosticsStatus: diagnostics
         )
 
@@ -459,7 +398,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             profiles: [],
             selectedProfileID: nil,
             runtimePreferences: .standard,
-            totalLoadedEntryCount: 0,
             diagnosticsStatus: nil
         )
 

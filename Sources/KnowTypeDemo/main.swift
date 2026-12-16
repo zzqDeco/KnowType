@@ -18,15 +18,56 @@ struct KnowTypeDemo {
                 Foundation.exit(2)
             }
 
-            let session = InputSessionController()
-            let suggestion = await session.update(rawInput: options.rawInput, locale: options.locale)
-            let panel = await session.candidatePanelViewModel
+            let startedAt = ContinuousClock.now
+            let isLevelZeroProtected = TextProtection.requiresNoCorrection(options.rawInput)
+            let (prefixCandidates, conversionMode) = buildPrefixCandidates(
+                rawInput: options.rawInput,
+                isLevelZeroProtected: isLevelZeroProtected
+            )
+
+            let lockedPrefixText = prefixCandidates.first?.text ?? options.rawInput
+            let continuationCandidates: [ContinuationCandidate]
+            if isLevelZeroProtected {
+                continuationCandidates = []
+            } else {
+                let lockedPrefix = LockedPrefix(
+                    text: lockedPrefixText,
+                    rawInput: options.rawInput,
+                    candidateID: prefixCandidates.first?.source ?? "demo"
+                )
+                continuationCandidates = await PrefixContinuationEngine().continuations(
+                    for: lockedPrefix,
+                    context: InputContext(rawInput: options.rawInput, locale: options.locale),
+                    lengthLevel: .medium,
+                    maxCandidates: 3
+                )
+            }
+
+            let elapsed = startedAt.duration(to: .now)
+            let latencyMs = Int(
+                Double(elapsed.components.seconds) * 1_000
+                    + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000
+            )
+            let panel = CandidatePanelViewModel(
+                rawInput: options.rawInput,
+                prefixCandidates: prefixCandidates,
+                continuationCandidates: continuationCandidates
+            )
             let rendered = CandidatePanelRenderer(locale: options.locale).render(panel)
-            let commit = await session.handle(action: options.action)
+            let commit = InputCompositionController().handle(
+                action: options.action,
+                prefixCandidates: prefixCandidates,
+                continuationCandidates: continuationCandidates,
+                originalText: options.rawInput
+            )
 
             print("KnowType Demo")
             print("Input: \(options.rawInput)")
-            print("Latency: \(suggestion.latencyMs)ms")
+            print("Engine: \(conversionMode)")
+            if isLevelZeroProtected {
+                print("Protection: Level 0 (local passthrough)")
+            }
+            print("Latency: \(latencyMs)ms")
             print("")
             printRows(rendered.rows)
             print("")
@@ -39,13 +80,74 @@ struct KnowTypeDemo {
         }
     }
 
+    private static func buildPrefixCandidates(
+        rawInput: String,
+        isLevelZeroProtected: Bool
+    ) -> ([CorrectionCandidate], String) {
+        if isLevelZeroProtected {
+            let protectedRanges = TextProtection.detectProtectedRanges(in: rawInput)
+            return (
+                [
+                    CorrectionCandidate(
+                        text: rawInput,
+                        source: "local-protection",
+                        confidence: 1.0,
+                        correctionLevel: .none,
+                        protectedRanges: protectedRanges,
+                        rawRange: TextRange(start: 0, length: rawInput.count)
+                    )
+                ],
+                "level-0-protection"
+            )
+        }
+
+        var rime = RimeConversionEngine()
+        for character in rawInput {
+            _ = rime.process(.text(String(character)))
+        }
+        if rime.isNativeActive {
+            let candidates = rime.snapshot.candidates.map { candidate in
+                CorrectionCandidate(
+                    text: candidate.text,
+                    source: candidate.source,
+                    confidence: candidate.confidence,
+                    correctionLevel: .contextual,
+                    rawRange: TextRange(start: 0, length: rawInput.count)
+                )
+            }
+            if !candidates.isEmpty {
+                return (candidates, "rime")
+            }
+        }
+
+        return (
+            [
+                CorrectionCandidate(
+                    text: rawInput,
+                    source: "local-passthrough",
+                    confidence: 1.0,
+                    correctionLevel: .none,
+                    rawRange: TextRange(start: 0, length: rawInput.count)
+                )
+            ],
+            "local-passthrough"
+        )
+    }
+
     private static func parseOptions(_ arguments: ArraySlice<String>) throws -> DemoOptions {
         var options = DemoOptions()
         var iterator = arguments.makeIterator()
         var rawParts: [String] = []
+        var stopFlagParsing = false
 
         while let argument = iterator.next() {
+            if stopFlagParsing {
+                rawParts.append(argument)
+                continue
+            }
             switch argument {
+            case "--":
+                stopFlagParsing = true
             case "--locale":
                 guard let value = iterator.next(), let locale = KnowTypeLocale(rawValue: value) else {
                     throw DemoError.invalidArgument("--locale expects zh-CN, en-US, or mixed")
@@ -60,6 +162,9 @@ struct KnowTypeDemo {
                 printUsage()
                 Foundation.exit(0)
             default:
+                if argument.hasPrefix("-") && argument.count > 1 {
+                    throw DemoError.invalidArgument("unknown option: \(argument)")
+                }
                 rawParts.append(argument)
             }
         }
@@ -121,12 +226,12 @@ struct KnowTypeDemo {
     private static func printUsage() {
         print("""
         Usage:
-          knowtype-demo [--locale zh-CN|en-US|mixed] [--action space|tab|optionN] <raw input>
+          knowtype-demo [--locale zh-CN|en-US|mixed] [--action space|tab|optionN] [--] <raw input>
 
         Examples:
-          swift run knowtype-demo --locale zh-CN --action tab wo jue de zhege fagnan
-          swift run knowtype-demo --locale mixed --action tab zhege api latnecy youdian gao
-          swift run knowtype-demo --locale en-US --action tab I thikn this approch
+          swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
+          swift run knowtype-demo --locale mixed --action space nihao
+          swift run knowtype-demo --locale en-US --action tab "I think this approach"
         """)
     }
 }

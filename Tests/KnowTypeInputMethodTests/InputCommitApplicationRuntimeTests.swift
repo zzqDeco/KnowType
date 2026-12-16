@@ -76,7 +76,6 @@ final class InputCommitApplicationRuntimeTests: XCTestCase {
     ) -> InputCompositionStateSnapshot {
         InputCompositionStateSnapshot(
             rawInput: rawInput,
-            compositionBuffer: CompositionBuffer(rawInput: rawInput),
             compositionID: compositionID,
             rawRevision: 3,
             deleteCountBeforeCommit: deleteCountBeforeCommit

@@ -65,10 +65,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         compositionState.rawInput
     }
 
-    private var compositionBuffer: CompositionBuffer {
-        compositionState.compositionBuffer
-    }
-
     private var compositionID: Int {
         activeSessionRuntime.currentCompositionID
     }
@@ -79,12 +75,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
 
     init(
         provider: (any LLMProvider)?,
-        traditionalInputEngine: TraditionalInputEngine? = nil,
-        lexiconRuntimeSnapshot _: InputMethodLexiconRuntimeSnapshot = InputMethodLexiconRuntimeSnapshot(
-            directories: [],
-            scheme: .fullPinyin
-        ),
-        lexiconRuntime _: InputMethodLexiconRuntime = InputMethodLexiconRuntime(directories: []),
         inputModePreferenceStore: any InputModePreferenceStore,
         inputModeStateRuntime: (any InputModeStateRuntime)? = nil,
         runtimePreferenceStore: any InputMethodRuntimePreferenceStore = UserDefaultsInputMethodRuntimePreferenceStore.defaultStore(),
@@ -102,7 +92,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         lexicalProfileRefreshGate: LexicalProfileRefreshGate = LexicalProfileRefreshGate(),
         rimeUserDBTextProvider: (any RimeUserDBTextSnapshotProviding)? = nil,
         conversionEngine: (any KnowTypeConversionEngine)? = nil,
-        conversionEngineFactory: (@Sendable (TraditionalInputEngine?) -> any KnowTypeConversionEngine)? = nil,
+        conversionEngineFactory: (@Sendable () -> any KnowTypeConversionEngine)? = nil,
         clientCompatibilityPolicy: InputClientCompatibilityPolicy = InputClientCompatibilityPolicy(),
         inputClientWriter: InputClientWriteCoordinator = InputClientWriteCoordinator(),
         host: InputControllerHost,
@@ -122,7 +112,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         if let conversionEngine {
             self.conversionEngine = conversionEngine
         } else if let conversionEngineFactory {
-            self.conversionEngine = conversionEngineFactory(traditionalInputEngine)
+            self.conversionEngine = conversionEngineFactory()
         } else {
             self.conversionEngine = RimeConversionEngine()
         }
@@ -399,7 +389,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 return
             }
         }
-        let text = commitResolvedText()
+        let text = rawBuffer
         guard !text.isEmpty else {
             _ = finishCompositionLifecycle(reason: .commit, client: client, commitPolicy: .none)
             return
@@ -1098,21 +1088,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return true
         }
 
-        if let legacyPartialResult = legacyPartialSegmentedSymbolCommitResult(symbol: symbol) {
-            return applyCommitResult(legacyPartialResult, client: client)
-        }
-
         let baseResultPlan = latencyTracer.trace("commit_decision") {
             commitDecisionRuntime.resultPlan(context: commitDecisionContext(action: .space, client: client))
         }
         let baseResult = nativeFullCommitResultForSymbol(plan: baseResultPlan, client: client)
             ?? executeCommitDecisionResultPlan(baseResultPlan, client: client)
-        if let legacyFallbackResult = legacySegmentedSymbolFallbackCommitResult(
-            symbol: symbol,
-            baseResult: baseResult
-        ) {
-            return applyCommitResult(legacyFallbackResult, client: client)
-        }
         return applyCommitResult(
             InputSymbolCommitPolicy.result(
                 symbol: symbol,
@@ -1160,7 +1140,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 return .commit(conversionEngine.snapshot.preedit)
             }
             return .noAction
-        case .result, .applySegmentCandidate:
+        case .result:
             return nil
         }
     }
@@ -1179,69 +1159,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         case (.none, .none):
             return nil
         }
-    }
-
-    private func refreshResolvedCompositionContinuations(client: InputControllerClient?) {
-        guard enablesAsyncSuggestionRefresh,
-              compositionBuffer.isFullyResolved else {
-            return
-        }
-        let rawInput = rawBuffer
-        let lockedPrefixText = compositionBuffer.commitText
-        let lockedPrefix = LockedPrefix(
-            text: lockedPrefixText,
-            rawInput: rawInput,
-            candidateID: "composition-buffer"
-        )
-        let continuations = resolvedCompositionFallbackContinuations(
-            lockedPrefixText: lockedPrefixText,
-            rawInput: rawInput,
-            client: client
-        )
-        let suggestion = resolvedCompositionSuggestion(
-            lockedPrefix: lockedPrefix,
-            continuations: continuations,
-            fallbackLatency: suggestionStateRuntime.currentSnapshot().suggestion?.latencyMs ?? 0
-        )
-        suggestionStateRuntime.store(suggestion: suggestion, rawInput: rawInput)
-        refreshComposition(client: client)
-        scheduleAIRecommendation(for: suggestion, client: client, publishesPanelUpdate: false)
-        updateCandidatePanel(suggestion: suggestion, client: client)
-    }
-
-    private func resolvedCompositionSuggestion(
-        lockedPrefix: LockedPrefix,
-        continuations: [ContinuationCandidate],
-        fallbackLatency: Int
-    ) -> SuggestionResponse {
-        let currentSuggestion = suggestionStateRuntime.currentSnapshot().suggestion
-        let prefixCandidates = currentSuggestion?.prefixCandidates.isEmpty == false
-            ? currentSuggestion?.prefixCandidates ?? []
-            : [resolvedCompositionCandidate()]
-        return SuggestionResponse(
-            prefixCandidates: prefixCandidates,
-            lockedPrefix: lockedPrefix,
-            continuationCandidates: continuations,
-            latencyMs: fallbackLatency
-        )
-    }
-
-    func resolvedCompositionFallbackContinuations(
-        lockedPrefixText: String,
-        rawInput: String,
-        client: InputControllerClient?
-    ) -> [ContinuationCandidate] {
-        guard !aiRecommendationRuntime.hasKnownProvider,
-              runtimePreferences.localContinuationEnabledWhenNoProvider,
-              !TextProtection.requiresNoCorrection(lockedPrefixText, appBundleID: appBundleIdentifier(client: client)),
-              !TextProtection.requiresNoCorrection(rawInput, appBundleID: appBundleIdentifier(client: client)) else {
-            return []
-        }
-        return PrefixContinuationEngine().fallbackContinuations(
-            for: lockedPrefixText,
-            lengthLevel: runtimePreferences.continuationLengthLevel,
-            maxCandidates: runtimePreferences.maxContinuationCandidates
-        )
     }
 
     private func resultForNumberSelection(
@@ -1283,12 +1200,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         switch plan {
         case .result(let result):
             return result
-        case .applySegmentCandidate(let index, let commitIfFullyResolved):
-            return applySegmentCandidate(
-                at: index,
-                commitIfFullyResolved: commitIfFullyResolved,
-                client: client
-            )
         case .selectNativeCandidateForCommit(let selection):
             return nativeCandidateCommitResult(selection, client: client)
         case .processNativeSpace:
@@ -1452,7 +1363,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         return InputCommitDecisionContext(
             action: action,
             rawInput: rawBuffer,
-            compositionBuffer: compositionBuffer,
             suggestionSnapshot: suggestionStateRuntime.currentSnapshot(),
             commitSuggestionSnapshot: suggestionStateRuntime.commitSnapshot(
                 action: action,
@@ -1580,12 +1490,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
         let lockedPrefixText = Self.confirmedLockedPrefixText(for: suggestion)
         let shouldScheduleRecommendationRequest = aiRecommendationRuntime.shouldScheduleRecommendationRequest
         let canBuildRecommendationContext = aiRecommendationRuntime.shouldBuildRecommendationContext
-        let legacyFlags = legacyResolutionFlags()
         let scheduleDecision = aiRecommendationSchedulePolicy.decision(
             for: InputAIRecommendationScheduleContext(
                 rawInput: rawBuffer,
-                hasResolvedSegments: legacyFlags.hasResolvedSegments,
-                isFullyResolved: legacyFlags.isFullyResolved,
+                hasResolvedSegments: false,
+                isFullyResolved: false,
                 lockedPrefix: lockedPrefixText,
                 cloudContinuationEnabled: runtimePreferences.cloudContinuationEnabled,
                 canRequestAIRecommendations: canRequestAIRecommendations,
@@ -1606,8 +1515,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         }
         let context = InputAIRecommendationRuntimeContext(
             rawInput: rawBuffer,
-            hasResolvedSegments: legacyFlags.hasResolvedSegments,
-            isFullyResolved: legacyFlags.isFullyResolved,
+            hasResolvedSegments: false,
+            isFullyResolved: false,
             lockedPrefix: lockedPrefixText,
             cloudContinuationEnabled: runtimePreferences.cloudContinuationEnabled,
             canRequestAIRecommendations: canRequestAIRecommendations,
@@ -1663,73 +1572,10 @@ final class InputControllerCoordinator: @unchecked Sendable {
     }
 
     private func rebuildCandidates(from suggestion: SuggestionResponse) -> SuggestionResponse {
-        augmentedSuggestion(suggestion)
-    }
-
-    // MARK: - Legacy CompositionBuffer & Segment Fallback Helpers
-
-    private func commitResolvedText() -> String {
-        legacyResolvedCompositionCommitText() ?? rawBuffer
-    }
-
-    private func legacyResolvedCompositionCommitText() -> String? {
-        guard compositionBuffer.hasResolvedSegments else {
-            return nil
-        }
-        return compositionBuffer.commitText
-    }
-
-    private func legacyResolutionFlags() -> (hasResolvedSegments: Bool, isFullyResolved: Bool) {
-        guard compositionBuffer.hasResolvedSegments else {
-            return (false, false)
-        }
-        return (true, compositionBuffer.isFullyResolved)
-    }
-
-    private func legacyPartialSegmentedSymbolCommitResult(symbol: String) -> InputCommitResult? {
-        guard compositionBuffer.hasResolvedSegments,
-              !compositionBuffer.isFullyResolved else {
-            return nil
-        }
-        return .commit(compositionBuffer.commitText + symbol)
-    }
-
-    private func legacySegmentedSymbolFallbackCommitResult(
-        symbol: String,
-        baseResult: InputCommitResult
-    ) -> InputCommitResult? {
-        guard case .noAction = baseResult,
-              compositionBuffer.hasResolvedSegments else {
-            return nil
-        }
-        return .commit(compositionBuffer.commitText + symbol)
-    }
-
-    private func augmentedSuggestion(_ suggestion: SuggestionResponse) -> SuggestionResponse {
-        Self.augmentedSuggestion(
-            suggestion,
-            compositionBuffer: compositionBuffer,
-            rawBuffer: rawBuffer
-        )
-    }
-
-    private static func augmentedSuggestion(
-        _ suggestion: SuggestionResponse,
-        compositionBuffer: CompositionBuffer,
-        rawBuffer: String
-    ) -> SuggestionResponse {
-        if let legacySuggestion = legacySegmentedSuggestionIfNeeded(
-            suggestion,
-            compositionBuffer: compositionBuffer,
-            rawBuffer: rawBuffer
-        ) {
-            return legacySuggestion
-        }
         guard !suggestion.continuationCandidates.isEmpty,
-              shouldSuppressContinuations(
-                  prefixCandidates: suggestion.prefixCandidates,
-                  compositionBuffer: compositionBuffer
-              ) else {
+              let firstPrefix = suggestion.prefixCandidates.first,
+              let rawRange = firstPrefix.rawRange,
+              rawRange != TextRange(start: 0, length: rawBuffer.count) else {
             return suggestion
         }
         return SuggestionResponse(
@@ -1738,90 +1584,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
             continuationCandidates: [],
             latencyMs: suggestion.latencyMs
         )
-    }
-
-    private static func legacySegmentedSuggestionIfNeeded(
-        _ suggestion: SuggestionResponse,
-        compositionBuffer: CompositionBuffer,
-        rawBuffer: String
-    ) -> SuggestionResponse? {
-        guard compositionBuffer.hasResolvedSegments else {
-            return nil
-        }
-        let prefixCandidates: [CorrectionCandidate] = compositionBuffer.isFullyResolved
-            ? [resolvedCompositionCandidate(compositionBuffer: compositionBuffer, rawBuffer: rawBuffer)]
-            : []
-        let continuations = shouldSuppressContinuations(
-            prefixCandidates: prefixCandidates,
-            compositionBuffer: compositionBuffer
-        )
-            ? []
-            : suggestion.continuationCandidates
-        let lockedPrefix: LockedPrefix? = compositionBuffer.isFullyResolved
-            ? LockedPrefix(
-                text: compositionBuffer.commitText,
-                rawInput: rawBuffer,
-                candidateID: "composition-buffer"
-            )
-            : suggestion.lockedPrefix
-        return SuggestionResponse(
-            prefixCandidates: prefixCandidates,
-            lockedPrefix: lockedPrefix,
-            continuationCandidates: continuations,
-            latencyMs: suggestion.latencyMs
-        )
-    }
-
-    private func resolvedCompositionCandidate() -> CorrectionCandidate {
-        Self.resolvedCompositionCandidate(
-            compositionBuffer: compositionBuffer,
-            rawBuffer: rawBuffer
-        )
-    }
-
-    private static func resolvedCompositionCandidate(
-        compositionBuffer: CompositionBuffer,
-        rawBuffer: String
-    ) -> CorrectionCandidate {
-        CorrectionCandidate(
-            text: compositionBuffer.commitText,
-            source: "composition-buffer",
-            confidence: 1.0,
-            correctionLevel: .contextual,
-            rawRange: compositionBuffer.rawRange,
-            segments: compositionBuffer.resolvedSegments
-        )
-    }
-
-    private func shouldSuppressContinuations(prefixCandidates: [CorrectionCandidate]) -> Bool {
-        Self.shouldSuppressContinuations(
-            prefixCandidates: prefixCandidates,
-            compositionBuffer: compositionBuffer
-        )
-    }
-
-    private static func shouldSuppressContinuations(
-        prefixCandidates: [CorrectionCandidate],
-        compositionBuffer: CompositionBuffer
-    ) -> Bool {
-        if compositionBuffer.hasResolvedSegments && !compositionBuffer.isFullyResolved {
-            return true
-        }
-        guard !compositionBuffer.isFullyResolved,
-              let firstPrefix = prefixCandidates.first else {
-            return false
-        }
-        return isPartialSegmentCandidate(firstPrefix, compositionBuffer: compositionBuffer)
-    }
-
-    private static func isPartialSegmentCandidate(
-        _ candidate: CorrectionCandidate,
-        compositionBuffer: CompositionBuffer
-    ) -> Bool {
-        guard let rawRange = candidate.rawRange else {
-            return false
-        }
-        return rawRange != compositionBuffer.rawRange
     }
 
     @discardableResult
@@ -2016,29 +1778,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
             compositionID: compositionID
         )
         _ = lexicalCommitRuntime.recordSelection(context: context)
-    }
-
-    private func applySegmentCandidate(
-        at index: Int,
-        commitIfFullyResolved: Bool,
-        client: InputControllerClient?
-    ) -> InputCommitResult {
-        guard let candidate = suggestionStateRuntime.currentSnapshot().suggestion?.prefixCandidates[inputControllerSafe: index],
-              candidate.rawRange != compositionBuffer.rawRange else {
-            return .noAction
-        }
-        guard activeSessionRuntime.applySegmentCandidate(candidate) else {
-            return .noAction
-        }
-        let isFullyResolvedAfterApply = compositionBuffer.isFullyResolved
-        publishLocalSuggestion(client: client)
-        if isFullyResolvedAfterApply {
-            refreshResolvedCompositionContinuations(client: client)
-        }
-        if commitIfFullyResolved, isFullyResolvedAfterApply {
-            return .commit(compositionBuffer.commitText)
-        }
-        return .noAction
     }
 
     private func insert(
@@ -2395,9 +2134,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
             reloadInputModePreferencesIfNeeded()
             reloadRuntimePreferencesIfNeeded()
         }
-        if beginPlan.shouldReloadRuntimeLexicon {
-            reloadRuntimeLexiconEngineIfNeeded()
-        }
         _ = activeSessionRuntime.beginTextCompositionIfNeeded()
         if beginPlan.shouldResetAnchor {
             anchorResolver.reset()
@@ -2477,11 +2213,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         aiAcceptanceRuntime.updateRuntimePreferences(preferences)
         invalidateSuggestion(reason: "runtime_preferences_changed")
         return true
-    }
-
-    private func reloadRuntimeLexiconEngineIfNeeded() {
-        // Rime is the only product conversion engine. Avoid rebuilding the
-        // retired local lexicon on the IMK key path.
     }
 
     private func resetAnchorState() {
@@ -2860,7 +2591,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
     }
 
     private func currentMarkedDisplayText() -> String {
-        nativeMarkedText() ?? compositionBuffer.displayText
+        nativeMarkedText() ?? rawBuffer
     }
 
     private func nativeMarkedText() -> String? {

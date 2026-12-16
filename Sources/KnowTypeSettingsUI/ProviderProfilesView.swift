@@ -2,7 +2,6 @@ import SwiftUI
 
 public struct ProviderProfilesView: View {
     @ObservedObject private var viewModel: ProviderProfilesViewModel
-    @ObservedObject private var lexiconViewModel: LexiconSettingsViewModel
     @ObservedObject private var inputModeViewModel: InputModePreferencesViewModel
     @ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel
     @StateObject private var diagnosticsViewModel = InstallationDiagnosticsViewModel()
@@ -11,12 +10,10 @@ public struct ProviderProfilesView: View {
 
     public init(
         viewModel: ProviderProfilesViewModel,
-        lexiconViewModel: LexiconSettingsViewModel,
         inputModeViewModel: InputModePreferencesViewModel,
         runtimePreferencesViewModel: RuntimePreferencesViewModel
     ) {
         self.viewModel = viewModel
-        self.lexiconViewModel = lexiconViewModel
         self.inputModeViewModel = inputModeViewModel
         self.runtimePreferencesViewModel = runtimePreferencesViewModel
     }
@@ -35,7 +32,6 @@ public struct ProviderProfilesView: View {
         case .overview:
             OverviewSettingsView(
                 viewModel: viewModel,
-                lexiconViewModel: lexiconViewModel,
                 runtimePreferencesViewModel: runtimePreferencesViewModel,
                 diagnosticsViewModel: diagnosticsViewModel,
                 selectedSection: $selectedSection
@@ -51,8 +47,6 @@ public struct ProviderProfilesView: View {
             )
         case .candidates:
             CandidateSettingsView(viewModel: runtimePreferencesViewModel)
-        case .lexicons:
-            LexiconSettingsView(viewModel: lexiconViewModel)
         case .privacy:
             PrivacySettingsView(runtimePreferencesViewModel: runtimePreferencesViewModel)
         case .advanced:

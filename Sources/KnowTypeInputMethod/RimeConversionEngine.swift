@@ -166,7 +166,6 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
     }
 
     public init(
-        traditionalInputEngine _: TraditionalInputEngine? = nil,
         configuration: NativeRimeConfiguration? = NativeRimeConfiguration.defaultConfiguration(),
         inputModeSnapshot: InputModeSnapshot = InputModeStateMachine().snapshot
     ) {
@@ -1346,7 +1345,7 @@ public enum RimeUserDBTextSnapshotProviderError: Error, Equatable {
     case snapshotNotFound(schemaID: String)
 }
 
-public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotSyncProviding {
+public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
     private let configuration: NativeRimeConfiguration?
     private let fileManager: FileManager
     private let locator: RimeUserDBSnapshotLocator

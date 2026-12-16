@@ -90,7 +90,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "avoidTerms": ["冗长表达"],
                 "styleAdjustments": ["Prefer shorter AI continuations when context is ambiguous."],
                 "replacementPatterns": [
-                    ["deleted": "冗长表达", "replacement": "简洁说法"]
+                    "冗长表达 -> 简洁说法"
                 ],
                 "sourceSummary": ["accepted-ai-feedback-summary: records=1 strong=1 history=\(String(acceptedFeedbackHash.prefix(8)))"]
             ],

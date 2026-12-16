@@ -98,4 +98,22 @@ enum JSONValueTyping {
         }
         return number.uint64Value
     }
+
+    static func string(at path: [String], in raw: Any) -> String? {
+        value(at: path, in: raw) as? String
+    }
+
+    static func value(at path: [String], in raw: Any) -> Any? {
+        var cursor = raw
+        for part in path {
+            if let index = Int(part), let array = cursor as? [Any], array.indices.contains(index) {
+                cursor = array[index]
+            } else if let object = cursor as? [String: Any], let next = object[part] {
+                cursor = next
+            } else {
+                return nil
+            }
+        }
+        return cursor
+    }
 }
