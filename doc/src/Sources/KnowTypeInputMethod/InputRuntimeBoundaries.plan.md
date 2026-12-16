@@ -21,9 +21,9 @@ implementation plans.
   model, `CandidatePanelVisibilityReason`, and a presentation generation used
   to order frames across the host/AppKit boundary.
 - `InputCompositionStateRuntime` owns pure composition state: raw input,
-  `CompositionBuffer`, composition id, raw revision, and delete count. It may
-  return snapshots and mutation results, but Rime processing, host writes,
-  candidate-panel publication, AI, lexical side effects, and anchor reset stay
+  composition id, raw revision, and delete count. It may return snapshots and
+  mutation results, but Rime processing, host writes, candidate-panel
+  publication, AI, lexical side effects, and anchor reset stay outside.
   outside this runtime.
 - `InputCompositionLifecycleRuntime` owns pure begin and finish lifecycle
   planning. It may map finish reasons, preserve the finishing composition id,

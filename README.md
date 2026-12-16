@@ -11,7 +11,7 @@ continuation must not rewrite the locked prefix you have already accepted.
 
 | Area | Current state |
 |---|---|
-| Language | Swift 6.2 |
+| Language | Swift 6 (`swift-tools-version: 6.0`) |
 | Platform | macOS 13+ |
 | Core package | Swift Package Manager |
 | Input method host | AppKit + InputMethodKit |
@@ -81,7 +81,7 @@ available as a developer/debug asset.
 Requirements:
 
 - macOS 13 or newer
-- Swift 6.2 toolchain
+- Swift 6 toolchain (`swift-tools-version: 6.0`, Xcode 16+ / Swift 6.2 supported)
 
 Build and test:
 
@@ -147,8 +147,8 @@ Overwrite installs create a best-effort app-level rollback backup under
 compact `manifest.json`) and record the active install in
 `~/Library/Application Support/KnowType/install-state.json`. The backup
 contains `KnowType.app` only; it does not copy, restore, or mutate Rime userdb,
-provider profiles, Keychain secrets, AI context documents, `~/.knowtype`, or
-local lexicons. If an existing installed `KnowType.app` has a broken signature,
+provider profiles, Keychain secrets, AI context documents, or `~/.knowtype`.
+If an existing installed `KnowType.app` has a broken signature,
 backup is skipped with a warning so reinstall or uninstall can always recover.
 Rollback verifies the backup bundle with `codesign --verify --deep --strict`
 and checks manifest version/build metadata before atomic replacement.
@@ -157,7 +157,7 @@ KnowType-specific settings follow the native IMK input-method pattern used by
 McBopomofo and OpenVanilla: choose KnowType from the macOS input menu and select
 `KnowType 设置...`. It opens a macOS-native Simplified Chinese sidebar and
 grouped settings window that defaults to a user-facing Overview for
-input-method, AI continuation, lexicon, and privacy status. Core AI provider
+input-method, AI continuation, Rime user data, and privacy status. Core AI provider
 settings (protocol, Base URL, model, API Key, delete profile, explicit API key
 clear, read-only connection test, and corrupt-config reload/reset recovery) are
 available directly on the AI page, while timeout, custom HTTP headers, and
@@ -269,24 +269,12 @@ Local candidate-learning history:
 ~/Library/Application Support/KnowType/user-selection-history.json
 ```
 
-Local JSON/TSV lexicons:
+Rime user data directory (managed by native `librime`; third-party bulk
+dictionary data is not committed to this repository):
 
 ```text
-~/Library/Application Support/KnowType/Lexicons
+~/Library/Application Support/KnowType/Rime
 ```
-
-`KNOWTYPE_LEXICON_DIR` and colon-separated `KNOWTYPE_LEXICON_DIRS` can add
-development lexicon directories before the default directory.
-
-Install the recommended managed lexicon pack:
-
-```bash
-scripts/install-lexicon-pack.sh rime-pinyin-simp
-```
-
-The installer downloads a pinned Apache-2.0 Rime dictionary, verifies SHA256,
-converts it into KnowType TSV, and writes local metadata beside the TSV.
-Third-party bulk dictionary data is not committed to this repository.
 
 When `providers.v2.json` is missing on a genuinely new install or is empty, KnowType seeds a local
 OpenAI-compatible profile at `http://127.0.0.1:8317/v1` with no embedded API

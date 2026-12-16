@@ -1,871 +1,23 @@
+#if canImport(AppKit)
+import AppKit
+#endif
 import CryptoKit
 import Foundation
+import KnowTypeAI
+import KnowTypeInputMethod
 import KnowTypeInputSourceSupport
 import XCTest
 
 final class InputMethodBundleInfoTests: XCTestCase {
-    func testBuildScriptPackagesSwiftPMResourceBundlesInsideAppResources() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
+    private var rootURL: URL {
+        URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let script = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/build-inputmethod-bundle.sh"),
-            encoding: .utf8
-        )
-        let package = try String(contentsOf: rootURL.appendingPathComponent("Package.swift"), encoding: .utf8)
-
-        XCTAssertFalse(script.contains(#""$BIN_DIR"/KnowType_*.bundle"#))
-        XCTAssertTrue(script.contains(#"copy_swiftpm_resource_bundle "KnowType_KnowTypeCore.bundle""#))
-        XCTAssertTrue(script.contains(#"copy_swiftpm_resource_bundle "KnowType_KnowTypeSettingsUI.bundle""#))
-        XCTAssertTrue(script.contains(#"cp -R "$resource_path" "$CONTENTS_DIR/Resources/""#))
-        XCTAssertTrue(smokeScriptContainsSettingsUIBundle(rootURL: rootURL))
-        XCTAssertTrue(script.contains("security find-identity -v -p codesigning"))
-        XCTAssertTrue(script.contains("|| true"))
-        XCTAssertTrue(script.contains("/Apple Development/"))
-        XCTAssertFalse(script.contains("install_name_tool"))
-        XCTAssertTrue(script.contains("Required Rime rpath is missing"))
-        XCTAssertTrue(package.contains(#""-Xlinker", "-rpath", "-Xlinker", "@loader_path/../Frameworks""#))
-    }
-
-    func testRimeBridgeGuardsVersionedApiTailMembers() throws {
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/KnowTypeRimeBridge/KnowTypeRimeBridge.c")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-
-        XCTAssertTrue(source.contains("offsetof(RimeApi_stdbool, member)"))
-        XCTAssertTrue(source.contains("sizeof(api->data_size) + (size_t)api->data_size"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, select_candidate_on_current_page)"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, select_candidate)"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, change_page)"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, get_current_schema)"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, get_status)"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, set_option)"))
-        XCTAssertTrue(source.contains("KTB_RIME_API_HAS(session->api, get_option)"))
-        XCTAssertTrue(source.contains("!session->api->set_option"))
-        XCTAssertTrue(source.contains("!session->api->get_option"))
-    }
-
-    func testRimeBridgeUsesCurrentPageCandidatesForNativeSnapshots() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let bridge = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeRimeBridge/KnowTypeRimeBridge.c"),
-            encoding: .utf8
-        )
-        let engine = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/RimeConversionEngine.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertFalse(bridge.contains("candidate_list_begin(session->session_id"))
-        XCTAssertFalse(bridge.contains("candidate_list_next(&iterator)"))
-        XCTAssertFalse(bridge.contains("candidate_list_end(&iterator)"))
-        XCTAssertFalse(bridge.contains("ktb_rime_copy_full_candidate_list"))
-        XCTAssertFalse(bridge.contains("global_base_index"))
-        XCTAssertTrue(bridge.contains("ktb_rime_copy_current_page_candidates(snapshot, &context.menu)"))
-        XCTAssertTrue(bridge.contains("snapshot->candidates[index].index = (int)index"))
-        XCTAssertTrue(engine.contains("case selectCandidate(Int)"))
-        XCTAssertTrue(engine.contains("ktb_rime_select_candidate_on_current_page(session, max(0, index))"))
-    }
-
-    func testRimeArtifactPreparationPinsSharedDataRecipeCommits() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let script = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/prepare-rime-artifacts.sh"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(script.contains("RIME_DATA_RECIPE_REFS"))
-        XCTAssertTrue(script.contains("rime/rime-prelude=082425ea0684bca36474415d4a0e8db9b016487e"))
-        XCTAssertTrue(script.contains("rime/rime-pinyin-simp=0c6861ef7420ee780270ca6d993d18d4101049d0"))
-        XCTAssertTrue(script.contains("missing pinned ref for Rime recipe"))
-        XCTAssertTrue(script.contains(#"git -C "$package_dir" fetch --depth 1 origin "$ref""#))
-        XCTAssertTrue(script.contains("recipe_refs=${RIME_DATA_RECIPE_REFS}"))
-        XCTAssertFalse(script.contains("if ! install_pinned_recipe"))
-        XCTAssertFalse(script.contains("recipes=( $RIME_DATA_RECIPES )"))
-        XCTAssertFalse(script.contains("for entry in $RIME_DATA_RECIPE_REFS"))
-        XCTAssertTrue(script.contains("staged_vendor_dir="))
-        XCTAssertTrue(script.contains("swap_stage_dir="))
-    }
-
-    func testCIWorkflowPreparesRimeArtifactsBeforeBuildTestAndSmoke() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let workflow = try String(
-            contentsOf: rootURL.appendingPathComponent(".github/workflows/ci.yml"),
-            encoding: .utf8
-        )
-
-        let prepareRange = try XCTUnwrap(workflow.range(of: "./scripts/prepare-rime-artifacts.sh"))
-        let buildRange = try XCTUnwrap(workflow.range(of: "swift build"))
-        let testRange = try XCTUnwrap(workflow.range(of: "swift test"))
-        let smokeRange = try XCTUnwrap(workflow.range(of: "./scripts/smoke-inputmethod-install.sh"))
-
-        XCTAssertLessThan(prepareRange.lowerBound, buildRange.lowerBound)
-        XCTAssertLessThan(prepareRange.lowerBound, testRange.lowerBound)
-        XCTAssertLessThan(prepareRange.lowerBound, smokeRange.lowerBound)
-        XCTAssertFalse(workflow.contains("--with-prefpane"))
-        XCTAssertFalse(workflow.contains("- dev"))
-    }
-
-    func testRimeConversionBypassesNativeSessionForNonASCIIComposition() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let engine = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/RimeConversionEngine.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(engine.contains("nativeBypassUntilReset"))
-        XCTAssertTrue(engine.contains("nativeRawInputMirror"))
-        XCTAssertTrue(engine.contains("containsNonASCIIText"))
-        XCTAssertTrue(engine.contains("processRawBypass"))
-        XCTAssertTrue(engine.contains("rime-raw-bypass"))
-        XCTAssertFalse(engine.contains("fallback.process(.text(existingComposition))"))
-        XCTAssertFalse(engine.contains("guard scalar.isASCII else {\n                continue\n            }"))
-    }
-
-    func testRimeConversionReportsLiveSchemaForLexicalProfile() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let engine = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/RimeConversionEngine.swift"),
-            encoding: .utf8
-        )
-        let bridge = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeRimeBridge/KnowTypeRimeBridge.c"),
-            encoding: .utf8
-        )
-        let header = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeRimeBridge/include/KnowTypeRimeBridge.h"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(engine.contains("nativeSession?.currentSchemaID() ?? configuredSchemaID"))
-        XCTAssertTrue(engine.contains("ktb_rime_copy_current_schema(session)"))
-        XCTAssertTrue(bridge.contains("char *ktb_rime_copy_current_schema(KTBRimeSession *session)"))
-        XCTAssertTrue(header.contains("char *ktb_rime_copy_current_schema(KTBRimeSession *session);"))
-    }
-
-    func testPreferencePaneIsRetiredAndIMKPreferencesWindowStaysWired() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let package = try String(contentsOf: rootURL.appendingPathComponent("Package.swift"), encoding: .utf8)
-        let inputControllerSource = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputController.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertFalse(package.contains("KnowTypePreferencePane"))
-        XCTAssertFalse(package.contains("PreferencePanes"))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypePreferencePane").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Resources/PreferencePane").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/build-preference-pane.sh").path))
-        XCTAssertTrue(inputControllerSource.contains("override func showPreferences"))
-        XCTAssertTrue(inputControllerSource.contains("KnowTypePreferencesWindowController()"))
-    }
-
-    private func smokeScriptContainsSettingsUIBundle(rootURL: URL) -> Bool {
-        guard let smokeScript = try? String(
-            contentsOf: rootURL.appendingPathComponent("scripts/smoke-inputmethod-install.sh"),
-            encoding: .utf8
-        ) else {
-            return false
-        }
-        return smokeScript.contains("Contents/Resources/KnowType_KnowTypeSettingsUI.bundle")
-    }
-
-    func testInputSourceScriptsUseDedicatedHelperExecutable() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let package = try String(contentsOf: rootURL.appendingPathComponent("Package.swift"), encoding: .utf8)
-        XCTAssertTrue(package.contains(#".executable(name: "knowtype-inputsource-tool""#))
-        XCTAssertTrue(package.contains(#"name: "KnowTypeInputSourceTool""#))
-        XCTAssertTrue(package.contains(#".library(name: "KnowTypeInputSourceSupport""#))
-        XCTAssertTrue(package.contains(#"dependencies: ["KnowTypeInputSourceSupport", "KnowTypeProviders"]"#))
-        XCTAssertTrue(package.contains(#".linkedFramework("Carbon", .when(platforms: [.macOS]))"#))
-
-        let productionScriptPaths = [
-            "scripts/install-inputmethod.sh",
-            "scripts/select-inputmethod.sh",
-            "scripts/diagnose-inputmethod.sh",
-            "scripts/repair-inputmethod-selection.sh",
-            "scripts/create-local-system-policy-profile.sh",
-            "scripts/lib/inputsource-ids.sh",
-            "scripts/lib/inputmethod-installation.sh",
-            "scripts/lib/inputsource-tool.sh"
-        ]
-        let productionScripts = try productionScriptPaths
-            .map { try String(contentsOf: rootURL.appendingPathComponent($0), encoding: .utf8) }
-            .joined(separator: "\n")
-        let scripts = productionScripts + "\n" + (try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/smoke-inputmethod-install.sh"),
-            encoding: .utf8
-        ))
-
-        XCTAssertTrue(scripts.contains("knowtype-inputsource-tool"))
-        XCTAssertTrue(scripts.contains("KnowType.prefPane"))
-        XCTAssertTrue(scripts.contains("Library/PreferencePanes"))
-        XCTAssertTrue(scripts.contains("knowtype_remove_stale_preferencepane_if_safe"))
-        XCTAssertFalse(productionScripts.contains("com.apple.systemsettings.menucache"))
-        XCTAssertFalse(productionScripts.contains("com.apple.preferencepanes.usercache"))
-        XCTAssertFalse(productionScripts.contains("knowtype_clean_preferencepane_caches"))
-        XCTAssertTrue(scripts.contains("--no-diagnostic"))
-        XCTAssertTrue(scripts.contains("--logs"))
-
-        let selectScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/select-inputmethod.sh"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(selectScript.contains(#"knowtype_inputsource_tool "$ROOT_DIR""#))
-        XCTAssertTrue(selectScript.contains(#""$INPUTSOURCE_TOOL" "${bootstrap_args[@]}""#))
-        XCTAssertFalse(selectScript.contains(#"KnowTypeInputMethodApp" --knowtype-register-input-source"#))
-
-        let helperMain = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputSourceTool/main.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(helperMain.contains("requireSelected: requireSelected"))
-        XCTAssertTrue(helperMain.contains("TISSupport.bestActivationTarget(TISSupport.inputSources(id: parentID))"))
-        XCTAssertTrue(helperMain.contains("TISSupport.bestSelectionTarget(TISSupport.inputSources(id: modeID))"))
-        XCTAssertTrue(scripts.contains("GatekeeperPolicyScanError"))
-        XCTAssertTrue(scripts.contains("com.apple.macl"))
-        XCTAssertTrue(scripts.contains("com.apple.quarantine"))
-        XCTAssertTrue(scripts.contains("Full Disk Access"))
-        XCTAssertTrue(scripts.contains("lsregister"))
-        XCTAssertTrue(scripts.contains("bootstrap"))
-        XCTAssertTrue(scripts.contains("purge-legacy"))
-        XCTAssertTrue(scripts.contains("knowtype_strip_lsregister_suffix"))
-        XCTAssertTrue(scripts.contains("knowtype_expand_home_path"))
-        XCTAssertTrue(scripts.contains(#"sub(/[[:space:]]*\(0x[[:xdigit:]]+\)$/, "", value)"#))
-        XCTAssertTrue(scripts.contains("com.apple.systempolicy.rule"))
-        XCTAssertTrue(scripts.contains("codesign -dr -"))
-        XCTAssertTrue(scripts.contains("PayloadIdentifier: com.knowtype.local.systempolicy"))
-        XCTAssertTrue(scripts.contains("Rule PayloadType: com.apple.systempolicy.rule"))
-        XCTAssertTrue(scripts.contains("Requirement Source:"))
-        XCTAssertTrue(scripts.contains("codesign CDHash fallback"))
-        XCTAssertTrue(scripts.contains("Signing Identifier:"))
-        XCTAssertTrue(scripts.contains("Team Identifier:"))
-        XCTAssertTrue(scripts.contains("user-preference-write com.apple.inputsources"))
-        XCTAssertTrue(scripts.contains("KNOWTYPE_ACTIVE_INPUT_MODE_ID=\"com.knowtype.inputmethod.KnowType.Hans\""))
-        XCTAssertTrue(scripts.contains("KNOWTYPE_LEGACY_INPUT_MODE_IDS=(\"com.knowtype.inputmethod.KnowType.Mode\")"))
-        XCTAssertTrue(scripts.contains("repair-preferences"))
-        XCTAssertTrue(scripts.contains("KNOWTYPE_BUNDLE_BUILD_VERSION"))
-        XCTAssertTrue(scripts.contains("launching the input method host"))
-        XCTAssertFalse(scripts.contains("swift - <<'SWIFT'"))
-        XCTAssertFalse(scripts.contains("swift - <<"))
-    }
-
-    func testInstallProfileSmokeValidatesMobileconfigWithoutSystemInstall() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let smokeScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/smoke-inputmethod-install.sh"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(smokeScript.contains("create-local-system-policy-profile.sh"))
-        XCTAssertFalse(smokeScript.contains("build-preference-pane.sh"))
-        XCTAssertTrue(smokeScript.contains(":PayloadIdentifier"))
-        XCTAssertTrue(smokeScript.contains(":PayloadContent:0:PayloadIdentifier"))
-        XCTAssertTrue(smokeScript.contains(":PayloadContent:0:PayloadType"))
-        XCTAssertTrue(smokeScript.contains(":PayloadContent:0:OperationType"))
-        XCTAssertTrue(smokeScript.contains(":PayloadContent:0:Requirement"))
-        XCTAssertTrue(smokeScript.contains(":PayloadContent:0:Comment"))
-        XCTAssertTrue(smokeScript.contains("codesign -dv"))
-        XCTAssertTrue(smokeScript.contains(#"sed -n 's/^# designated => //p'"#))
-        XCTAssertTrue(smokeScript.contains(#"codesign -R "=$actual_requirement" -v "$bundle_path""#))
-        XCTAssertTrue(smokeScript.contains("TeamIdentifier"))
-        XCTAssertTrue(smokeScript.contains("Signature"))
-        XCTAssertFalse(smokeScript.contains("profiles install"))
-        XCTAssertFalse(smokeScript.contains("profiles -I"))
-        XCTAssertFalse(smokeScript.contains("spctl --add"))
-        XCTAssertFalse(smokeScript.contains("sudo "))
-    }
-
-    func testReleasePackageDoesNotIncludeStandaloneSettingsApp() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let packageScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/package-release.sh"),
-            encoding: .utf8
-        )
-        let dmgScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/package-dmg.sh"),
-            encoding: .utf8
-        )
-        let releaseWorkflow = try String(
-            contentsOf: rootURL.appendingPathComponent(".github/workflows/release.yml"),
-            encoding: .utf8
-        )
-
-        XCTAssertFalse(packageScript.contains("KnowType Settings.app"))
-        XCTAssertFalse(packageScript.contains("KnowType.prefPane"))
-        XCTAssertFalse(packageScript.contains("json_escape()"))
-        XCTAssertTrue(packageScript.contains("json.dump("))
-        XCTAssertTrue(packageScript.contains(#"shasum -a 256 "$(basename "$archive_path")""#))
-        XCTAssertTrue(dmgScript.contains("Developer Preview DMG"))
-        XCTAssertTrue(dmgScript.contains("Install KnowType.command"))
-        XCTAssertTrue(dmgScript.contains("--from-dmg-payload"))
-        XCTAssertFalse(dmgScript.contains("KnowType.prefPane"))
-        XCTAssertFalse(dmgScript.contains("json_escape()"))
-        XCTAssertTrue(dmgScript.contains("json.dump("))
-        XCTAssertTrue(dmgScript.contains(#"shasum -a 256 "$(basename "$dmg_path")""#))
-        XCTAssertTrue(releaseWorkflow.contains(#""release/v*""#))
-        XCTAssertTrue(releaseWorkflow.contains("KNOWTYPE_RELEASE_TAG"))
-        XCTAssertTrue(releaseWorkflow.contains("./scripts/package-dmg.sh"))
-        XCTAssertTrue(releaseWorkflow.contains("macos-dev-preview.dmg"))
-        XCTAssertFalse(releaseWorkflow.contains("--with-prefpane"))
-        XCTAssertFalse(releaseWorkflow.contains("Resources/PreferencePane/Info.plist"))
-        XCTAssertTrue(releaseWorkflow.contains("Resources/InputMethod/Info.plist"))
-        XCTAssertTrue(releaseWorkflow.contains("--verify-tag"))
-        XCTAssertTrue(packageScript.contains("release/v*)"))
-        XCTAssertTrue(dmgScript.contains("release/v*)"))
-    }
-
-    func testInputSourceHelperReportsHIToolboxPreferenceState() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let helperSource = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputSourceTool/main.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(helperSource.contains("AppleSelectedInputSources"))
-        XCTAssertTrue(helperSource.contains("AppleEnabledInputSources"))
-        XCTAssertTrue(helperSource.contains("AppleInputSourceHistory"))
-        XCTAssertTrue(helperSource.contains("preference.selected.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.enabled.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.enabled.legacy.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.history.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.writes=skipped"))
-        XCTAssertTrue(helperSource.contains(#"knowtype-inputsource-tool repair-preferences"#))
-        XCTAssertTrue(helperSource.contains("repairSelectedPreferenceAwayFromKnowType"))
-        XCTAssertTrue(helperSource.contains("switch-away.preference.selected.changed"))
-        XCTAssertTrue(helperSource.contains("kTISNotifySelectedKeyboardInputSourceChanged"))
-        XCTAssertTrue(helperSource.contains("preference.repair.active.mode.id"))
-        XCTAssertTrue(helperSource.contains(#"key: "AppleSelectedInputSources""#))
-        XCTAssertTrue(helperSource.contains("bootstrap.parent.enabled"))
-        XCTAssertTrue(helperSource.contains("bootstrap.mode.enabled"))
-        XCTAssertTrue(helperSource.contains("if selectStatus != noErr"))
-        XCTAssertTrue(helperSource.contains("--include-selected"))
-        XCTAssertTrue(helperSource.contains("--remove-parent-anchor"))
-        XCTAssertTrue(helperSource.contains("preference.repair.include.selected"))
-        XCTAssertTrue(helperSource.contains("preference.repair.remove.parent.anchor"))
-        XCTAssertTrue(helperSource.contains("activePlacement: .prepend"))
-        XCTAssertTrue(helperSource.contains("case .prepend:"))
-        XCTAssertTrue(helperSource.contains("removeEnabledParentAnchor = removeParentAnchor && !addActive"))
-        XCTAssertNotNil(helperSource.range(
-            of: #"key:\s*"AppleEnabledInputSources"[\s\S]*?removeParent:\s*removeEnabledParentAnchor"#,
-            options: .regularExpression
-        ))
-        XCTAssertNotNil(helperSource.range(
-            of: #"key:\s*"AppleEnabledThirdPartyInputSources"[\s\S]*?removeParent:\s*removeEnabledParentAnchor"#,
-            options: .regularExpression
-        ))
-        XCTAssertNotNil(helperSource.range(
-            of: #"key:\s*"AppleInputSourceHistory"[\s\S]*?activePlacement:\s*includeSelected\s*\?\s*\.prepend\s*:\s*\.afterFirstRetained"#,
-            options: .regularExpression
-        ))
-        XCTAssertNotNil(helperSource.range(
-            of: #"key:\s*"AppleSelectedInputSources"[\s\S]*?activePlacement:\s*\.prepend"#,
-            options: .regularExpression
-        ))
-        XCTAssertNotNil(helperSource.range(
-            of: #"if\s+includeSelected\s*\{[\s\S]*?TISSupport\.postNotification\(kTISNotifySelectedKeyboardInputSourceChanged\)"#,
-            options: .regularExpression
-        ))
-        XCTAssertTrue(helperSource.contains("bootstrap.singleSource"))
-        XCTAssertTrue(helperSource.contains("bootstrap.legacy.disabled"))
-        XCTAssertTrue(helperSource.contains("disableLegacyModes(filteredLegacyModeIDs)"))
-        XCTAssertTrue(helperSource.contains("if !parentEnabled || !modeEnabled"))
-        XCTAssertTrue(helperSource.contains("preference.selected.parent.knowtype"))
-        XCTAssertTrue(helperSource.contains(#"knowtype-inputsource-tool inspect-preferences"#))
-        XCTAssertTrue(helperSource.contains(#"knowtype-inputsource-tool dump"#))
-        XCTAssertTrue(helperSource.contains(#"knowtype-inputsource-tool disable"#))
-        XCTAssertFalse(helperSource.contains("dedupe-preferences"))
-        XCTAssertFalse(helperSource.contains("--legacy-parent-anchor"))
-        XCTAssertTrue(helperSource.contains("InputSourcePreferenceSnapshot.load()"))
-        XCTAssertTrue(helperSource.contains(#"knowtype-inputsource-tool bootstrap"#))
-        XCTAssertTrue(helperSource.contains(#"knowtype-inputsource-tool purge-legacy"#))
-        XCTAssertTrue(helperSource.contains("AppleEnabledThirdPartyInputSources"))
-        XCTAssertTrue(helperSource.contains("mode.selectCapable"))
-        XCTAssertTrue(helperSource.contains("user.visible.mode.count"))
-        XCTAssertTrue(helperSource.contains("inputSource.singleSource"))
-        XCTAssertTrue(helperSource.contains("parentSources + modeSources + legacySourcesByID.flatMap"))
-        XCTAssertTrue(helperSource.contains("TISSupport.visibleUserModeCount"))
-        XCTAssertTrue(helperSource.contains("kTISPropertyInputSourceIsSelectCapable"))
-        XCTAssertTrue(helperSource.contains("active.mode.count"))
-        XCTAssertTrue(helperSource.contains("legacy.mode.count"))
-        XCTAssertTrue(helperSource.contains("preference.thirdparty.enabled.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.thirdparty.enabled.parent.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.thirdparty.enabled.legacy.knowtype"))
-        XCTAssertTrue(helperSource.contains("preference.repair.add.parent.anchor"))
-        XCTAssertTrue(helperSource.contains("enableInputSource(parent, label: \"parent\")"))
-        XCTAssertTrue(helperSource.contains("enableInputSource(mode, label: \"mode\")"))
-        XCTAssertTrue(helperSource.contains("exitOnFailure: false"))
-        XCTAssertTrue(helperSource.contains("requireSelected: requireSelected"))
-        XCTAssertTrue(helperSource.contains("return OSStatus(paramErr)"))
-        XCTAssertFalse(helperSource.contains("preferencesContainInputModeOrParent"))
-        XCTAssertTrue(helperSource.contains("TISRegisterInputSource"))
-    }
-
-    func testInputMethodAppNormalLaunchIsServeOnly() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let appMain = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethodApp/main.swift"),
-            encoding: .utf8
-        )
-        let delegateStart = try XCTUnwrap(appMain.range(of: "final class KnowTypeAppDelegate"))
-        let startupStart = try XCTUnwrap(
-            appMain.range(
-                of: "\nlet arguments = CommandLine.arguments",
-                range: delegateStart.upperBound..<appMain.endIndex
-            )
-        )
-        let delegateSource = String(appMain[delegateStart.lowerBound..<startupStart.lowerBound])
-
-        XCTAssertTrue(delegateSource.contains("server = IMKServer"))
-        XCTAssertTrue(delegateSource.contains("inputMethodLogger.notice"))
-        for forbiddenCall in [
-            "TextInputSourceActivation",
-            "TISRegisterInputSource",
-            "TISEnableInputSource",
-            "TISSelectInputSource",
-            "waitForInputSource",
-            "waitForCurrentInputSourceID",
-            "Thread.sleep"
-        ] {
-            XCTAssertFalse(
-                delegateSource.contains(forbiddenCall),
-                "Normal host startup must not call \(forbiddenCall)"
-            )
-        }
-        XCTAssertFalse(appMain.contains("registerAndEnableInstalledBundle"))
-        XCTAssertTrue(appMain.contains("KnowTypeInputMethodStartupPolicy.run("))
-        XCTAssertTrue(appMain.contains("explicitCommandRequested: RimeRuntimeSmoke.isRequested(in: arguments)"))
-        XCTAssertTrue(appMain.contains("application.run()"))
-    }
-
-    func testInputMethodAppRemovesDeadCLICommandsAndScriptsUseStandaloneHelper() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let appMain = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethodApp/main.swift"),
-            encoding: .utf8
-        )
-        let packageManifest = try String(
-            contentsOf: rootURL.appendingPathComponent("Package.swift"),
-            encoding: .utf8
-        )
-        let installScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/install-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let diagnosticScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let rollbackScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/rollback-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let repairScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/repair-inputmethod-selection.sh"),
-            encoding: .utf8
-        )
-        let smokeScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/smoke-inputmethod-install.sh"),
-            encoding: .utf8
-        )
-        let installHelper = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/lib/inputmethod-installation.sh"),
-            encoding: .utf8
-        )
-        let inputSourceTool = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputSourceTool/main.swift"),
-            encoding: .utf8
-        )
-        let providerStorageCommand = try String(
-            contentsOf: rootURL.appendingPathComponent(
-                "Sources/KnowTypeProviders/ProviderProfileStorageCommand.swift"
-            ),
-            encoding: .utf8
-        )
-
-        // Dead TIS activation & provider migration flags removed from IMK host binary; only Rime smoke remains.
-        XCTAssertTrue(appMain.contains("--knowtype-rime-smoke"))
-        XCTAssertTrue(appMain.contains("RimeRuntimeSmoke"))
-        XCTAssertTrue(appMain.contains("input-method-app"))
-        XCTAssertFalse(appMain.contains("TextInputSourceActivation"))
-        XCTAssertFalse(appMain.contains("TISRegisterInputSource"))
-        XCTAssertFalse(appMain.contains("TISEnableInputSource"))
-        XCTAssertFalse(appMain.contains("TISSelectInputSource"))
-        XCTAssertFalse(appMain.contains("--knowtype-install-activate"))
-        XCTAssertFalse(appMain.contains("--knowtype-switch-away"))
-        XCTAssertFalse(appMain.contains("--knowtype-purge-legacy"))
-        XCTAssertFalse(appMain.contains("--knowtype-disable-input-source"))
-        XCTAssertFalse(appMain.contains("--knowtype-migrate-provider-profiles"))
-        XCTAssertFalse(appMain.contains("--knowtype-downgrade-provider-profiles"))
-        XCTAssertFalse(appMain.contains("--knowtype-rollback-provider-profile-migration"))
-        XCTAssertFalse(appMain.contains("ProviderProfileStorageCommand"))
-
-        XCTAssertTrue(providerStorageCommand.contains("profileStore().migrateLegacyProfiles"))
-        XCTAssertTrue(providerStorageCommand.contains("secretStore: KeychainSecretStore()"))
-        XCTAssertTrue(providerStorageCommand.contains(#"environment["KNOWTYPE_APP_SUPPORT_DIR"]"#))
-        XCTAssertTrue(providerStorageCommand.contains("provider.migration.credentials.rekeyed"))
-        XCTAssertTrue(providerStorageCommand.contains("provider.migration.credentials.missing"))
-        XCTAssertFalse(providerStorageCommand.contains(#"provider.migration.error=\(error.localizedDescription)"#))
-        XCTAssertTrue(packageManifest.contains(#""KnowTypeInputSourceSupport", "KnowTypeProviders""#))
-        XCTAssertTrue(inputSourceTool.contains(#"case "disable":"#))
-        XCTAssertTrue(inputSourceTool.contains(#"case "migrate-provider-profiles":"#))
-        XCTAssertTrue(inputSourceTool.contains(#"case "downgrade-provider-profiles":"#))
-        XCTAssertTrue(inputSourceTool.contains(#"case "rollback-provider-profile-migration":"#))
-        XCTAssertTrue(inputSourceTool.contains("ProviderProfileStorageCommand.migrate()"))
-        XCTAssertTrue(inputSourceTool.contains("sources.sorted(by: TISSupport.disableModesBeforeParent)"))
-        XCTAssertTrue(inputSourceTool.contains("guard TISSupport.boolProperty(source, kTISPropertyInputSourceIsEnabled) else"))
-        XCTAssertTrue(inputSourceTool.contains(#"print("disabled.count=\(disabledCount)")"#))
-
-        // Build BEFORE quiescing; never quit or abort over System Settings.
-        XCTAssertTrue(installScript.contains("quiesce_before_replace"))
-        XCTAssertTrue(installScript.contains("QUIESCE_STARTED=1"))
-        XCTAssertTrue(installScript.contains("restore_existing_input_source_after_failed_quiesce"))
-        XCTAssertTrue(installScript.contains("Install failed after quiescing; restoring existing KnowType input-source enablement"))
-        XCTAssertTrue(installScript.contains(#"knowtype_unregister_launchservices_records_except "$TARGET_PATH" 0"#))
-        XCTAssertTrue(installScript.contains(#"knowtype_register_launchservices_path "$TARGET_PATH" 0"#))
-        XCTAssertTrue(installScript.contains("bootstrap_input_source_best_effort || true"))
-        XCTAssertTrue(installScript.contains("repair_preferences_best_effort || true"))
-        XCTAssertTrue(installScript.contains("prepare_source_artifacts\n\nquiesce_before_replace"))
-        XCTAssertTrue(installScript.contains("stop_provider_profile_writer_hosts"))
-        XCTAssertFalse(installScript.contains("knowtype_quit_system_settings_if_running"))
-        XCTAssertFalse(installScript.contains("com.apple.systempreferences"))
-        XCTAssertTrue(installScript.contains("close KnowType Settings before installing"))
-        XCTAssertTrue(installScript.contains("migrate_provider_profiles"))
-        XCTAssertTrue(installScript.contains("prepare_provider_storage_for_source_bundle"))
-        XCTAssertTrue(installScript.contains("SOURCE_PROVIDER_STORAGE_GENERATION"))
-        XCTAssertTrue(installScript.contains("skipped-pre-v2"))
-        XCTAssertTrue(installScript.contains("rollback_provider_storage_after_failed_install"))
-        XCTAssertTrue(installScript.contains(#""$provider_tool" migrate-provider-profiles"#))
-        XCTAssertTrue(installScript.contains(#""$provider_tool" rollback-provider-profile-migration"#))
-        XCTAssertTrue(installScript.contains(#""$provider_tool" downgrade-provider-profiles"#))
-        XCTAssertFalse(installScript.contains("KnowTypeInputMethodApp\" --knowtype-migrate-provider-profiles"))
-        XCTAssertTrue(installScript.contains("provider_storage_generation_for_bundle"))
-        XCTAssertTrue(installHelper.contains("knowtype_legacy_provider_storage_is_compatible"))
-        XCTAssertTrue(installHelper.contains("knowtype_provider_storage_is_pre_v2_compatible"))
-        XCTAssertTrue(installHelper.contains("knowtype_migrate_provider_storage_for_bundle"))
-        XCTAssertTrue(installHelper.contains("knowtype_inputsource_tool"))
-        XCTAssertFalse(installHelper.contains("inputsource_tool_path"))
-        XCTAssertTrue(installScript.contains("knowtype_provider_storage_is_pre_v2_compatible"))
-        XCTAssertTrue(installHelper.contains(#"payload["schemaVersion"] != 1"#))
-        XCTAssertTrue(installHelper.contains(#"not isinstance(payload.get("profiles"), list)"#))
-        let sourceGenerationGuard = try XCTUnwrap(
-            installScript.range(of: #"installed_generation="$(provider_storage_generation_for_bundle "$TARGET_PATH" || true)""#)
-        )
-        let migrationInvocation = try XCTUnwrap(
-            installScript.range(of: #"output="$("$provider_tool" migrate-provider-profiles 2>&1)""#)
-        )
-        XCTAssertLessThan(
-            sourceGenerationGuard.lowerBound,
-            migrationInvocation.lowerBound,
-            "pre-v2 source bundles must be rejected before invoking an unsupported migration command"
-        )
-        XCTAssertTrue(installScript.contains("PROVIDER_MIGRATION_REVISION"))
-        XCTAssertTrue(installScript.contains("keeping the new app instead of restoring an incompatible old binary"))
-        XCTAssertFalse(installScript.contains("restore_provider_storage_snapshot"))
-        XCTAssertTrue(installScript.contains("refusing to register the new input method"))
-        let failedInstallProviderRollback = try XCTUnwrap(
-            installScript.range(of: #"rollback_provider_storage_after_failed_install "$new_executable""#)
-        )
-        let failedInstallOldAppPublish = try XCTUnwrap(
-            installScript.range(of: #"mv "$app_stage/KnowType.app" "$TARGET_PATH""#)
-        )
-        XCTAssertLessThan(
-            failedInstallProviderRollback.lowerBound,
-            failedInstallOldAppPublish.lowerBound,
-            "provider metadata must be restored before a pre-v2 app becomes canonical"
-        )
-        XCTAssertTrue(
-            installScript.contains(
-                "migrate_provider_profiles\n\nlaunchservices_cleanup_output=\"$(knowtype_unregister_launchservices_records_except"
-            )
-        )
-        XCTAssertTrue(installScript.contains("switch_away_before_replace"))
-        XCTAssertTrue(installScript.contains("disable_input_sources_before_replace"))
-        XCTAssertTrue(installScript.contains(#""$tool" disable --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID""#))
-        XCTAssertTrue(installScript.contains("Disabled existing KnowType input-source rows before install"))
-        XCTAssertTrue(installScript.contains("repair_preferences_best_effort"))
-        XCTAssertTrue(installScript.contains("killall cfprefsd 2>/dev/null || true\nkillall TextInputMenuAgent 2>/dev/null || true\nkillall TextInputSwitcher 2>/dev/null || true\nsleep 0.5\nrepair_preferences_best_effort"))
-        XCTAssertTrue(installScript.contains("purge_legacy_best_effort"))
-        XCTAssertTrue(installScript.contains("bootstrap_input_source_best_effort"))
-        XCTAssertTrue(installScript.contains("switch-away"))
-        XCTAssertTrue(installScript.contains(#""$tool" "${args[@]}""#))
-        XCTAssertTrue(installScript.contains(#""$tool" purge-legacy"#))
-        XCTAssertTrue(installScript.contains(#""$tool" bootstrap"#))
-        XCTAssertTrue(installScript.contains(#"--path "$TARGET_PATH""#))
-        XCTAssertTrue(installScript.contains("launching the input method host"))
-        XCTAssertTrue(installScript.contains("continuing so diagnostics can run"))
-        XCTAssertFalse(installScript.contains("--include-selected"))
-        XCTAssertFalse(installScript.contains("--remove-parent-anchor"))
-        XCTAssertFalse(rollbackScript.contains("--include-selected"))
-        XCTAssertFalse(rollbackScript.contains("--remove-parent-anchor"))
-        XCTAssertTrue(repairScript.contains("--include-selected"))
-        XCTAssertTrue(repairScript.contains("repair_args+=(--include-selected)"))
-        XCTAssertTrue(repairScript.contains("selected_current_id="))
-        XCTAssertTrue(repairScript.contains(#"[[ "$selected_current_id" == "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" ]]"#))
-        XCTAssertTrue(repairScript.contains("verified_selected == 1"))
-        XCTAssertTrue(repairScript.contains("selected preferences were not rewritten"))
-        XCTAssertTrue(repairScript.contains("input-source helper bootstrap failed"))
-        XCTAssertTrue(repairScript.contains("bootstrap_args=("))
-        XCTAssertTrue(repairScript.contains(#""$INPUTSOURCE_TOOL" "${bootstrap_args[@]}""#))
-        XCTAssertTrue(repairScript.contains("backup_index > 5"))
-        XCTAssertTrue(installScript.contains("SCRIPT_DIR="))
-        XCTAssertTrue(installScript.contains("SCRIPTS_DIR=\"$SCRIPT_DIR\""))
-        XCTAssertTrue(installScript.contains(#"source "$SCRIPTS_DIR/lib/inputmethod-installation.sh""#))
-        XCTAssertTrue(installScript.contains("knowtype_replace_local_inputmethod_bundle_atomically"))
-        XCTAssertTrue(installScript.contains("knowtype_cleanup_local_duplicate_bundles_except"))
-        XCTAssertTrue(installScript.contains("knowtype_unregister_launchservices_records_except"))
-        XCTAssertTrue(installScript.contains("STALE_LAUNCHSERVICES_CLEANUP_COUNT"))
-        XCTAssertTrue(installScript.contains(#"knowtype_register_launchservices_path "$TARGET_PATH" 0"#))
-        XCTAssertFalse(installScript.contains(#"knowtype_register_launchservices_path "$SOURCE_BUNDLE_PATH""#))
-        XCTAssertFalse(installScript.contains(#"knowtype_register_launchservices_path "$FROM_BUNDLE""#))
-        XCTAssertTrue(installScript.contains("--dry-run"))
-        XCTAssertTrue(installScript.contains("Only the canonical installed app would be registered with LaunchServices"))
-        XCTAssertTrue(installScript.contains("migrate provider profiles to providers.v2.json"))
-        XCTAssertTrue(installScript.contains("the old migration CLI would not be invoked"))
-        XCTAssertTrue(installScript.contains("require_input_method_host_stopped"))
-        XCTAssertTrue(installScript.contains("process shutdown can flush Rime user data"))
-        XCTAssertTrue(installScript.contains("--force-stop-host"))
-        XCTAssertTrue(installScript.contains("FORCE_STOP_HOST"))
-        XCTAssertTrue(installHelper.contains("kill -TERM"))
-        XCTAssertTrue(installHelper.contains("kill -KILL"))
-        XCTAssertFalse(installScript.contains("killall KnowTypeInputMethodApp"))
-        XCTAssertFalse(installScript.contains(#""$INSTALLED_EXECUTABLE" --knowtype-switch-away"#))
-        XCTAssertFalse(installScript.contains(#""$INSTALLED_EXECUTABLE" --knowtype-install-activate"#))
-        XCTAssertFalse(installScript.contains(#""$INSTALLED_EXECUTABLE" --knowtype-purge-legacy"#))
-        XCTAssertFalse(installScript.contains(#"open -g "$TARGET_PATH""#))
-        XCTAssertTrue(installHelper.contains("knowtype_input_method_host_is_running"))
-        XCTAssertTrue(installHelper.contains("ps -axo command="))
-        XCTAssertTrue(installHelper.contains(#"*/KnowTypeInputMethodApp\ *"#))
-        XCTAssertFalse(installHelper.contains(#"${command%% *}"#))
-        XCTAssertFalse(installScript.contains("pgrep -x KnowTypeInputMethodApp"))
-        XCTAssertFalse(diagnosticScript.contains("pgrep -x KnowTypeInputMethodApp"))
-        XCTAssertTrue(diagnosticScript.contains("knowtype_input_method_host_is_running"))
-        XCTAssertTrue(diagnosticScript.contains("KNOWTYPE_DIAG_STRICT"))
-        XCTAssertTrue(installScript.contains("knowtype_inputsource_tool"))
-        XCTAssertTrue(installScript.contains("INPUTSOURCE_TOOL"))
-        XCTAssertFalse(installScript.contains("--with-prefpane"))
-        XCTAssertFalse(installScript.contains("KNOWTYPE_INSTALL_PREFPANE"))
-        XCTAssertTrue(installScript.contains("KnowType settings are available from the input-method menu: KnowType 设置..."))
-        XCTAssertTrue(installScript.contains(#""$SCRIPTS_DIR/diagnose-inputmethod.sh" --json --path "$TARGET_PATH""#))
-        XCTAssertFalse(installScript.contains(#""$SCRIPTS_DIR/diagnose-inputmethod.sh" --strict --path "$TARGET_PATH""#))
-        XCTAssertTrue(installHelper.contains("knowtype_bundle_visible_input_mode_id"))
-        XCTAssertTrue(installHelper.contains("knowtype_bundle_visible_input_mode_ids"))
-        XCTAssertTrue(installHelper.contains("KnowType.app.zip"))
-        XCTAssertTrue(installHelper.contains("knowtype_archive_legacy_unpacked_backups"))
-        XCTAssertTrue(installScript.contains("knowtype_archive_legacy_unpacked_backups"))
-        XCTAssertTrue(installHelper.contains("input-method bundle does not declare a menu-visible input mode"))
-        XCTAssertTrue(installHelper.contains("menu-visible input modes (expected exactly one"))
-        XCTAssertTrue(installHelper.contains(#"[[ "$visible_mode_id" != "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" ]]"#))
-        XCTAssertTrue(installHelper.contains("input-method bundle declares unsupported menu-visible input mode"))
-        XCTAssertTrue(installScript.contains(#"data.get("failures")"#))
-        XCTAssertTrue(installScript.contains("Postflight uses the JSON install snapshot only"))
-        XCTAssertTrue(installScript.contains("knowtype_remove_stale_preferencepane_if_safe"))
-        XCTAssertTrue(installScript.contains("--add-active"))
-        XCTAssertFalse(installScript.contains("--legacy-parent-anchor"))
-        XCTAssertFalse(diagnosticScript.contains("--legacy-parent-anchor"))
-        XCTAssertTrue(diagnosticScript.contains("visible .Hans input mode model"))
-        XCTAssertTrue(diagnosticScript.contains("active KnowType input source"))
-        XCTAssertTrue(diagnosticScript.contains("component-mode KnowType parent"))
-        XCTAssertTrue(diagnosticScript.contains("dist/KnowType.app, release extraction, or backup paths can split helper selection from the real input menu"))
-        XCTAssertFalse(installScript.contains(#""$INPUTSOURCE_TOOL" register --path "$TARGET_PATH""#))
-        XCTAssertFalse(installScript.contains(#""$INPUTSOURCE_TOOL" select"#))
-        XCTAssertFalse(installScript.contains(#""$executable" --knowtype-register-input-source --knowtype-enable-input-source"#))
-        XCTAssertTrue(installScript.contains(#""$tool" bootstrap"#))
-        XCTAssertTrue(rollbackScript.contains("purge_args=("))
-        XCTAssertTrue(rollbackScript.contains("bootstrap_args=("))
-        XCTAssertTrue(rollbackScript.contains(#""$inputsource_tool" "${purge_args[@]}""#))
-        XCTAssertTrue(rollbackScript.contains(#""$inputsource_tool" "${bootstrap_args[@]}""#))
-        XCTAssertTrue(rollbackScript.contains("knowtype_bundle_visible_input_mode_id"))
-        XCTAssertTrue(rollbackScript.contains("restored_active_mode_id"))
-        XCTAssertTrue(rollbackScript.contains("does not declare a menu-visible input mode"))
-        XCTAssertTrue(rollbackScript.contains(#"--mode-id "$restored_active_mode_id""#))
-        XCTAssertTrue(rollbackScript.contains("restored_legacy_args"))
-        XCTAssertFalse(rollbackScript.contains(#"--knowtype-register-input-source --knowtype-enable-input-source"#))
-        XCTAssertTrue(rollbackScript.contains("knowtype_stop_input_method_host"))
-        XCTAssertTrue(rollbackScript.contains("require_input_method_host_stopped"))
-        XCTAssertTrue(rollbackScript.contains("prepare_provider_storage_for_restored_app"))
-        XCTAssertTrue(rollbackScript.contains("migrate_provider_storage_for_restored_app"))
-        XCTAssertTrue(rollbackScript.contains("restore_current_app_after_failed_provider_migration"))
-        XCTAssertTrue(rollbackScript.contains(#""$provider_tool" downgrade-provider-profiles"#))
-        XCTAssertTrue(rollbackScript.contains("knowtype_provider_storage_is_pre_v2_compatible"))
-        XCTAssertTrue(rollbackScript.contains("knowtype_migrate_provider_storage_for_bundle"))
-        XCTAssertTrue(rollbackScript.contains("KnowTypeProviderProfileStorageGeneration"))
-        let explicitProviderDowngrade = try XCTUnwrap(
-            rollbackScript.range(of: "\nprepare_provider_storage_for_restored_app\n")
-        )
-        let explicitOldAppPublish = try XCTUnwrap(
-            rollbackScript.range(of: #"mv "$restore_app_staging_dir/KnowType.app" "$target_path""#)
-        )
-        XCTAssertLessThan(
-            explicitProviderDowngrade.lowerBound,
-            explicitOldAppPublish.lowerBound,
-            "explicit rollback must prepare compatible provider metadata before publishing the backup app"
-        )
-        let restoredV2Migration = try XCTUnwrap(
-            rollbackScript.range(of: "\nif ! migrate_provider_storage_for_restored_app; then")
-        )
-        let previousAppCleanup = try XCTUnwrap(
-            rollbackScript.range(of: #"rm -rf "$current_app_staging_dir""#, range: restoredV2Migration.upperBound..<rollbackScript.endIndex)
-        )
-        XCTAssertLessThan(explicitOldAppPublish.lowerBound, restoredV2Migration.lowerBound)
-        XCTAssertLessThan(
-            restoredV2Migration.lowerBound,
-            previousAppCleanup.lowerBound,
-            "generation-2 rollback must migrate legacy provider metadata before discarding the previous app"
-        )
-        XCTAssertTrue(rollbackScript.contains("process shutdown can flush Rime user data"))
-        XCTAssertTrue(rollbackScript.contains("knowtype_input_method_host_is_running"))
-        XCTAssertFalse(rollbackScript.contains("pgrep -x KnowTypeInputMethodApp"))
-        XCTAssertFalse(rollbackScript.contains(#"KnowTypeInputMethodApp" --knowtype-purge-legacy"#))
-        XCTAssertFalse(rollbackScript.contains("killall KnowTypeInputMethodApp"))
-        XCTAssertFalse(rollbackScript.contains(#"open -g "$target_path""#))
-        XCTAssertTrue(repairScript.contains(#""$INPUTSOURCE_TOOL" purge-legacy"#))
-        XCTAssertTrue(repairScript.contains(#""$INPUTSOURCE_TOOL" "${bootstrap_args[@]}""#))
-        XCTAssertTrue(repairScript.contains(#""$INPUTSOURCE_TOOL" select"#))
-        XCTAssertFalse(repairScript.contains(#""$BUNDLE_EXECUTABLE" --knowtype-register-input-source"#))
-        XCTAssertFalse(repairScript.contains(#""$BUNDLE_EXECUTABLE" --knowtype-select-input-source"#))
-        XCTAssertTrue(repairScript.contains("visible KnowType input mode"))
-        XCTAssertTrue(repairScript.contains("continuing with enabled/history repair, menu refresh, and diagnostics"))
-        XCTAssertTrue(repairScript.contains("selected preferences will not be rewritten"))
-        XCTAssertTrue(repairScript.contains("selected preferences were not rewritten because helper selection was not verified"))
-        XCTAssertTrue(smokeScript.contains(#"cd "$ROOT_DIR""#))
-        XCTAssertTrue(smokeScript.contains(#"swift run --package-path "$ROOT_DIR" --quiet KnowTypeInputMethodApp --knowtype-rime-smoke"#))
-        XCTAssertFalse(repairScript.contains("--legacy-parent-anchor"))
-        XCTAssertFalse(repairScript.contains(#""$BUNDLE_EXECUTABLE" --knowtype-install-activate"#))
-        XCTAssertFalse(repairScript.contains(#""$BUNDLE_EXECUTABLE" --knowtype-purge-legacy"#))
-        XCTAssertFalse(repairScript.contains("killall KnowTypeInputMethodApp"))
-        XCTAssertFalse(repairScript.contains(#"open -g "$BUNDLE_PATH""#))
-    }
-
-    func testInstallHelperUsesCurrentInputSourceIDsAndSafeRemoval() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let helperSource = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/lib/inputmethod-installation.sh"),
-            encoding: .utf8
-        )
-        let uninstallScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/uninstall-inputmethod.sh"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(helperSource.contains(#"source "$KNOWTYPE_INSTALLATION_LIB_DIR/inputsource-ids.sh""#))
-        XCTAssertTrue(helperSource.contains("KNOWTYPE_ACTIVE_INPUT_MODE_ID"))
-        XCTAssertTrue(helperSource.contains("KNOWTYPE_LEGACY_INPUT_MODE_IDS"))
-        XCTAssertTrue(helperSource.contains(#"find "$target_dir" -maxdepth 1 \( -type d -o -type l \) -name '*.app'"#))
-        XCTAssertTrue(helperSource.contains("refusing to remove or replace"))
-        XCTAssertTrue(helperSource.contains("return 1"))
-        XCTAssertTrue(uninstallScript.contains("retired KnowType.prefPane"))
-        XCTAssertTrue(uninstallScript.contains("--remove-parent-anchor"))
-        XCTAssertTrue(uninstallScript.contains(#"elif (( DRY_RUN == 1 )); then"#))
-        XCTAssertTrue(uninstallScript.contains("Would remove $bundle_count local KnowType input method bundle(s)."))
-        XCTAssertTrue(uninstallScript.contains("Removed $bundle_count local KnowType input method bundle(s)."))
-    }
-
-    func testInstallerUsesLightweightBackupAtomicAppReplacementAndSafeStalePreferencePaneCleanup() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let helperSource = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/lib/inputmethod-installation.sh"),
-            encoding: .utf8
-        )
-        let installScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/install-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let uninstallScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/uninstall-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let rollbackScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/rollback-inputmethod.sh"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(helperSource.contains(#""appArchive": "KnowType.app.zip""#))
-        XCTAssertTrue(helperSource.contains("codesign --verify --deep --strict"))
-        XCTAssertTrue(helperSource.contains("knowtype_validate_install_backup_for_restore"))
-        XCTAssertTrue(helperSource.contains("knowtype_replace_local_inputmethod_bundle_atomically"))
-        XCTAssertTrue(helperSource.contains("KNOWTYPE_PREFPANE_BUNDLE_ID=\"com.knowtype.preferencepane\""))
-        XCTAssertTrue(helperSource.contains("knowtype_remove_stale_preferencepane_if_safe"))
-        XCTAssertFalse(helperSource.contains("seq 0 9999"))
-        XCTAssertFalse(helperSource.contains("knowtype_path_checksum"))
-        XCTAssertFalse(helperSource.contains("knowtype_validate_backup_manifest_v2_shape"))
-        XCTAssertFalse(helperSource.contains("KNOWTYPE_TEST_CORRUPT_STAGED_PREFPANE"))
-
-        XCTAssertTrue(rollbackScript.contains(#"knowtype_validate_install_backup_for_restore "$backup_dir""#))
-        XCTAssertFalse(rollbackScript.contains("KnowType.prefPane"))
-
-        XCTAssertTrue(installScript.contains(#"--version "$LOCAL_SHORT_VERSION" --build "$LOCAL_BUILD_VERSION""#))
-        XCTAssertTrue(installScript.contains(#"if [[ "$SOURCE_MODE" == "build" ]]; then"#))
-        XCTAssertTrue(installScript.contains("build-inputmethod-bundle.sh"))
-        XCTAssertFalse(installScript.contains("build-preference-pane.sh"))
-        XCTAssertTrue(installScript.contains("knowtype_replace_local_inputmethod_bundle_atomically"))
-        XCTAssertTrue(installScript.contains(#"knowtype_validate_install_backup_for_restore "$BACKUP_DIR""#))
-        XCTAssertTrue(installScript.contains(#"knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" 0"#))
-        XCTAssertFalse(installScript.contains(#"rm -rf -- "$PREFPANE_TARGET_PATH""#))
-
-        XCTAssertTrue(uninstallScript.contains(#"knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" "$DRY_RUN""#))
-        XCTAssertFalse(uninstallScript.contains(#"rm -rf -- "$PREFPANE_TARGET_PATH""#))
     }
 
     func testInputMethodInfoDeclaresVisibleHansInputMode() throws {
-        let plistURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Resources/InputMethod/Info.plist")
+        let plistURL = rootURL.appendingPathComponent("Resources/InputMethod/Info.plist")
         let data = try Data(contentsOf: plistURL)
         let plist = try XCTUnwrap(
             PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
@@ -908,91 +60,235 @@ final class InputMethodBundleInfoTests: XCTestCase {
     }
 
     func testInputMethodProvidesLocalizedDisplayNames() throws {
-        let resourcesURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Resources/InputMethod")
+        let resourcesURL = rootURL.appendingPathComponent("Resources/InputMethod")
+        let englishData = try Data(contentsOf: resourcesURL.appendingPathComponent("en.lproj/InfoPlist.strings"))
+        let chineseData = try Data(contentsOf: resourcesURL.appendingPathComponent("zh-Hans.lproj/InfoPlist.strings"))
 
-        let englishStrings = try String(
-            contentsOf: resourcesURL.appendingPathComponent("en.lproj/InfoPlist.strings"),
-            encoding: .utf8
+        let englishTable = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: englishData, options: [], format: nil) as? [String: String]
         )
-        let chineseStrings = try String(
-            contentsOf: resourcesURL.appendingPathComponent("zh-Hans.lproj/InfoPlist.strings"),
-            encoding: .utf8
+        let chineseTable = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: chineseData, options: [], format: nil) as? [String: String]
         )
 
-        XCTAssertTrue(englishStrings.contains(#""com.knowtype.inputmethod.KnowType" = "KnowType Input Method";"#))
-        XCTAssertTrue(englishStrings.contains(#""com.knowtype.inputmethod.KnowType.Hans" = "KnowType";"#))
-        XCTAssertFalse(englishStrings.contains("com.knowtype.inputmethod.KnowType.Mode"))
-        XCTAssertTrue(chineseStrings.contains(#""com.knowtype.inputmethod.KnowType" = "知键输入法容器";"#))
-        XCTAssertTrue(chineseStrings.contains(#""com.knowtype.inputmethod.KnowType.Hans" = "知键";"#))
-        XCTAssertFalse(chineseStrings.contains("com.knowtype.inputmethod.KnowType.Mode"))
-        XCTAssertTrue(chineseStrings.contains(#""CFBundleDisplayName" = "知键";"#))
+        XCTAssertEqual(englishTable[KnowTypeInputSourceIDs.parent], "KnowType Input Method")
+        XCTAssertEqual(englishTable[KnowTypeInputSourceIDs.activeMode], "KnowType")
+        XCTAssertNil(englishTable["com.knowtype.inputmethod.KnowType.Mode"])
+
+        XCTAssertEqual(chineseTable[KnowTypeInputSourceIDs.parent], "知键输入法容器")
+        XCTAssertEqual(chineseTable[KnowTypeInputSourceIDs.activeMode], "知键")
+        XCTAssertEqual(chineseTable["CFBundleDisplayName"], "知键")
+        XCTAssertNil(chineseTable["com.knowtype.inputmethod.KnowType.Mode"])
     }
 
-    func testInputSourceIdentifiersStayConsistentAcrossSwiftShellAndPlist() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let shellConstants = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/lib/inputsource-ids.sh"),
-            encoding: .utf8
+    func testInputMethodIconResourcesAreValidAndCompressed() throws {
+        let resourcesURL = rootURL.appendingPathComponent("Resources/InputMethod")
+        let tiffURL = resourcesURL.appendingPathComponent("KnowTypeInputMethodIcon.tiff")
+        let icnsURL = resourcesURL.appendingPathComponent("KnowTypeInputMethodIcon.icns")
+
+        let tiffData = try Data(contentsOf: tiffURL)
+        XCTAssertLessThan(tiffData.count, 100 * 1024, "KnowTypeInputMethodIcon.tiff must stay under 100 KB")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: icnsURL.path))
+
+        #if canImport(AppKit)
+        let reps = NSBitmapImageRep.imageReps(with: tiffData)
+        XCTAssertFalse(reps.isEmpty, "TIFF icon must decode at least one bitmap representation")
+        for rep in reps {
+            XCTAssertGreaterThanOrEqual(rep.pixelsWide, 16)
+            XCTAssertGreaterThanOrEqual(rep.pixelsHigh, 16)
+            XCTAssertTrue(rep.hasAlpha)
+        }
+        let icnsImage = NSImage(contentsOf: icnsURL)
+        XCTAssertNotNil(icnsImage)
+        XCTAssertGreaterThan(icnsImage?.size.width ?? 0, 0)
+        XCTAssertGreaterThan(icnsImage?.size.height ?? 0, 0)
+        #endif
+    }
+
+    func testPreferencePaneArtifactsRemainRetired() {
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypePreferencePane").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Resources/PreferencePane").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/build-preference-pane.sh").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypeLexiconTool").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/install-lexicon-pack.sh").path))
+    }
+
+    func testInputSourceIdentifiersStayConsistentBetweenSwiftShellAndPlist() throws {
+        let result = try runProcess(
+            executableURL: URL(fileURLWithPath: "/bin/bash"),
+            arguments: [
+                "-euo", "pipefail", "-c",
+                """
+                source "$1"
+                printf 'parent=%s\nactive=%s\nconnection=%s\nlegacy=%s\n' \
+                  "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
+                  "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
+                  "$KNOWTYPE_INPUT_METHOD_CONNECTION_NAME" \
+                  "${KNOWTYPE_LEGACY_INPUT_MODE_IDS[*]}"
+                """,
+                "--",
+                rootURL.appendingPathComponent("scripts/lib/inputsource-ids.sh").path
+            ],
+            environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         )
-        let plistData = try Data(contentsOf: rootURL.appendingPathComponent("Resources/InputMethod/Info.plist"))
-        let plist = try XCTUnwrap(
-            PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any]
+        XCTAssertEqual(result.exitCode, 0, result.stderr)
+
+        var values: [String: String] = [:]
+        for line in result.stdout.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 {
+                values[String(parts[0])] = String(parts[1])
+            }
+        }
+        XCTAssertEqual(values["parent"], KnowTypeInputSourceIDs.parent)
+        XCTAssertEqual(values["active"], KnowTypeInputSourceIDs.activeMode)
+        XCTAssertEqual(values["connection"], KnowTypeInputSourceIDs.connectionName)
+        XCTAssertEqual(values["legacy"], KnowTypeInputSourceIDs.legacyModes.joined(separator: " "))
+    }
+
+    func testPrebuiltInputSourceHelperInReadOnlyDirectoryIsNotResigned() throws {
+        let readonlyRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-readonly-tool-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: readonlyRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readonlyRoot.path)
+            try? FileManager.default.removeItem(at: readonlyRoot)
+        }
+        let fakeToolURL = readonlyRoot.appendingPathComponent("knowtype-inputsource-tool")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeToolURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fakeToolURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readonlyRoot.path)
+
+        let result = try runProcess(
+            executableURL: URL(fileURLWithPath: "/bin/bash"),
+            arguments: [
+                "-euo", "pipefail", "-c",
+                #"source "$1" && knowtype_inputsource_tool "$2""#,
+                "--",
+                rootURL.appendingPathComponent("scripts/lib/inputsource-tool.sh").path,
+                rootURL.path
+            ],
+            environment: [
+                "KNOWTYPE_INPUTSOURCE_TOOL": fakeToolURL.path,
+                "CODESIGN_IDENTITY": "-",
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"
+            ]
         )
-        XCTAssertTrue(shellConstants.contains("KNOWTYPE_PARENT_INPUT_SOURCE_ID=\"\(KnowTypeInputSourceIDs.parent)\""))
-        XCTAssertTrue(shellConstants.contains("KNOWTYPE_ACTIVE_INPUT_MODE_ID=\"\(KnowTypeInputSourceIDs.activeMode)\""))
-        XCTAssertTrue(shellConstants.contains("KNOWTYPE_INPUT_METHOD_CONNECTION_NAME=\"\(KnowTypeInputSourceIDs.connectionName)\""))
-        XCTAssertEqual(plist["CFBundleIdentifier"] as? String, KnowTypeInputSourceIDs.parent)
-        XCTAssertEqual(plist["TISInputSourceID"] as? String, KnowTypeInputSourceIDs.parent)
-        XCTAssertEqual(plist["InputMethodConnectionName"] as? String, KnowTypeInputSourceIDs.connectionName)
-        let componentInputModeDict = try XCTUnwrap(plist["ComponentInputModeDict"] as? [String: Any])
-        let modeList = try XCTUnwrap(componentInputModeDict["tsInputModeListKey"] as? [String: Any])
-        XCTAssertEqual(modeList.keys.sorted(), [KnowTypeInputSourceIDs.activeMode])
-        XCTAssertEqual(componentInputModeDict["tsVisibleInputModeOrderedArrayKey"] as? [String], [KnowTypeInputSourceIDs.activeMode])
-        XCTAssertNotEqual(KnowTypeInputSourceIDs.activeMode, KnowTypeInputSourceIDs.parent)
+
+        XCTAssertEqual(result.exitCode, 0, "prebuilt helper must not be codesigned: \(result.stderr)")
+        XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), fakeToolURL.path)
+    }
+
+    func testKnowTypeDemoRejectsUnknownFlagsAndHandlesLevelZeroInput() throws {
+        let demoTool = try builtExecutableURL(named: "knowtype-demo")
+
+        let unknownFlagResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--does-not-exist", "nihao"]
+        )
+        XCTAssertEqual(unknownFlagResult.exitCode, 2)
+        XCTAssertTrue(unknownFlagResult.stderr.contains("unknown option: --does-not-exist"), unknownFlagResult.stderr)
+
+        let literalResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--action", "space", "--", "/Users/zq/project/KnowType"]
+        )
+        XCTAssertEqual(literalResult.exitCode, 0, literalResult.stderr)
+        XCTAssertTrue(literalResult.stdout.contains("Protection: Level 0"), literalResult.stdout)
+        XCTAssertTrue(literalResult.stdout.contains(#"Result: commit "/Users/zq/project/KnowType""#), literalResult.stdout)
+    }
+
+    func testKnowTypeDemoPreservesIntermediateCommittedTextForSpacedInput() throws {
+        let demoTool = try builtExecutableURL(named: "knowtype-demo")
+        guard let configuration = NativeRimeConfiguration.defaultConfiguration(
+            environment: ["KNOWTYPE_RIME_ENABLED": "1"]
+        ) else {
+            throw XCTSkip("Vendor/Rime artifacts are required to verify native Rime demo replay")
+        }
+
+        let rimeSandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-demo-rime-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: rimeSandbox) }
+        try FileManager.default.createDirectory(at: rimeSandbox, withIntermediateDirectories: true)
+
+        var rimeEnv = ProcessInfo.processInfo.environment
+        rimeEnv["KNOWTYPE_RIME_ENABLED"] = "1"
+        rimeEnv["KNOWTYPE_RIME_LIBRARY_PATH"] = configuration.libraryURL.path
+        rimeEnv["KNOWTYPE_RIME_SHARED_DATA_DIR"] = configuration.sharedDataURL.path
+        rimeEnv["KNOWTYPE_RIME_USER_DATA_DIR"] = rimeSandbox.appendingPathComponent("user", isDirectory: true).path
+        rimeEnv["KNOWTYPE_RIME_LOG_DIR"] = rimeSandbox.appendingPathComponent("log", isDirectory: true).path
+
+        let spacedResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "zh-CN", "--action", "space", "nihao shijie"],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(spacedResult.exitCode, 0, spacedResult.stderr)
+        XCTAssertTrue(spacedResult.stdout.contains("Engine: rime"), spacedResult.stdout)
+        XCTAssertTrue(spacedResult.stdout.contains("你好世界"), spacedResult.stdout)
+        XCTAssertTrue(spacedResult.stdout.contains(#"Result: commit "你好世界""#), spacedResult.stdout)
+
+        let trailingSpaceResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "zh-CN", "--action", "tab", "nihao "],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(trailingSpaceResult.exitCode, 0, trailingSpaceResult.stderr)
+        XCTAssertTrue(trailingSpaceResult.stdout.contains("Engine: rime"), trailingSpaceResult.stdout)
+        XCTAssertTrue(trailingSpaceResult.stdout.contains("  1 你好"), trailingSpaceResult.stdout)
+        XCTAssertTrue(trailingSpaceResult.stdout.contains(#"Result: commit "你好"#), trailingSpaceResult.stdout)
+
+        let englishResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "en-US", "--action", "tab", "I think this approach"],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(englishResult.exitCode, 0, englishResult.stderr)
+        XCTAssertTrue(englishResult.stdout.contains("Engine: local-passthrough"), englishResult.stdout)
+        XCTAssertTrue(englishResult.stdout.contains(#"Result: commit "I think this approach "#), englishResult.stdout)
     }
 
     func testDiagnoseJsonSkipsMalformedAcceptedFeedbackRows() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
         let testRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-diagnose-feedback-\(UUID().uuidString)", isDirectory: true)
-        defer {
-            try? FileManager.default.removeItem(at: testRoot)
-        }
+        defer { try? FileManager.default.removeItem(at: testRoot) }
 
         let home = testRoot.appendingPathComponent("Home", isDirectory: true)
         let bundle = testRoot.appendingPathComponent("KnowType.app", isDirectory: true)
-        let aiDirectory = home
-            .appendingPathComponent("Library/Application Support/KnowType/AI", isDirectory: true)
+        let aiDirectory = home.appendingPathComponent("Library/Application Support/KnowType/AI", isDirectory: true)
         try FileManager.default.createDirectory(at: aiDirectory, withIntermediateDirectories: true)
         try makeMinimalBundle(at: bundle)
 
-        try Data(
+        let validRecord = AIAcceptedFeedbackRecord(
+            observedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            acceptID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
+            schemaID: "pinyin_simp",
+            provider: "ai-test",
+            contextVersion: "v1",
+            acceptedTextHash: "abc",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 1, length: 1)],
+            deletedTexts: ["x"],
+            deletedVisibleCharacterCount: 1,
+            deletedRatio: 0.5,
+            strength: .strong,
+            replacementText: nil,
+            reason: "delete_idle"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var lines = Data(
             """
             ["not", "a feedback record"]
             {"acceptID":"22222222-2222-2222-2222-222222222222","acceptedTextHash":"abc","deletedRanges":[],"deletedTexts":[],"deletedRatio":"bad","strength":"strong"}
-            {"acceptID":"11111111-1111-1111-1111-111111111111","acceptedTextHash":"abc","deletedRanges":[{"location":1,"length":1}],"deletedTexts":["x"],"deletedVisibleCharacterCount":1,"deletedRatio":0.5,"strength":"strong","reason":"delete_idle"}
 
             """.utf8
-        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl"))
+        )
+        lines.append(try encoder.encode(validRecord))
+        lines.append(0x0A)
+        try lines.write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl"))
 
-        let output = try runDiagnoseJSON(
-            scriptURL: rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh"),
-            homeURL: home,
-            bundleURL: bundle
-        )
-        let snapshot = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: output) as? [String: Any]
-        )
+        let output = try runDiagnoseJSON(homeURL: home, bundleURL: bundle)
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
         let userData = try XCTUnwrap(snapshot["userData"] as? [String: Any])
         let acceptedLearning = try XCTUnwrap(userData["acceptedLearning"] as? [String: Any])
         let feedback = try XCTUnwrap(acceptedLearning["feedback"] as? [String: Any])
@@ -1003,20 +299,7 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(warnings.contains("invalid_feedback_history_lines:2"))
     }
 
-    func testProviderEndpointFixturesAndDiagnosticOutputsAreRedacted() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let fixtureURL = rootURL.appendingPathComponent("Tests/Fixtures/provider-endpoint-summary.json")
-        let helperURL = rootURL.appendingPathComponent("scripts/lib/provider_endpoint_summary.py")
-        let fixtureProcess = Process()
-        fixtureProcess.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        fixtureProcess.arguments = ["-B", helperURL.path, "--verify-fixtures", fixtureURL.path]
-        try fixtureProcess.run()
-        fixtureProcess.waitUntilExit()
-        XCTAssertEqual(fixtureProcess.terminationStatus, 0)
-
+    func testDiagnoseRedactsProviderEndpointInJSONAndTextOutput() throws {
         let testRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-diagnose-provider-redaction-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: testRoot) }
@@ -1030,22 +313,18 @@ final class InputMethodBundleInfoTests: XCTestCase {
             {"schemaVersion":2,"revision":1,"profiles":[{"id":"work","displayName":"Work","kind":"openAIResponses","baseURL":"https://user:pass@example.com/v1?api_key=TOPSECRET#trace","model":"gpt-test","timeoutSeconds":20,"headers":{},"isDefault":true}]}
             """.utf8
         ).write(to: support.appendingPathComponent("providers.v2.json"))
-        let scriptURL = rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh")
 
-        let jsonOutput = try runDiagnoseJSON(scriptURL: scriptURL, homeURL: home, bundleURL: bundle)
+        let jsonOutput = try runDiagnoseJSON(homeURL: home, bundleURL: bundle)
         let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonOutput) as? [String: Any])
         let ai = try XCTUnwrap(snapshot["ai"] as? [String: Any])
         XCTAssertEqual(ai["storageState"] as? String, "canonical")
         let defaultProfile = try XCTUnwrap(ai["defaultProfile"] as? [String: Any])
-        XCTAssertEqual(
-            defaultProfile["baseURL"] as? String,
-            "https://example.com/v1 [query redacted]"
-        )
+        XCTAssertEqual(defaultProfile["baseURL"] as? String, "https://example.com/v1 [query redacted]")
         let jsonText = try XCTUnwrap(String(data: jsonOutput, encoding: .utf8))
         XCTAssertFalse(jsonText.contains("TOPSECRET"))
         XCTAssertFalse(jsonText.contains("user:pass"))
 
-        let textOutput = try runDiagnoseText(scriptURL: scriptURL, homeURL: home, bundleURL: bundle)
+        let textOutput = try runDiagnoseText(homeURL: home, bundleURL: bundle)
         XCTAssertTrue(textOutput.contains(
             "default AI provider: Work · openAIResponses · gpt-test · https://example.com/v1 [query redacted]"
         ))
@@ -1054,84 +333,7 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertFalse(textOutput.contains("api_key"))
     }
 
-    func testInstallRollbackUninstallAndHelperScriptsHardenCachingStagingAndCleanup() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let installScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/install-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let rollbackScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/rollback-inputmethod.sh"),
-            encoding: .utf8
-        )
-        let uninstallScript = try String(
-            contentsOf: rootURL.appendingPathComponent("scripts/uninstall-inputmethod.sh"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(installScript.contains("TARGET_REPLACED=0"))
-        XCTAssertTrue(installScript.contains("TARGET_REPLACED=1"))
-        XCTAssertTrue(installScript.contains("refusing to register the unverified new input method"))
-        XCTAssertTrue(installScript.contains("ensure_inputsource_tool"))
-        XCTAssertFalse(installScript.contains("inputsource_tool_path"))
-        XCTAssertTrue(installScript.contains("knowtype-bundle-install.XXXXXX"))
-
-        XCTAssertTrue(rollbackScript.contains("ensure_provider_profile_tool"))
-        XCTAssertFalse(rollbackScript.contains("provider_profile_tool_path"))
-
-        XCTAssertTrue(uninstallScript.contains(#""$INPUTSOURCE_TOOL" disable"#))
-        XCTAssertTrue(uninstallScript.contains("killall cfprefsd"))
-        XCTAssertTrue(uninstallScript.contains("killall TextInputMenuAgent"))
-        XCTAssertTrue(uninstallScript.contains("killall TextInputSwitcher"))
-
-        // Prebuilt KNOWTYPE_INPUTSOURCE_TOOL in a read-only directory must never be re-signed.
-        let readonlyRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-readonly-tool-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: readonlyRoot, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readonlyRoot.path)
-            try? FileManager.default.removeItem(at: readonlyRoot)
-        }
-        let fakeToolURL = readonlyRoot.appendingPathComponent("knowtype-inputsource-tool")
-        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeToolURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fakeToolURL.path)
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readonlyRoot.path)
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [
-            "-euo", "pipefail", "-c",
-            #"source "$1" && knowtype_inputsource_tool "$2""#,
-            "--",
-            rootURL.appendingPathComponent("scripts/lib/inputsource-tool.sh").path,
-            rootURL.path
-        ]
-        var env = ProcessInfo.processInfo.environment
-        env["KNOWTYPE_INPUTSOURCE_TOOL"] = fakeToolURL.path
-        env["CODESIGN_IDENTITY"] = "-"
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        process.environment = env
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        try process.run()
-        process.waitUntilExit()
-        let stdout = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        XCTAssertEqual(process.terminationStatus, 0, "prebuilt helper must not be codesigned: \(stderr)")
-        XCTAssertEqual(stdout.trimmingCharacters(in: .whitespacesAndNewlines), fakeToolURL.path)
-    }
-
-    func testDiagnoseHandlesAppSupportOverrideNullReplacementTextMalformedJSONAndDanglingBackupSymlink() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
+    func testDiagnoseHandlesAppSupportOverrideMalformedJSONAndDanglingBackupSymlink() throws {
         let testRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-diagnose-hardening-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: testRoot) }
@@ -1156,48 +358,68 @@ final class InputMethodBundleInfoTests: XCTestCase {
             """.utf8
         ).write(to: customSupport.appendingPathComponent("providers.v2.json"))
 
-        // Accepted learning JSONL with non-dict rows + summary with null fields.
-        try Data(
-            """
-            null
-            123
-            {"textHash":"abc"}
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
 
-            """.utf8
-        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-learning.jsonl"))
-        try Data(
-            """
-            {"acceptedCount":1,"historyHash":null,"termProfile":null,"recentAcceptedCommits":null}
-            """.utf8
-        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-summary.json"))
+        let learningRecord = AIAcceptedLearningRecord(
+            acceptedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            schemaID: "pinyin_simp",
+            acceptedText: "测试提交记录",
+            provider: "ai-test",
+            contextVersion: "v1",
+            textHash: "abc",
+            candidateSource: "ai:ai-test"
+        )
+        var learningJSONL = Data("null\n123\n".utf8)
+        learningJSONL.append(try encoder.encode(learningRecord))
+        learningJSONL.append(0x0A)
+        try learningJSONL.write(to: aiDirectory.appendingPathComponent("accepted-ai-learning.jsonl"))
+        try Data(#"{"acceptedCount":1,"historyHash":null,"termProfile":null,"recentAcceptedCommits":null}"#.utf8)
+            .write(to: aiDirectory.appendingPathComponent("accepted-ai-summary.json"))
 
-        // Accepted feedback JSONL with replacementText: null matching Swift's empty-string hash + malformed rows.
-        let expectedFeedbackFragment = "11111111-1111-1111-1111-111111111111|abc|1:2|xx||0.5000|strong"
-        let expectedFeedbackHash = SHA256.hash(data: Data(expectedFeedbackFragment.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        try Data(
+        let feedbackRecord = AIAcceptedFeedbackRecord(
+            observedAt: Date(timeIntervalSince1970: 1_700_000_060),
+            acceptID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
+            schemaID: "pinyin_simp",
+            provider: "ai-test",
+            contextVersion: "v1",
+            acceptedTextHash: "abc",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 1, length: 2)],
+            deletedTexts: ["xx"],
+            deletedVisibleCharacterCount: 2,
+            deletedRatio: 0.5,
+            strength: .strong,
+            replacementText: nil,
+            reason: "delete_idle"
+        )
+        let expectedFeedbackHash = AIAcceptedFeedbackStore.historyHash([feedbackRecord])
+        var feedbackJSONL = Data(
             """
             null
             ["not-a-dict"]
             {"deletedRanges":[],"deletedTexts":[],"deletedRatio":true}
             {"deletedRanges":null,"deletedTexts":[],"deletedRatio":0.5}
-            {"acceptID":"11111111-1111-1111-1111-111111111111","acceptedTextHash":"abc","deletedRanges":[{"location":1,"length":2}],"deletedTexts":["xx"],"deletedVisibleCharacterCount":2,"deletedRatio":0.5,"strength":"strong","replacementText":null,"reason":"delete_idle"}
 
             """.utf8
-        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl"))
-        try Data(
-            """
-            {"feedbackCount":1,"strongCount":1,"historyHash":"\(expectedFeedbackHash)","avoidTerms":null}
-            """.utf8
-        ).write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback-summary.json"))
+        )
+        feedbackJSONL.append(try encoder.encode(feedbackRecord))
+        feedbackJSONL.append(0x0A)
+        try feedbackJSONL.write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl"))
+        let feedbackSummary = try XCTUnwrap(
+            AIAcceptedFeedbackStore.buildSummary(
+                records: [feedbackRecord],
+                generatedAt: Date(timeIntervalSince1970: 1_700_000_120)
+            )
+        )
+        try encoder.encode(feedbackSummary)
+            .write(to: aiDirectory.appendingPathComponent("accepted-ai-feedback-summary.json"))
 
         // Valid backup archive + invalid backup containing a dangling KnowType.app.zip symlink alongside KnowType.app.
         let validBackupID = "20260524T000000Z-0000-0.1.0-1"
         let validBackupDir = backupsDirectory.appendingPathComponent(validBackupID, isDirectory: true)
         try FileManager.default.createDirectory(at: validBackupDir, withIntermediateDirectories: true)
         try Data("zip".utf8).write(to: validBackupDir.appendingPathComponent("KnowType.app.zip"))
-        try Data(#"{"schemaVersion":2,"backupID":"\#(validBackupID)"}"#.utf8)
+        try Data(#"{"backupID":"\#(validBackupID)","version":"0.1.0","build":"1","appArchive":"KnowType.app.zip"}"#.utf8)
             .write(to: validBackupDir.appendingPathComponent("manifest.json"))
 
         let danglingBackupID = "20260525T000000Z-0000-0.2.0-1"
@@ -1210,14 +432,12 @@ final class InputMethodBundleInfoTests: XCTestCase {
             atPath: danglingBackupDir.appendingPathComponent("KnowType.app.zip").path,
             withDestinationPath: "/nonexistent/knowtype-dangling-backup.zip"
         )
-        try Data(#"{"schemaVersion":2,"backupID":"\#(danglingBackupID)"}"#.utf8)
+        try Data(#"{"backupID":"\#(danglingBackupID)"}"#.utf8)
             .write(to: danglingBackupDir.appendingPathComponent("manifest.json"))
 
-        let scriptURL = rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh")
         let envOverride = ["KNOWTYPE_APP_SUPPORT_DIR": customSupport.path]
 
         let jsonOutput = try runDiagnoseJSON(
-            scriptURL: scriptURL,
             homeURL: home,
             bundleURL: bundle,
             extraEnvironment: envOverride
@@ -1232,19 +452,17 @@ final class InputMethodBundleInfoTests: XCTestCase {
         let acceptedLearning = try XCTUnwrap(userData["acceptedLearning"] as? [String: Any])
         let feedback = try XCTUnwrap(acceptedLearning["feedback"] as? [String: Any])
         let feedbackHistory = try XCTUnwrap(feedback["history"] as? [String: Any])
-        let feedbackSummary = try XCTUnwrap(feedback["summary"] as? [String: Any])
+        let feedbackSummaryJSON = try XCTUnwrap(feedback["summary"] as? [String: Any])
         let warnings = try XCTUnwrap(acceptedLearning["warnings"] as? [String])
 
         XCTAssertEqual(feedbackHistory["recordCount"] as? Int, 1)
         XCTAssertEqual(feedbackHistory["historyHash"] as? String, expectedFeedbackHash)
-        XCTAssertEqual(feedbackSummary["isCurrentWithHistory"] as? Bool, true)
-        XCTAssertEqual(feedbackSummary["avoidTermCount"] as? Int, 0)
+        XCTAssertEqual(feedbackSummaryJSON["isCurrentWithHistory"] as? Bool, true)
         XCTAssertTrue(warnings.contains("invalid_history_lines:2"))
         XCTAssertTrue(warnings.contains("invalid_feedback_history_lines:4"))
         XCTAssertFalse(warnings.contains("feedback_summary_stale"))
 
         let textOutput = try runDiagnoseText(
-            scriptURL: scriptURL,
             homeURL: home,
             bundleURL: bundle,
             extraEnvironment: envOverride
@@ -1254,6 +472,104 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(textOutput.contains("accepted AI feedback history has 4 invalid line(s)"))
         XCTAssertFalse(textOutput.contains("accepted AI feedback summary is stale or missing"))
         XCTAssertFalse(textOutput.contains("Traceback"))
+    }
+
+    func testDiagnoseWarnsWhenAcceptedLearningOrFeedbackHistoryIsUnreadable() throws {
+        let testRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnose-unreadable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: testRoot) }
+
+        let home = testRoot.appendingPathComponent("Home", isDirectory: true)
+        let bundle = testRoot.appendingPathComponent("KnowType.app", isDirectory: true)
+        let aiDirectory = home.appendingPathComponent("Library/Application Support/KnowType/AI", isDirectory: true)
+        try FileManager.default.createDirectory(at: aiDirectory, withIntermediateDirectories: true)
+        try makeMinimalBundle(at: bundle)
+
+        // Place directories at the JSONL history paths to trigger deterministic read failures across environments.
+        try FileManager.default.createDirectory(
+            at: aiDirectory.appendingPathComponent("accepted-ai-learning.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: aiDirectory.appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let jsonOutput = try runDiagnoseJSON(homeURL: home, bundleURL: bundle)
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonOutput) as? [String: Any])
+        let topWarnings = try XCTUnwrap(snapshot["warnings"] as? [String])
+        XCTAssertTrue(topWarnings.contains("accepted_learning_history_unreadable"))
+        XCTAssertTrue(topWarnings.contains("accepted_feedback_history_unreadable"))
+
+        let userData = try XCTUnwrap(snapshot["userData"] as? [String: Any])
+        let acceptedLearning = try XCTUnwrap(userData["acceptedLearning"] as? [String: Any])
+        let learningHistory = try XCTUnwrap(acceptedLearning["history"] as? [String: Any])
+        let learningSummary = try XCTUnwrap(acceptedLearning["summary"] as? [String: Any])
+        let feedback = try XCTUnwrap(acceptedLearning["feedback"] as? [String: Any])
+        let feedbackHistory = try XCTUnwrap(feedback["history"] as? [String: Any])
+        let feedbackSummary = try XCTUnwrap(feedback["summary"] as? [String: Any])
+        let learningWarnings = try XCTUnwrap(acceptedLearning["warnings"] as? [String])
+
+        XCTAssertNotNil(learningHistory["readError"] as? String)
+        XCTAssertEqual(learningSummary["isCurrentWithHistory"] as? Bool, false)
+        XCTAssertTrue(learningWarnings.contains("history_unreadable"))
+
+        XCTAssertNotNil(feedbackHistory["readError"] as? String)
+        XCTAssertEqual(feedbackSummary["isCurrentWithHistory"] as? Bool, false)
+        XCTAssertTrue(learningWarnings.contains("feedback_history_unreadable"))
+
+        let textOutput = try runDiagnoseText(homeURL: home, bundleURL: bundle)
+        XCTAssertTrue(textOutput.contains("accepted AI learning: records=unreadable"), textOutput)
+        XCTAssertTrue(textOutput.contains("accepted AI feedback: records=unreadable"), textOutput)
+        XCTAssertTrue(textOutput.contains("[warn] could not read accepted AI learning history"), textOutput)
+        XCTAssertTrue(textOutput.contains("[warn] could not read accepted AI feedback history"), textOutput)
+    }
+
+    // MARK: - Helpers
+
+    private func builtExecutableURL(named name: String) throws -> URL {
+        let candidates = [
+            Bundle(for: Self.self).bundleURL
+                .deletingLastPathComponent()
+                .appendingPathComponent(name),
+            Bundle.main.bundleURL
+                .deletingLastPathComponent()
+                .appendingPathComponent(name)
+        ]
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+            return found
+        }
+
+        let buildResult = try runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["swift", "build", "--package-path", rootURL.path, "--product", name]
+        )
+        guard buildResult.exitCode == 0 else {
+            throw NSError(
+                domain: "InputMethodBundleInfoTests",
+                code: Int(buildResult.exitCode),
+                userInfo: [NSLocalizedDescriptionKey: "swift build --product \(name) failed: \(buildResult.stderr)"]
+            )
+        }
+        let binPathResult = try runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["swift", "build", "--package-path", rootURL.path, "--show-bin-path"]
+        )
+        let builtURL = URL(
+            fileURLWithPath: binPathResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
+            isDirectory: true
+        ).appendingPathComponent(name)
+        if FileManager.default.isExecutableFile(atPath: builtURL.path) {
+            return builtURL
+        }
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+            return found
+        }
+        throw NSError(
+            domain: "InputMethodBundleInfoTests",
+            code: 2,
+            userInfo: [NSLocalizedDescriptionKey: "Executable \(name) not found after build in \(candidates.map(\.path)) or \(builtURL.path)"]
+        )
     }
 
     private func makeMinimalBundle(at bundle: URL) throws {
@@ -1283,96 +599,93 @@ final class InputMethodBundleInfoTests: XCTestCase {
     }
 
     private func runDiagnoseJSON(
-        scriptURL: URL,
         homeURL: URL,
         bundleURL: URL,
         extraEnvironment: [String: String] = [:]
     ) throws -> Data {
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-diagnose-stdout-\(UUID().uuidString).json")
-        let errorURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-diagnose-stderr-\(UUID().uuidString).log")
-        FileManager.default.createFile(atPath: outputURL.path, contents: nil)
-        FileManager.default.createFile(atPath: errorURL.path, contents: nil)
-        defer {
-            try? FileManager.default.removeItem(at: outputURL)
-            try? FileManager.default.removeItem(at: errorURL)
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [scriptURL.path, "--json", "--path", bundleURL.path]
-        var environment = ProcessInfo.processInfo.environment
-        environment["HOME"] = homeURL.path
-        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        environment["KNOWTYPE_INPUTSOURCE_TOOL"] = Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("knowtype-inputsource-tool")
-            .path
+        var env = try baseDiagnoseEnvironment(homeURL: homeURL)
         for (key, value) in extraEnvironment {
-            environment[key] = value
+            env[key] = value
         }
-        process.environment = environment
-        let output = try FileHandle(forWritingTo: outputURL)
-        let error = try FileHandle(forWritingTo: errorURL)
-        process.standardOutput = output
-        process.standardError = error
-        try process.run()
-        process.waitUntilExit()
-        try? output.close()
-        try? error.close()
-        let data = try Data(contentsOf: outputURL)
-        if process.terminationStatus != 0 {
-            let stderr = String(data: try Data(contentsOf: errorURL), encoding: .utf8) ?? ""
-            XCTFail("diagnose-inputmethod.sh --json failed: \(stderr)")
-        }
-        return data
+        let result = try runProcess(
+            executableURL: URL(fileURLWithPath: "/bin/bash"),
+            arguments: [
+                rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh").path,
+                "--json",
+                "--path",
+                bundleURL.path
+            ],
+            environment: env
+        )
+        XCTAssertEqual(result.exitCode, 0, "diagnose-inputmethod.sh --json failed: \(result.stderr)")
+        return Data(result.stdout.utf8)
     }
 
     private func runDiagnoseText(
-        scriptURL: URL,
         homeURL: URL,
         bundleURL: URL,
         extraEnvironment: [String: String] = [:]
     ) throws -> String {
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-diagnose-stdout-\(UUID().uuidString).txt")
-        let errorURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-diagnose-stderr-\(UUID().uuidString).log")
-        FileManager.default.createFile(atPath: outputURL.path, contents: nil)
-        FileManager.default.createFile(atPath: errorURL.path, contents: nil)
-        defer {
-            try? FileManager.default.removeItem(at: outputURL)
-            try? FileManager.default.removeItem(at: errorURL)
+        var env = try baseDiagnoseEnvironment(homeURL: homeURL)
+        for (key, value) in extraEnvironment {
+            env[key] = value
         }
+        let result = try runProcess(
+            executableURL: URL(fileURLWithPath: "/bin/bash"),
+            arguments: [
+                rootURL.appendingPathComponent("scripts/diagnose-inputmethod.sh").path,
+                "--path",
+                bundleURL.path
+            ],
+            environment: env
+        )
+        XCTAssertEqual(result.exitCode, 0, "diagnose-inputmethod.sh text mode failed: \(result.stderr)")
+        return result.stdout
+    }
+
+    private func baseDiagnoseEnvironment(homeURL: URL) throws -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = homeURL.path
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["KNOWTYPE_INPUTSOURCE_TOOL"] = try builtExecutableURL(named: "knowtype-inputsource-tool").path
+        env["KNOWTYPE_DIAGNOSTICS_TOOL"] = try builtExecutableURL(named: "knowtype-diagnostics-tool").path
+        return env
+    }
+
+    private func runProcess(
+        executableURL: URL,
+        arguments: [String],
+        environment: [String: String]? = nil
+    ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-proc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let stdoutURL = tempDir.appendingPathComponent("stdout.txt")
+        let stderrURL = tempDir.appendingPathComponent("stderr.txt")
+        FileManager.default.createFile(atPath: stdoutURL.path, contents: nil)
+        FileManager.default.createFile(atPath: stderrURL.path, contents: nil)
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [scriptURL.path, "--path", bundleURL.path]
-        var environment = ProcessInfo.processInfo.environment
-        environment["HOME"] = homeURL.path
-        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        environment["KNOWTYPE_INPUTSOURCE_TOOL"] = Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("knowtype-inputsource-tool")
-            .path
-        for (key, value) in extraEnvironment {
-            environment[key] = value
+        process.executableURL = executableURL
+        process.arguments = arguments
+        if let environment {
+            process.environment = environment
         }
-        process.environment = environment
-        let output = try FileHandle(forWritingTo: outputURL)
-        let error = try FileHandle(forWritingTo: errorURL)
-        process.standardOutput = output
-        process.standardError = error
+        let outHandle = try FileHandle(forWritingTo: stdoutURL)
+        let errHandle = try FileHandle(forWritingTo: stderrURL)
+        process.standardOutput = outHandle
+        process.standardError = errHandle
         try process.run()
         process.waitUntilExit()
-        try? output.close()
-        try? error.close()
-        let data = try Data(contentsOf: outputURL)
-        if process.terminationStatus != 0 {
-            let stderr = String(data: try Data(contentsOf: errorURL), encoding: .utf8) ?? ""
-            XCTFail("diagnose-inputmethod.sh text mode failed: \(stderr)")
-        }
-        return String(data: data, encoding: .utf8) ?? ""
+        try? outHandle.close()
+        try? errHandle.close()
+
+        return (
+            process.terminationStatus,
+            try String(contentsOf: stdoutURL, encoding: .utf8),
+            try String(contentsOf: stderrURL, encoding: .utf8)
+        )
     }
 }

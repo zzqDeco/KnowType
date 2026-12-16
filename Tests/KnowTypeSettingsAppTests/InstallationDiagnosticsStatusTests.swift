@@ -90,7 +90,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
                 "avoidTerms": ["冗长表达"],
                 "styleAdjustments": ["Prefer shorter AI continuations when context is ambiguous."],
                 "replacementPatterns": [
-                    ["deleted": "冗长表达", "replacement": "简洁说法"]
+                    "冗长表达 -> 简洁说法"
                 ],
                 "sourceSummary": ["accepted-ai-feedback-summary: records=1 strong=1 history=\(String(acceptedFeedbackHash.prefix(8)))"]
             ],
@@ -259,6 +259,37 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
 
         XCTAssertEqual(status.bundleStatus, .missing)
         XCTAssertEqual(value("Summary 状态", in: status.acceptedLearningRows), "过期")
+    }
+
+    func testUnreadableAcceptedLearningAndFeedbackHistoriesAreReportedAsUnreadable() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-unreadable-history-status-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
+        let aiDir = support.appendingPathComponent("AI", isDirectory: true)
+        try FileManager.default.createDirectory(at: aiDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: aiDir.appendingPathComponent("accepted-ai-learning.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: aiDir.appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let status = InstallationDiagnosticsStatus(
+            applicationSupportURL: support,
+            homeDirectoryURL: home,
+            inputMethodBundleURL: root.appendingPathComponent("KnowType.app", isDirectory: true)
+        )
+
+        XCTAssertEqual(value("接受记录数", in: status.acceptedLearningRows), "无法读取")
+        XCTAssertEqual(value("Summary 状态", in: status.acceptedLearningRows), "无法读取")
+        XCTAssertEqual(value("反馈记录数", in: status.acceptedFeedbackRows), "无法读取")
+        XCTAssertEqual(value("Feedback Summary", in: status.acceptedFeedbackRows), "无法读取")
     }
 
     func testProviderDiagnosticSummaryRemovesUserInfoQueryAndFragment() throws {

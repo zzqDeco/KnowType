@@ -28,20 +28,6 @@ while (($# > 0)); do
   esac
 done
 
-coordinator_source="$ROOT_DIR/Sources/KnowTypeInputMethod/InputControllerCoordinator.swift"
-if grep -q 'SessionSuggestionPipeline\.localSuggestions' "$coordinator_source"; then
-  echo "error: retired local suggestion pipeline is still referenced by InputControllerCoordinator" >&2
-  exit 1
-fi
-if grep -q '\.segmentCandidates(' "$coordinator_source"; then
-  echo "error: retired segment candidate path is still referenced by InputControllerCoordinator" >&2
-  exit 1
-fi
-if grep -q 'lexiconRuntime\.makeEngine' "$coordinator_source"; then
-  echo "error: retired local lexicon rebuild is still referenced by InputControllerCoordinator" >&2
-  exit 1
-fi
-
 swift build \
   --package-path "$ROOT_DIR" \
   --configuration release \
@@ -60,8 +46,9 @@ if ! test_list="$(
   swift test list \
     --package-path "$ROOT_DIR" \
     --configuration release \
-    --skip-build
+    --skip-build 2>&1
 )"; then
+  printf '%s\n' "$test_list" >&2
   echo "error: failed to enumerate tests before running strict input perf selector $perf_test_selector" >&2
   exit 1
 fi

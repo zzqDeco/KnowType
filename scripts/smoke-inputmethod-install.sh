@@ -123,110 +123,12 @@ while IFS= read -r script_path; do
   bash -n "$script_path"
 done < <(find "$ROOT_DIR/scripts" -type f -name '*.sh' | sort)
 
-install_script_contents="$(cat "$ROOT_DIR/scripts/install-inputmethod.sh")"
-rollback_script_contents="$(cat "$ROOT_DIR/scripts/rollback-inputmethod.sh")"
-uninstall_script_contents="$(cat "$ROOT_DIR/scripts/uninstall-inputmethod.sh")"
-diagnose_script_contents="$(cat "$ROOT_DIR/scripts/diagnose-inputmethod.sh")"
-repair_script_contents="$(cat "$ROOT_DIR/scripts/repair-inputmethod-selection.sh")"
-select_script_contents="$(cat "$ROOT_DIR/scripts/select-inputmethod.sh")"
-install_lib_contents="$(cat "$ROOT_DIR/scripts/lib/inputmethod-installation.sh")"
-
-assert_contains "$install_script_contents" "purge_legacy_best_effort" "install script"
-assert_contains "$install_script_contents" "bootstrap_input_source_best_effort" "install script"
-assert_contains "$install_script_contents" '"$tool" purge-legacy' "install script"
-assert_contains "$install_script_contents" '"$tool" bootstrap' "install script"
-assert_contains "$install_script_contents" "launching the input method host" "install script"
-assert_contains "$install_script_contents" "process shutdown can flush Rime user data" "install script"
-assert_contains "$install_script_contents" "knowtype_input_method_host_is_running" "install script"
-assert_contains "$install_script_contents" "knowtype_replace_local_inputmethod_bundle_atomically" "install script"
-assert_contains "$install_script_contents" "knowtype_remove_stale_preferencepane_if_safe" "install script"
-assert_not_contains "$install_script_contents" "--with-prefpane" "install script"
-assert_not_contains "$install_script_contents" "com.apple.systempreferences" "install script"
-assert_not_contains "$install_script_contents" '"$INSTALLED_EXECUTABLE" --knowtype-install-activate' "install script"
-assert_not_contains "$install_script_contents" '"$INSTALLED_EXECUTABLE" --knowtype-purge-legacy' "install script"
-assert_not_contains "$install_script_contents" "killall KnowTypeInputMethodApp" "install script"
-assert_not_contains "$install_script_contents" "pgrep -x KnowTypeInputMethodApp" "install script"
-assert_not_contains "$install_script_contents" 'open -g "$TARGET_PATH"' "install script"
-assert_contains "$install_script_contents" '--version "$LOCAL_SHORT_VERSION" --build "$LOCAL_BUILD_VERSION"' "install script"
-assert_contains "$install_script_contents" 'knowtype_validate_install_backup_for_restore "$BACKUP_DIR"' "install script"
-assert_contains "$install_script_contents" 'stop_provider_profile_writer_hosts' "install script"
-assert_contains "$install_script_contents" '"$provider_tool" migrate-provider-profiles' "install script"
-assert_contains "$install_script_contents" '"$provider_tool" rollback-provider-profile-migration' "install script"
-assert_contains "$install_script_contents" '"$provider_tool" downgrade-provider-profiles' "install script"
-assert_not_contains "$install_script_contents" 'KnowTypeInputMethodApp" --knowtype-migrate-provider-profiles' "install script"
-assert_contains "$install_script_contents" 'provider_storage_generation_for_bundle' "install script"
-assert_contains "$install_script_contents" 'prepare_provider_storage_for_source_bundle' "install script"
-assert_contains "$install_script_contents" 'SOURCE_PROVIDER_STORAGE_GENERATION' "install script"
-assert_contains "$install_script_contents" 'skipped-pre-v2' "install script"
-assert_not_contains "$install_script_contents" 'restore_provider_storage_snapshot' "install script"
-assert_contains "$install_script_contents" 'rollback_provider_storage_after_failed_install' "install script"
-assert_contains "$install_script_contents" 'prepare_source_artifacts
-
-quiesce_before_replace' "install script builds before quiescing"
-assert_contains "$install_script_contents" 'migrate_provider_profiles
-
-launchservices_cleanup_output="$(knowtype_unregister_launchservices_records_except' "install script"
-
-assert_contains "$rollback_script_contents" "purge_args=(" "rollback script"
-assert_contains "$rollback_script_contents" "bootstrap_args=(" "rollback script"
-assert_contains "$rollback_script_contents" '"$inputsource_tool" "${purge_args[@]}"' "rollback script"
-assert_contains "$rollback_script_contents" '"$inputsource_tool" "${bootstrap_args[@]}"' "rollback script"
-assert_contains "$rollback_script_contents" "knowtype_stop_input_method_host" "rollback script"
-assert_contains "$rollback_script_contents" "knowtype_input_method_host_is_running" "rollback script"
-assert_not_contains "$rollback_script_contents" "com.apple.systempreferences" "rollback script"
-assert_not_contains "$rollback_script_contents" "KnowType.prefPane" "rollback script"
-assert_not_contains "$rollback_script_contents" 'KnowTypeInputMethodApp" --knowtype-purge-legacy' "rollback script"
-assert_not_contains "$rollback_script_contents" "killall KnowTypeInputMethodApp" "rollback script"
-assert_not_contains "$rollback_script_contents" "pgrep -x KnowTypeInputMethodApp" "rollback script"
-assert_not_contains "$rollback_script_contents" 'open -g "$target_path"' "rollback script"
-assert_contains "$rollback_script_contents" 'knowtype_validate_install_backup_for_restore "$backup_dir"' "rollback script"
-assert_contains "$rollback_script_contents" '"$provider_tool" downgrade-provider-profiles' "rollback script"
-assert_contains "$rollback_script_contents" '"$provider_tool" migrate-provider-profiles' "rollback script"
-assert_not_contains "$rollback_script_contents" 'KnowTypeInputMethodApp" --knowtype-downgrade-provider-profiles' "rollback script"
-assert_contains "$rollback_script_contents" 'prepare_provider_storage_for_restored_app' "rollback script"
-assert_contains "$rollback_script_contents" 'provider_storage_generation_for_bundle' "rollback script"
-
-assert_contains "$uninstall_script_contents" 'knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" "$DRY_RUN"' "uninstall script"
-assert_not_contains "$uninstall_script_contents" 'rm -rf -- "$PREFPANE_TARGET_PATH"' "uninstall script"
-assert_not_contains "$uninstall_script_contents" "com.apple.systempreferences" "uninstall script"
-
-assert_contains "$diagnose_script_contents" "knowtype_input_method_host_is_running" "diagnose script"
-assert_contains "$diagnose_script_contents" "knowtype_launchservices_paths_for_identity" "diagnose script"
-assert_not_contains "$diagnose_script_contents" "pgrep -x KnowTypeInputMethodApp" "diagnose script"
-assert_not_contains "$diagnose_script_contents" "com.apple.systemsettings.menucache" "diagnose script"
-assert_not_contains "$diagnose_script_contents" "bundle.load()" "diagnose script"
-
-assert_contains "$install_lib_contents" "ps -axo command=" "install lib"
-assert_contains "$install_lib_contents" '*/KnowTypeInputMethodApp\ *' "install lib"
-assert_contains "$install_lib_contents" "knowtype_inputsource_tool" "install lib"
-assert_not_contains "$install_lib_contents" "inputsource_tool_path" "install lib"
-assert_not_contains "$install_lib_contents" "com.apple.systemsettings.menucache" "install lib"
-assert_not_contains "$install_lib_contents" "seq 0 9999" "install lib"
-assert_not_contains "$install_lib_contents" "KNOWTYPE_TEST_CORRUPT_STAGED_PREFPANE" "install lib"
-
-assert_contains "$repair_script_contents" '"$INPUTSOURCE_TOOL" purge-legacy' "repair script"
-assert_contains "$repair_script_contents" '"$INPUTSOURCE_TOOL" "${bootstrap_args[@]}"' "repair script"
-assert_contains "$repair_script_contents" '"$INPUTSOURCE_TOOL" select' "repair script"
-assert_not_contains "$repair_script_contents" '"$BUNDLE_EXECUTABLE" --knowtype-register-input-source' "repair script"
-assert_not_contains "$repair_script_contents" '"$BUNDLE_EXECUTABLE" --knowtype-select-input-source' "repair script"
-assert_not_contains "$repair_script_contents" '"$BUNDLE_EXECUTABLE" --knowtype-install-activate' "repair script"
-assert_not_contains "$repair_script_contents" '"$BUNDLE_EXECUTABLE" --knowtype-purge-legacy' "repair script"
-assert_not_contains "$repair_script_contents" "killall KnowTypeInputMethodApp" "repair script"
-assert_not_contains "$repair_script_contents" 'open -g "$BUNDLE_PATH"' "repair script"
-
-assert_contains "$select_script_contents" 'knowtype_inputsource_tool "$ROOT_DIR"' "select script"
-assert_contains "$select_script_contents" '"$INPUTSOURCE_TOOL" "${bootstrap_args[@]}"' "select script"
-assert_contains "$select_script_contents" 'select.current=$KNOWTYPE_ACTIVE_INPUT_MODE_ID' "select script"
-assert_not_contains "$select_script_contents" 'KnowTypeInputMethodApp" --knowtype-register-input-source' "select script"
-assert_not_contains "$select_script_contents" 'KnowTypeInputMethodApp" --knowtype-select-input-source' "select script"
-
 help_scripts=(
   "$ROOT_DIR/scripts/accept-inputmethod-local.sh"
   "$ROOT_DIR/scripts/build-inputmethod-bundle.sh"
   "$ROOT_DIR/scripts/create-local-system-policy-profile.sh"
   "$ROOT_DIR/scripts/diagnose-inputmethod.sh"
   "$ROOT_DIR/scripts/install-inputmethod.sh"
-  "$ROOT_DIR/scripts/install-lexicon-pack.sh"
   "$ROOT_DIR/scripts/package-dmg.sh"
   "$ROOT_DIR/scripts/package-release.sh"
   "$ROOT_DIR/scripts/perf-input-hotpath.sh"
@@ -243,6 +145,9 @@ done
 source "$ROOT_DIR/scripts/lib/inputsource-tool.sh"
 declare -F knowtype_inputsource_tool >/dev/null ||
   die "scripts/lib/inputsource-tool.sh did not load knowtype_inputsource_tool"
+source "$ROOT_DIR/scripts/lib/diagnostics-tool.sh"
+declare -F knowtype_diagnostics_tool >/dev/null ||
+  die "scripts/lib/diagnostics-tool.sh did not load knowtype_diagnostics_tool"
 source "$ROOT_DIR/scripts/lib/inputmethod-installation.sh"
 declare -F knowtype_find_local_inputmethod_bundle_paths >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load duplicate discovery helpers"
@@ -347,7 +252,6 @@ assert_file "$bundle_path/Contents/Info.plist"
 assert_file "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp"
 [[ -x "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp" ]] ||
   die "input-method executable is not executable"
-assert_dir "$bundle_path/Contents/Resources/KnowType_KnowTypeCore.bundle"
 assert_dir "$bundle_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
 [[ ! -e "$bundle_path/Contents/Resources/KnowType_KnowTypeInputMethodTests.bundle" ]] ||
   die "unexpected SwiftPM test resource bundle packaged in KnowType.app: KnowType_KnowTypeInputMethodTests.bundle"
@@ -407,7 +311,9 @@ cp -R "$bundle_path" "$fake_input_dir/KnowType.app"
 migration_support_dir="$install_state_tmp/provider-migration"
 mkdir -p "$migration_support_dir"
 provider_tool_path="$(CONFIGURATION=debug knowtype_inputsource_tool "$ROOT_DIR")"
+diagnostics_tool_path="$(CONFIGURATION=debug knowtype_diagnostics_tool "$ROOT_DIR" "$ROOT_DIR/scripts")"
 export KNOWTYPE_INPUTSOURCE_TOOL="$provider_tool_path"
+export KNOWTYPE_DIAGNOSTICS_TOOL="$diagnostics_tool_path"
 legacy_provider_fixture='{"schemaVersion":1,"profiles":[]}'
 printf '%s\n' "$legacy_provider_fixture" >"$migration_support_dir/providers.json"
 migration_output="$({
@@ -807,9 +713,20 @@ diagnose_json_output="$(
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --strict --json --path "$fake_input_dir/KnowType.app"
 )"
-assert_contains "$diagnose_json_output" '"schemaVersion": 1' "diagnostics json output"
-assert_contains "$diagnose_json_output" '"backups"' "diagnostics json output"
-assert_not_contains "$diagnose_json_output" '"preferencePane"' "diagnostics json output"
+python3 - "$diagnose_json_output" <<'PY'
+import json
+import sys
+
+payload = json.loads(sys.argv[1])
+if payload.get("schemaVersion") != 1:
+    raise SystemExit(f"expected schemaVersion 1, got {payload.get('schemaVersion')!r}")
+if "backups" not in payload:
+    raise SystemExit("diagnostics json output missing 'backups'")
+if "preferencePane" in payload:
+    raise SystemExit("diagnostics json output unexpectedly contained 'preferencePane'")
+if payload.get("failures"):
+    raise SystemExit(f"diagnostics json output reported unexpected failures: {payload['failures']!r}")
+PY
 
 if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --strict --json --path "$install_state_tmp/Missing.app" >/dev/null 2>&1; then

@@ -322,11 +322,6 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
             ("beginTextCompositionIfNeeded", { _ = $0.beginTextCompositionIfNeeded() }),
             ("appendText", { _ = $0.appendText("a") }),
             ("deleteBackward", { _ = $0.deleteBackward() }),
-            ("applySegmentCandidate", {
-                _ = $0.applySegmentCandidate(
-                    CorrectionCandidate(text: "你", source: "test", confidence: 1, correctionLevel: .contextual)
-                )
-            }),
             ("syncRawInputFromNativeSnapshot", {
                 _ = $0.syncRawInputFromNativeSnapshot(ConversionEngineSnapshot(rawInput: "ni", preedit: "ni"))
             }),

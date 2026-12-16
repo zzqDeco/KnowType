@@ -9,7 +9,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     public static let adaptiveCandidatePageSize = 6
     public static let maximumCandidatePageSize = 9
 
-    public var inputScheme: TraditionalInputEngine.Scheme
     public var candidatePageSize: Int {
         didSet {
             let clamped = Self.clampedCandidatePageSize(candidatePageSize)
@@ -32,7 +31,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case inputScheme
         case candidatePageSize
         case candidateLayoutMode
         case cloudContinuationEnabled
@@ -42,7 +40,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     }
 
     public init(
-        inputScheme: TraditionalInputEngine.Scheme = .fullPinyin,
         candidatePageSize: Int = InputMethodRuntimePreferences.adaptiveCandidatePageSize,
         candidateLayoutMode: CandidatePanelLayoutMode = .adaptive,
         cloudContinuationEnabled: Bool = true,
@@ -50,7 +47,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
         continuationLengthLevel: ContinuationLengthLevel = .medium,
         maxContinuationCandidates: Int = 6
     ) {
-        self.inputScheme = inputScheme
         self.candidatePageSize = Self.clampedCandidatePageSize(candidatePageSize)
         self.candidateLayoutMode = candidateLayoutMode
         self.cloudContinuationEnabled = cloudContinuationEnabled
@@ -62,8 +58,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let standard = Self.standard
-        let inputScheme = try container.decodeIfPresent(TraditionalInputEngine.Scheme.self, forKey: .inputScheme)
-            ?? standard.inputScheme
         let candidatePageSize = try container.decodeIfPresent(Int.self, forKey: .candidatePageSize)
             ?? standard.candidatePageSize
         let candidateLayoutMode = try container.decodeIfPresent(CandidatePanelLayoutMode.self, forKey: .candidateLayoutMode)
@@ -77,7 +71,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
         let maxContinuationCandidates = try container.decodeIfPresent(Int.self, forKey: .maxContinuationCandidates)
             ?? standard.maxContinuationCandidates
         self.init(
-            inputScheme: inputScheme,
             candidatePageSize: candidatePageSize,
             candidateLayoutMode: candidateLayoutMode,
             cloudContinuationEnabled: cloudContinuationEnabled,
@@ -114,7 +107,6 @@ public protocol InputMethodRuntimePreferenceStore: Sendable {
 
 public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimePreferenceStore, @unchecked Sendable {
     private enum Key {
-        static let inputScheme = "runtime.input.scheme"
         static let candidatePageSize = "runtime.candidates.pageSize"
         static let candidateLayoutMode = "runtime.candidates.layoutMode"
         static let cloudContinuationEnabled = "runtime.ai.cloudContinuationEnabled"
@@ -138,7 +130,6 @@ public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimeP
     public func loadPreferences() -> InputMethodRuntimePreferences {
         let standard = InputMethodRuntimePreferences.standard
         return InputMethodRuntimePreferences(
-            inputScheme: stringValue(forKey: Key.inputScheme).flatMap(TraditionalInputEngine.Scheme.init(rawValue:)) ?? standard.inputScheme,
             candidatePageSize: intValue(forKey: Key.candidatePageSize) ?? standard.candidatePageSize,
             candidateLayoutMode: stringValue(forKey: Key.candidateLayoutMode).flatMap(CandidatePanelLayoutMode.init(rawValue:)) ?? standard.candidateLayoutMode,
             cloudContinuationEnabled: boolValue(forKey: Key.cloudContinuationEnabled) ?? standard.cloudContinuationEnabled,
@@ -149,7 +140,6 @@ public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimeP
     }
 
     public func savePreferences(_ preferences: InputMethodRuntimePreferences) throws {
-        defaults.set(preferences.inputScheme.rawValue, forKey: Key.inputScheme)
         defaults.set(preferences.candidatePageSize, forKey: Key.candidatePageSize)
         defaults.set(preferences.candidateLayoutMode.rawValue, forKey: Key.candidateLayoutMode)
         defaults.set(preferences.cloudContinuationEnabled, forKey: Key.cloudContinuationEnabled)

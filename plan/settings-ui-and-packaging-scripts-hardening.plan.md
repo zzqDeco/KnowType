@@ -1,5 +1,7 @@
 # Settings UI Performance/Keychain Safety, PreferencePane Compatibility, and Packaging Script Hardening
 
+Status: Delivered
+
 Part of Issue #239 (tracks Issue #244).
 
 ## Delivered Behavior
@@ -79,7 +81,7 @@ Part of Issue #239 (tracks Issue #244).
 - [ProviderProfilesView.plan.md](../doc/src/Sources/KnowTypeSettingsUI/ProviderProfilesView.plan.md)
 - [ProviderProfilesViewModel.plan.md](../doc/src/Sources/KnowTypeSettingsUI/ProviderProfilesViewModel.plan.md)
 - [ProviderProfileEditingPolicy.plan.md](../doc/src/Sources/KnowTypeSettingsUI/ProviderProfileEditingPolicy.plan.md)
-- [LexiconSettingsViewModel.plan.md](../doc/src/Sources/KnowTypeSettingsUI/LexiconSettingsViewModel.plan.md)
+- `LexiconSettingsViewModel.plan.md` (retired)
 - `KnowTypePreferencePane.plan.md` (retired)
 - [build-inputmethod-bundle.plan.md](../doc/src/scripts/build-inputmethod-bundle.plan.md)
 - `build-preference-pane.plan.md` (retired)

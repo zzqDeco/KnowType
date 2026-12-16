@@ -7,8 +7,9 @@ the local input-method bundle.
 
 ## Boundaries
 
-- Suggestion generation belongs to `SessionSuggestionPipeline`.
-- Product correction and privacy rules stay in `KnowTypeCore`.
+- Rime conversion and AI recommendation orchestration stay in
+  `InputControllerCoordinator` and its child runtimes.
+- Product continuation and privacy rules stay in `KnowTypeCore`.
 - Concrete IMK callback handling stays in `InputController` and
   `InputControllerCoordinator`.
 

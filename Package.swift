@@ -18,17 +18,14 @@ let package = Package(
         .executable(name: "KnowTypeSettingsApp", targets: ["KnowTypeSettingsApp"]),
         .executable(name: "KnowTypeInputMethodApp", targets: ["KnowTypeInputMethodApp"]),
         .executable(name: "knowtype-inputsource-tool", targets: ["KnowTypeInputSourceTool"]),
-        .executable(name: "knowtype-lexicon-tool", targets: ["KnowTypeLexiconTool"]),
+        .executable(name: "knowtype-diagnostics-tool", targets: ["KnowTypeDiagnosticsTool"]),
         .executable(name: "knowtype-accepted-learning-tool", targets: ["KnowTypeAcceptedLearningTool"]),
         .executable(name: "knowtype-demo", targets: ["KnowTypeDemo"])
     ],
     targets: [
         .target(
             name: "KnowTypeCore",
-            path: "Sources/KnowTypeCore",
-            resources: [
-                .process("Resources")
-            ]
+            path: "Sources/KnowTypeCore"
         ),
         .target(
             name: "KnowTypeProviders",
@@ -68,7 +65,7 @@ let package = Package(
         ),
         .target(
             name: "KnowTypeSettingsUI",
-            dependencies: ["KnowTypeCore", "KnowTypeProviders"],
+            dependencies: ["KnowTypeCore", "KnowTypeProviders", "KnowTypeAI"],
             path: "Sources/KnowTypeSettingsUI",
             resources: [
                 .process("Resources")
@@ -106,9 +103,9 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "KnowTypeLexiconTool",
-            dependencies: ["KnowTypeCore"],
-            path: "Sources/KnowTypeLexiconTool"
+            name: "KnowTypeDiagnosticsTool",
+            dependencies: ["KnowTypeAI"],
+            path: "Sources/KnowTypeDiagnosticsTool"
         ),
         .executableTarget(
             name: "KnowTypeAcceptedLearningTool",
@@ -137,15 +134,19 @@ let package = Package(
         ),
         .testTarget(
             name: "KnowTypeSettingsAppTests",
-            dependencies: ["KnowTypeCore", "KnowTypeSettingsUI", "KnowTypeProviders"],
+            dependencies: ["KnowTypeCore", "KnowTypeSettingsUI", "KnowTypeProviders", "KnowTypeAI"],
             path: "Tests/KnowTypeSettingsAppTests"
         ),
         .testTarget(
             name: "KnowTypeInputMethodTests",
-            dependencies: ["KnowTypeCore", "KnowTypeInputMethod", "KnowTypeInputSourceSupport"],
+            dependencies: [
+                "KnowTypeCore",
+                "KnowTypeInputMethod",
+                "KnowTypeInputSourceSupport"
+            ],
             path: "Tests/KnowTypeInputMethodTests",
-            resources: [
-                .copy("__Snapshots__")
+            exclude: [
+                "__Snapshots__"
             ]
         )
     ]

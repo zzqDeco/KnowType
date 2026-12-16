@@ -7,8 +7,7 @@ input.
 
 ## Boundaries
 
-- `RimeConversionEngine` owns the production base conversion path through a native `librime` session.
-- The engine does not fall back to `TraditionalInputEngine`; when Rime is unavailable it reports a degraded raw-input snapshot without candidates.
+- `RimeConversionEngine` owns the production base conversion path through a native `librime` session. When Rime is unavailable it reports a degraded raw-input snapshot without candidates.
 - Engine initialization is cold-start read-only. It stores the native Rime
   configuration but does not create the `NativeRimeSession`, user data
   directory, or log directory until the first real `process(_:)` call.
@@ -97,9 +96,9 @@ input.
   parse `.ldb` files, and are not called from the synchronous key path. Only
   `syncedUserDBTextSnapshot(schemaID:)` (or injected test session factories)
   creates a session to invoke `sync_user_data`.
-- `sync_user_data` is no longer part of the default snapshot read. It is exposed
-  only through the explicit synced snapshot path owned by
-  `RimeMaintenanceService`.
+- `sync_user_data` is no longer part of the default snapshot read. Default
+  userdb reads inspect existing exported `*.userdb.txt` snapshots without
+  mutating Rime state.
 - Explicit segment-candidate selection is retired from the production IMK path.
 - The SwiftPM target does not link to librime at build time; `KnowTypeRimeBridge`
   loads `librime.1.dylib` dynamically.

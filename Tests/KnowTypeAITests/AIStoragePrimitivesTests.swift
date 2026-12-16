@@ -674,8 +674,39 @@ final class AIStoragePrimitivesTests: XCTestCase {
                 .deletingLastPathComponent()
                 .appendingPathComponent("knowtype-accepted-learning-tool")
         ]
-        guard let toolURL = candidateURLs.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
-            return XCTFail("knowtype-accepted-learning-tool binary not found in \(candidateURLs.map(\.path))")
+        let toolURL: URL
+        if let existing = candidateURLs.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+            toolURL = existing
+        } else {
+            let repoRoot = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            let buildProcess = Process()
+            buildProcess.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            buildProcess.arguments = [
+                "swift", "build", "--package-path", repoRoot.path, "--product", "knowtype-accepted-learning-tool"
+            ]
+            try buildProcess.run()
+            buildProcess.waitUntilExit()
+            guard buildProcess.terminationStatus == 0 else {
+                return XCTFail("swift build --product knowtype-accepted-learning-tool failed with exit \(buildProcess.terminationStatus)")
+            }
+            let binProcess = Process()
+            let binPipe = Pipe()
+            binProcess.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            binProcess.arguments = ["swift", "build", "--package-path", repoRoot.path, "--show-bin-path"]
+            binProcess.standardOutput = binPipe
+            try binProcess.run()
+            let binData = binPipe.fileHandleForReading.readDataToEndOfFile()
+            binProcess.waitUntilExit()
+            let binDir = String(decoding: binData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let builtURL = URL(fileURLWithPath: binDir, isDirectory: true)
+                .appendingPathComponent("knowtype-accepted-learning-tool")
+            guard FileManager.default.isExecutableFile(atPath: builtURL.path) else {
+                return XCTFail("knowtype-accepted-learning-tool binary not found in \(candidateURLs.map(\.path)) or \(builtURL.path)")
+            }
+            toolURL = builtURL
         }
 
         let isolatedHome = makeTempDir()

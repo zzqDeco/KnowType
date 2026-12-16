@@ -5,7 +5,6 @@ import KnowTypeCore
 struct InputCommitDecisionContext: Sendable, Equatable {
     var action: InputAction
     var rawInput: String
-    var compositionBuffer: CompositionBuffer
     var suggestionSnapshot: InputSuggestionStateSnapshot
     var commitSuggestionSnapshot: InputSuggestionCommitSnapshot
     var selectedCandidate: InputCandidateSelection?
@@ -33,7 +32,6 @@ enum InputCommitDecisionPlan: Sendable, Equatable {
 
 enum InputCommitDecisionResultPlan: Sendable, Equatable {
     case result(InputCommitResult)
-    case applySegmentCandidate(index: Int, commitIfFullyResolved: Bool)
     case selectNativeCandidateForCommit(InputCandidateSelection)
     case processNativeSpace
 }
@@ -94,10 +92,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
     }
 
     private func decideReturn(context: InputCommitDecisionContext) -> InputCommitDecisionResultPlan {
-        if let legacyDecision = resolveLegacySegmentedReturnDecisionIfNeeded(context: context) {
-            return legacyDecision
-        }
-        return .result(context.rawInput.isEmpty ? .noAction : .commit(context.rawInput))
+        .result(context.rawInput.isEmpty ? .noAction : .commit(context.rawInput))
     }
 
     private func decideSpace(context: InputCommitDecisionContext) -> InputCommitDecisionResultPlan {
@@ -113,9 +108,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
                 selectedCandidate: selectedCandidate,
                 respectsPendingFallback: false
             )
-        }
-        if let legacyDecision = resolveLegacySegmentedSpaceDecisionIfNeeded(context: context) {
-            return legacyDecision
         }
         if context.isNativeActive,
            let selectedCandidate,
@@ -134,9 +126,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
             aiRecommendationState: context.aiRecommendationState
         ) {
             return .result(aiShortcutResult)
-        }
-        if let legacyDecision = resolveLegacySegmentedTabDecisionIfNeeded(context: context) {
-            return legacyDecision
         }
         if shouldSuppressTabCommitForPartialComposition(context: context) {
             return .result(.noAction)
@@ -181,82 +170,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
                 suggestionRawInput: commitSuggestion.rawInput,
                 selectedCandidate: (respectsPendingFallback && commitSuggestion.usesPendingFallback)
                     ? nil
-                    : sessionSelection(from: selectedCandidate),
-                appBundleID: context.appBundleID,
-                locale: context.locale,
-                runtimePreferences: context.runtimePreferences,
-                allowsSynchronousFallback: false
-            )
-        )
-    }
-
-    // MARK: - Legacy CompositionBuffer Segmented Fallback Helpers
-
-    private func resolveLegacySegmentedReturnDecisionIfNeeded(
-        context: InputCommitDecisionContext
-    ) -> InputCommitDecisionResultPlan? {
-        guard context.compositionBuffer.hasResolvedSegments else {
-            return nil
-        }
-        return .result(context.rawInput.isEmpty ? .noAction : .commit(context.rawInput))
-    }
-
-    private func resolveLegacySegmentedSpaceDecisionIfNeeded(
-        context: InputCommitDecisionContext
-    ) -> InputCommitDecisionResultPlan? {
-        if let selectedCandidate = context.selectedCandidate,
-           case .segmentCandidate(let index) = selectedCandidate.kind {
-            return .applySegmentCandidate(index: index, commitIfFullyResolved: true)
-        }
-        guard context.compositionBuffer.hasResolvedSegments else {
-            return nil
-        }
-        guard context.compositionBuffer.isFullyResolved else {
-            return nil
-        }
-        if let selectedCandidate = context.selectedCandidate,
-           case .continuationCandidate(let index) = selectedCandidate.kind,
-           let suggestion = context.suggestionSnapshot.suggestion,
-           suggestion.continuationCandidates.indices.contains(index) {
-            return .result(
-                InputCompositionController().handle(
-                    action: .optionNumber(index + 1),
-                    prefixCandidates: [resolvedCompositionCandidate(context: context)],
-                    continuationCandidates: suggestion.continuationCandidates,
-                    originalText: context.rawInput
-                )
-            )
-        }
-        return .result(.commit(context.compositionBuffer.commitText))
-    }
-
-    private func resolveLegacySegmentedTabDecisionIfNeeded(
-        context: InputCommitDecisionContext
-    ) -> InputCommitDecisionResultPlan? {
-        if let selectedCandidate = context.selectedCandidate,
-           case .segmentCandidate = selectedCandidate.kind {
-            return .result(.noAction)
-        }
-        guard context.compositionBuffer.hasResolvedSegments else {
-            return nil
-        }
-        guard context.compositionBuffer.isFullyResolved else {
-            return .result(.noAction)
-        }
-        if context.enablesAsyncSuggestionRefresh,
-           !hasVisibleContinuationForCurrentSuggestion(context: context) {
-            return .result(.noAction)
-        }
-        let suggestion = context.suggestionSnapshot.suggestion
-        guard suggestion?.continuationCandidates.isEmpty == false else {
-            return .result(.noAction)
-        }
-        return .result(
-            InputCompositionController().handle(
-                action: .tab,
-                prefixCandidates: [resolvedCompositionCandidate(context: context)],
-                continuationCandidates: suggestion?.continuationCandidates ?? [],
-                originalText: context.rawInput
+                    : sessionSelection(from: selectedCandidate)
             )
         )
     }
@@ -266,8 +180,8 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
         context: InputCommitDecisionContext
     ) -> InputCommitDecisionResultPlan {
         switch selection.kind {
-        case .segmentCandidate(let index):
-            return .applySegmentCandidate(index: index, commitIfFullyResolved: false)
+        case .segmentCandidate:
+            return .result(.noAction)
         case .aiRecommendation:
             return .result(aiRecommendationCommitResult(state: context.aiRecommendationState))
         case .rawInput:
@@ -289,10 +203,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
                     rawInput: context.rawInput,
                     suggestion: suggestionSnapshot.suggestion,
                     suggestionRawInput: suggestionSnapshot.rawInput,
-                    selectedCandidate: selectedCandidate,
-                    appBundleID: context.appBundleID,
-                    locale: context.locale,
-                    allowsSynchronousFallback: false
+                    selectedCandidate: selectedCandidate
                 )
             )
         }
@@ -374,16 +285,12 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
     }
 
     private func shouldSuppressTabCommitForPartialComposition(context: InputCommitDecisionContext) -> Bool {
-        if context.compositionBuffer.hasResolvedSegments && !context.compositionBuffer.isFullyResolved {
-            return true
-        }
-        guard hasCurrentSuggestion(context: context) else {
+        guard hasCurrentSuggestion(context: context),
+              let firstPrefix = context.suggestionSnapshot.suggestion?.prefixCandidates.first,
+              let rawRange = firstPrefix.rawRange else {
             return false
         }
-        return shouldSuppressContinuations(
-            prefixCandidates: context.suggestionSnapshot.suggestion?.prefixCandidates ?? [],
-            compositionBuffer: context.compositionBuffer
-        )
+        return rawRange != TextRange(start: 0, length: context.rawInput.count)
     }
 
     private func hasVisibleContinuationForCurrentSuggestion(context: InputCommitDecisionContext) -> Bool {
@@ -439,41 +346,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
         case .symbolCandidate:
             return nil
         }
-    }
-
-    private func resolvedCompositionCandidate(context: InputCommitDecisionContext) -> CorrectionCandidate {
-        CorrectionCandidate(
-            text: context.compositionBuffer.commitText,
-            source: "composition-buffer",
-            confidence: 1.0,
-            correctionLevel: .contextual,
-            rawRange: context.compositionBuffer.rawRange,
-            segments: context.compositionBuffer.resolvedSegments
-        )
-    }
-
-    private func shouldSuppressContinuations(
-        prefixCandidates: [CorrectionCandidate],
-        compositionBuffer: CompositionBuffer
-    ) -> Bool {
-        if compositionBuffer.hasResolvedSegments && !compositionBuffer.isFullyResolved {
-            return true
-        }
-        guard !compositionBuffer.isFullyResolved,
-              let firstPrefix = prefixCandidates.first else {
-            return false
-        }
-        return isPartialSegmentCandidate(firstPrefix, compositionBuffer: compositionBuffer)
-    }
-
-    private func isPartialSegmentCandidate(
-        _ candidate: CorrectionCandidate,
-        compositionBuffer: CompositionBuffer
-    ) -> Bool {
-        guard let rawRange = candidate.rawRange else {
-            return false
-        }
-        return rawRange != compositionBuffer.rawRange
     }
 }
 

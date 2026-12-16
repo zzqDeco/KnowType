@@ -14,7 +14,6 @@ final class InputCompositionLifecycleRuntimeTests: XCTestCase {
         XCTAssertTrue(first.shouldTraceFirstCompositionBegin)
         XCTAssertEqual(first.feedbackCancellationReason, "new_composition")
         XCTAssertTrue(first.shouldReloadPreferences)
-        XCTAssertTrue(first.shouldReloadRuntimeLexicon)
         XCTAssertTrue(first.shouldPublishCompositionStarted)
         XCTAssertTrue(first.shouldResetAnchor)
 
@@ -32,18 +31,8 @@ final class InputCompositionLifecycleRuntimeTests: XCTestCase {
         XCTAssertFalse(plan.shouldTraceFirstCompositionBegin)
         XCTAssertNil(plan.feedbackCancellationReason)
         XCTAssertFalse(plan.shouldReloadPreferences)
-        XCTAssertFalse(plan.shouldReloadRuntimeLexicon)
         XCTAssertFalse(plan.shouldPublishCompositionStarted)
         XCTAssertFalse(plan.shouldResetAnchor)
-    }
-
-    func testActiveResolvedCompositionBeginReturnsNoop() {
-        let plan = InputCompositionLifecycleRuntime().beginPlan(
-            compositionSnapshot: compositionSnapshot(rawInput: "ni", compositionID: 7, resolvedText: "你")
-        )
-
-        XCTAssertFalse(plan.shouldBegin)
-        XCTAssertFalse(plan.shouldPublishCompositionStarted)
     }
 
     func testFinishReasonMapsPanelVisibilityReason() {
@@ -154,24 +143,10 @@ final class InputCompositionLifecycleRuntimeTests: XCTestCase {
 
     private func compositionSnapshot(
         rawInput: String,
-        compositionID: Int,
-        resolvedText: String? = nil
+        compositionID: Int
     ) -> InputCompositionStateSnapshot {
-        var buffer = CompositionBuffer(rawInput: rawInput)
-        if let resolvedText {
-            _ = buffer.apply(
-                CorrectionCandidate(
-                    text: resolvedText,
-                    source: "test",
-                    confidence: 1,
-                    correctionLevel: .none,
-                    rawRange: TextRange(start: 0, length: rawInput.count)
-                )
-            )
-        }
-        return InputCompositionStateSnapshot(
+        InputCompositionStateSnapshot(
             rawInput: rawInput,
-            compositionBuffer: buffer,
             compositionID: compositionID,
             rawRevision: 3,
             deleteCountBeforeCommit: 0

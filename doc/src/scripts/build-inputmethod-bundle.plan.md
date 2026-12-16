@@ -13,9 +13,9 @@ products and repository resources.
 ## Behavior Notes
 
 - The bundle explicitly copies only the required production SwiftPM resource
-  bundles (`KnowType_KnowTypeCore.bundle` and `KnowType_KnowTypeSettingsUI.bundle`)
-  via `copy_swiftpm_resource_bundle` and fails if either is missing, preventing
-  test resource bundles such as `KnowType_KnowTypeInputMethodTests.bundle` from
+  bundle (`KnowType_KnowTypeSettingsUI.bundle`) via
+  `copy_swiftpm_resource_bundle` and fails if it is missing, preventing test
+  resource bundles such as `KnowType_KnowTypeInputMethodTests.bundle` from
   entering `dist/KnowType.app/Contents/Resources/`.
 - Signing identity lookup guards `security find-identity` with `|| true` so
   locked or absent keychains fall back cleanly to ad-hoc signing under

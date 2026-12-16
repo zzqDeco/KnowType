@@ -24,9 +24,11 @@ repair scripts.
   installation uses helper `bootstrap` without `--select`; explicit repair may
   select through the helper, while manual typing acceptance still requires the
   user to select KnowType in the active target app. Scoped preference repair must
-  leave unrelated input sources untouched. Enabled, selected, and history repairs
-  target the single `com.knowtype.inputmethod.KnowType` input source and remove
-  legacy `.Hans` / `.Mode` rows.
+  leave unrelated input sources untouched. Enabled repairs keep the parent
+  anchor (`com.knowtype.inputmethod.KnowType`) plus visible `.Hans` mode
+  (`com.knowtype.inputmethod.KnowType.Hans`), selected and history repairs
+  target `.Hans`, and legacy `.Mode` plus parent-only selected/history rows are
+  removed.
 - Shell scripts should source `inputsource-ids.sh` instead of hardcoding the
   active input-source id, legacy cleanup ids, connection
   name, or fallback keyboard id.

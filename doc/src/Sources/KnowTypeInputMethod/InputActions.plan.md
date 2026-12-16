@@ -23,6 +23,5 @@ and coordinator layers.
 
 ## Tests
 
-- `InputSessionControllerTests`
 - `InputControllerCoordinatorTests`
 - `InputKeyCommandMapperTests`

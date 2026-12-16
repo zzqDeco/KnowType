@@ -50,7 +50,7 @@ public struct CustomHTTPProvider: LLMProvider {
             guard segments.allSatisfy({ !$0.isEmpty }) else {
                 throw ProviderError.invalidResponse("invalid customResponsePath: \(explicitPath)")
             }
-            guard let extracted = ResponseNormalizer.value(at: segments, in: raw),
+            guard let extracted = JSONValueTyping.value(at: segments, in: raw),
                   !(extracted is NSNull) else {
                 throw ProviderError.invalidResponse("missing response value at path: \(explicitPath)")
             }
@@ -58,7 +58,7 @@ public struct CustomHTTPProvider: LLMProvider {
         } else if request.task == .contextDigest {
             value = raw
         } else {
-            value = ResponseNormalizer.value(at: ["candidates"], in: raw) ?? raw
+            value = JSONValueTyping.value(at: ["candidates"], in: raw) ?? raw
         }
 
         if let text = value as? String {

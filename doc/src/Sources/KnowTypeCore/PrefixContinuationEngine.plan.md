@@ -61,5 +61,5 @@ locked.
 ## Tests
 
 - `PrefixContinuationEngineTests`
-- `InputSessionControllerTests`
+- `MVPAcceptanceTests`
 - Provider failure and fallback tests in input-method coverage

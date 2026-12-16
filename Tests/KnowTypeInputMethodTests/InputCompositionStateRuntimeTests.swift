@@ -7,7 +7,6 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
         let snapshot = InputCompositionStateRuntime().currentSnapshot()
 
         XCTAssertEqual(snapshot.rawInput, "")
-        XCTAssertEqual(snapshot.compositionBuffer, CompositionBuffer())
         XCTAssertEqual(snapshot.compositionID, 0)
         XCTAssertEqual(snapshot.rawRevision, 0)
         XCTAssertEqual(snapshot.deleteCountBeforeCommit, 0)
@@ -39,7 +38,6 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
         let snapshot = runtime.appendText("n")
 
         XCTAssertEqual(snapshot.rawInput, "n")
-        XCTAssertEqual(snapshot.compositionBuffer.rawInput, "n")
         XCTAssertEqual(snapshot.rawRevision, 1)
         XCTAssertTrue(snapshot.hasActiveTextComposition)
     }
@@ -55,7 +53,6 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
 
         XCTAssertTrue(firstDelete.didDelete)
         XCTAssertTrue(firstDelete.removedRawCharacter)
-        XCTAssertFalse(firstDelete.removedResolvedSegment)
         XCTAssertFalse(firstDelete.becameEmpty)
         XCTAssertEqual(firstDelete.snapshot.rawInput, "n")
         XCTAssertEqual(firstDelete.snapshot.rawRevision, 3)
@@ -67,40 +64,6 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
         XCTAssertEqual(secondDelete.snapshot.deleteCountBeforeCommit, 0)
     }
 
-    func testDeleteResolvedSegmentDoesNotRemoveRawCharacterOrAdvanceRevision() {
-        let runtime = InputCompositionStateRuntime()
-        runtime.beginCompositionIfNeeded()
-        runtime.appendText("n")
-        runtime.appendText("i")
-        XCTAssertTrue(runtime.applySegmentCandidate(candidate(rawInput: "ni", text: "你")))
-
-        let before = runtime.currentSnapshot()
-        let result = runtime.deleteBackward()
-
-        XCTAssertTrue(result.didDelete)
-        XCTAssertFalse(result.removedRawCharacter)
-        XCTAssertTrue(result.removedResolvedSegment)
-        XCTAssertFalse(result.becameEmpty)
-        XCTAssertEqual(result.snapshot.rawInput, "ni")
-        XCTAssertEqual(result.snapshot.rawRevision, before.rawRevision)
-        XCTAssertEqual(result.snapshot.deleteCountBeforeCommit, before.deleteCountBeforeCommit + 1)
-        XCTAssertFalse(result.snapshot.compositionBuffer.hasResolvedSegments)
-    }
-
-    func testApplySegmentCandidatePreservesCompositionBufferSemantics() {
-        let runtime = InputCompositionStateRuntime()
-        runtime.beginCompositionIfNeeded()
-        runtime.appendText("n")
-        runtime.appendText("i")
-
-        XCTAssertTrue(runtime.applySegmentCandidate(candidate(rawInput: "ni", text: "你")))
-
-        let buffer = runtime.currentSnapshot().compositionBuffer
-        XCTAssertEqual(buffer.displayText, "你")
-        XCTAssertEqual(buffer.commitText, "你")
-        XCTAssertTrue(buffer.isFullyResolved)
-    }
-
     func testLifecycleCommitTextMatchesPolicy() {
         let runtime = InputCompositionStateRuntime()
         runtime.beginCompositionIfNeeded()
@@ -109,9 +72,6 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
 
         XCTAssertNil(runtime.lifecycleCommitText(policy: .none))
         XCTAssertEqual(runtime.lifecycleCommitText(policy: .commitRawIfNeeded), "ni")
-
-        XCTAssertTrue(runtime.applySegmentCandidate(candidate(rawInput: "ni", text: "你")))
-        XCTAssertEqual(runtime.lifecycleCommitText(policy: .commitRawIfNeeded), "你")
     }
 
     func testResetAfterLifecycleClearsStateAndAdvancesRevisionWithoutChangingCompositionID() {
@@ -124,7 +84,6 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
         let after = runtime.resetAfterLifecycleFinish()
 
         XCTAssertEqual(after.rawInput, "")
-        XCTAssertEqual(after.compositionBuffer, CompositionBuffer())
         XCTAssertEqual(after.deleteCountBeforeCommit, 0)
         XCTAssertEqual(after.rawRevision, before.rawRevision + 1)
         XCTAssertEqual(after.compositionID, before.compositionID)
@@ -142,18 +101,7 @@ final class InputCompositionStateRuntimeTests: XCTestCase {
         XCTAssertTrue(runtime.syncRawInputFromNativeSnapshot(snapshot(rawInput: "ni")))
         let after = runtime.currentSnapshot()
         XCTAssertEqual(after.rawInput, "ni")
-        XCTAssertEqual(after.compositionBuffer.rawInput, "ni")
         XCTAssertEqual(after.rawRevision, before.rawRevision + 1)
-    }
-
-    private func candidate(rawInput: String, text: String) -> CorrectionCandidate {
-        CorrectionCandidate(
-            text: text,
-            source: "test",
-            confidence: 1,
-            correctionLevel: .none,
-            rawRange: TextRange(start: 0, length: rawInput.count)
-        )
     }
 
     private func snapshot(rawInput: String) -> ConversionEngineSnapshot {

@@ -2,7 +2,6 @@
 "settings.section.overview" = "概览";
 "settings.section.input" = "输入体验";
 "settings.section.candidates" = "候选窗";
-"settings.section.lexicons" = "词库";
 "settings.section.ai" = "AI 续写";
 "settings.section.privacy" = "隐私";
 "settings.section.diagnostics" = "诊断";
@@ -15,7 +14,7 @@
 "settings.sidebar.noMatches" = "没有匹配的设置";
 
 "settings.overview.title" = "概览";
-"settings.overview.subtitle" = "先确认输入法、AI 续写、词库和隐私状态；常用设置可以从这里直接进入。";
+"settings.overview.subtitle" = "先确认输入法、AI 续写和隐私状态；常用设置与 Rime 用户目录可以从这里直接进入。";
 "settings.overview.section.status" = "当前状态";
 "settings.overview.section.actions" = "常用操作";
 "settings.overview.input" = "输入法";
@@ -26,15 +25,12 @@
 "settings.overview.ai.enabled" = "已启用：%@";
 "settings.overview.ai.needsService" = "已启用，尚未配置服务";
 "settings.overview.ai.disabled" = "已关闭";
-"settings.overview.lexicon" = "词库";
-"settings.overview.lexicon.loaded" = "已载入 %d 条词条";
-"settings.overview.lexicon.loading" = "正在载入词库...";
 "settings.overview.privacy" = "隐私";
 "settings.overview.privacy.cloudEnabled" = "云端续写开启，受保护输入仍只走本地";
 "settings.overview.privacy.localOnly" = "云端续写已关闭";
 "settings.overview.action.checkInstall" = "检查输入法状态";
 "settings.overview.action.configureAI" = "配置 AI 续写";
-"settings.overview.action.manageLexicon" = "管理词库";
+"settings.overview.action.openRimeUserFolder" = "打开 Rime 用户目录";
 "settings.overview.action.openLogs" = "打开日志";
 
 "settings.input.section.composition" = "组合输入";
@@ -84,35 +80,6 @@
 "settings.candidates.shortcut.number.value" = "选择当前页 Rime 候选";
 "settings.candidates.shortcut.tab.value" = "提交第一条 AI 续写";
 "settings.candidates.shortcut.optionNumber.value" = "提交对应 AI 续写";
-
-"settings.lexicon.loadedEntries" = "已载入词条";
-"settings.lexicon.lastRefresh" = "上次刷新";
-"settings.lexicon.refresh" = "刷新";
-"settings.lexicon.loading" = "正在扫描词库目录...";
-"settings.lexicon.createSample" = "创建示例 TSV";
-"settings.lexicon.installRecommended" = "安装推荐词库";
-"settings.lexicon.installingRecommended" = "正在安装推荐词库...";
-"settings.lexicon.createMissingDirectories" = "创建缺失目录";
-"settings.lexicon.section.local" = "本地词库";
-"settings.lexicon.section.advanced" = "高级词库信息";
-"settings.lexicon.disclosure.directories" = "查看目录、路径和诊断";
-"settings.lexicon.section.format" = "格式";
-"settings.lexicon.directory" = "目录";
-"settings.lexicon.status" = "状态";
-"settings.lexicon.status.available" = "可用";
-"settings.lexicon.status.missing" = "缺失";
-"settings.lexicon.resourceFiles" = "资源文件";
-"settings.lexicon.path" = "路径";
-"settings.lexicon.entries" = "词条";
-"settings.lexicon.license" = "许可证";
-"settings.lexicon.source" = "来源";
-"settings.lexicon.installedAt" = "安装时间";
-"settings.lexicon.action.allDirectoriesExist" = "所有词库目录都已存在。";
-"settings.lexicon.action.createdDirectories" = "已创建 %d 个词库目录。";
-"settings.lexicon.action.noDirectory" = "未配置词库目录。";
-"settings.lexicon.action.sampleExists" = "%@ 已存在。";
-"settings.lexicon.action.sampleCreated" = "已创建 %@。";
-"settings.lexicon.action.installedRecommended" = "已安装 %@，共 %d 条词条。";
 
 "settings.provider.section.profile" = "服务配置";
 "settings.provider.section.service" = "当前服务";
@@ -262,6 +229,7 @@
 "settings.diagnostics.backup.path" = "备份目录";
 "settings.diagnostics.status.exists" = "存在";
 "settings.diagnostics.status.missing" = "缺失";
+"settings.diagnostics.status.unreadable" = "无法读取";
 "settings.diagnostics.status.enabled" = "已启用";
 "settings.diagnostics.status.disabled" = "已关闭";
 "settings.diagnostics.status.yes" = "是";

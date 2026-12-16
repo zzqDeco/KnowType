@@ -6,11 +6,10 @@ It is intentionally separate from `KnowTypeSettingsApp` so the standalone settin
 
 Current settings cover:
 
-- overview status and common actions (`OverviewSettingsView.swift`);
+- overview status, common actions, and Rime user data shortcut (`OverviewSettingsView.swift`);
 - AI continuation, provider management (add, edit, delete, custom HTTP headers, explicit API key clear, read-only connection test, and corrupt-config recovery) (`AISettingsView.swift`);
 - input mode defaults for punctuation and symbol width, candidate page size/layout, and privacy rules (`InputExperienceSettingsView.swift`);
-- async local lexicon status and recommended lexicon installation (`LexiconSettingsView.swift`);
-- read-only install/runtime diagnostics and end-user troubleshooting guidance (`AdvancedDiagnosticsSettingsView.swift`).
+- read-only install/runtime/Rime/AI diagnostics (backed by `InstallationDiagnosticsSnapshot`) and end-user troubleshooting guidance (`AdvancedDiagnosticsSettingsView.swift`).
 
 The module persists user choices through shared `com.knowtype.preferences` defaults and provider/secret stores. It does not import `KnowTypeInputMethod`.
 

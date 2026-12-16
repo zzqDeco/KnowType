@@ -5,7 +5,6 @@ struct InputCompositionLifecycleBeginPlan: Sendable, Equatable {
     var shouldTraceFirstCompositionBegin: Bool
     var feedbackCancellationReason: String?
     var shouldReloadPreferences: Bool
-    var shouldReloadRuntimeLexicon: Bool
     var shouldPublishCompositionStarted: Bool
     var shouldResetAnchor: Bool
 }
@@ -56,7 +55,6 @@ final class InputCompositionLifecycleRuntime: @unchecked Sendable {
                 shouldTraceFirstCompositionBegin: false,
                 feedbackCancellationReason: nil,
                 shouldReloadPreferences: false,
-                shouldReloadRuntimeLexicon: false,
                 shouldPublishCompositionStarted: false,
                 shouldResetAnchor: false
             )
@@ -69,7 +67,6 @@ final class InputCompositionLifecycleRuntime: @unchecked Sendable {
             shouldTraceFirstCompositionBegin: shouldTrace,
             feedbackCancellationReason: "new_composition",
             shouldReloadPreferences: true,
-            shouldReloadRuntimeLexicon: true,
             shouldPublishCompositionStarted: true,
             shouldResetAnchor: true
         )

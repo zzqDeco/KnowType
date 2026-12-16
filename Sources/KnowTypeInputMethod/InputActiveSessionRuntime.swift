@@ -193,12 +193,6 @@ final class InputActiveSessionRuntime: @unchecked Sendable {
     }
 
     @discardableResult
-    func applySegmentCandidate(_ candidate: CorrectionCandidate) -> Bool {
-        clearStaleSymbolCompositionIfNeeded("Cannot mutate text while a symbol composition is active.")
-        return textRuntime.applySegmentCandidate(candidate)
-    }
-
-    @discardableResult
     func syncRawInputFromNativeSnapshot(_ snapshot: ConversionEngineSnapshot) -> Bool {
         clearStaleSymbolCompositionIfNeeded("Cannot synchronize text while a symbol composition is active.")
         return textRuntime.syncRawInputFromNativeSnapshot(snapshot)

@@ -1,5 +1,7 @@
 # Provider Protocol, HTTP Security, And Transactional Profile Storage Fixes (#241)
 
+Status: Delivered
+
 Delivered record for Batch 2 of Issue #239 (Issue #241).
 
 ## Delivered Behavior

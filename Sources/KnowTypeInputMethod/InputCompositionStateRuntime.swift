@@ -3,13 +3,12 @@ import KnowTypeCore
 
 struct InputCompositionStateSnapshot: Sendable, Equatable {
     var rawInput: String
-    var compositionBuffer: CompositionBuffer
     var compositionID: Int
     var rawRevision: Int
     var deleteCountBeforeCommit: Int
 
     var hasActiveTextComposition: Bool {
-        !rawInput.isEmpty || compositionBuffer.hasResolvedSegments
+        !rawInput.isEmpty
     }
 }
 
@@ -21,7 +20,6 @@ struct InputCompositionBeginResult: Sendable, Equatable {
 struct InputCompositionDeleteResult: Sendable, Equatable {
     var didDelete: Bool
     var removedRawCharacter: Bool
-    var removedResolvedSegment: Bool
     var becameEmpty: Bool
     var snapshot: InputCompositionStateSnapshot
 }
@@ -33,7 +31,6 @@ enum InputCompositionLifecycleCommitPolicy: Sendable, Equatable {
 
 final class InputCompositionStateRuntime: @unchecked Sendable {
     private var rawInput = ""
-    private var compositionBuffer = CompositionBuffer()
     private var compositionID = 0
     private var rawRevision = 0
     private var deleteCountBeforeCommit = 0
@@ -41,7 +38,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
     func currentSnapshot() -> InputCompositionStateSnapshot {
         InputCompositionStateSnapshot(
             rawInput: rawInput,
-            compositionBuffer: compositionBuffer,
             compositionID: compositionID,
             rawRevision: rawRevision,
             deleteCountBeforeCommit: deleteCountBeforeCommit
@@ -53,7 +49,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
         guard rawInput.isEmpty else {
             return InputCompositionBeginResult(didBegin: false, snapshot: currentSnapshot())
         }
-        compositionBuffer = CompositionBuffer()
         compositionID = requestedCompositionID ?? compositionID + 1
         return InputCompositionBeginResult(didBegin: true, snapshot: currentSnapshot())
     }
@@ -62,7 +57,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
     func appendText(_ text: String) -> InputCompositionStateSnapshot {
         rawInput.append(text)
         rawRevision += 1
-        compositionBuffer.updateRawInput(rawInput)
         return currentSnapshot()
     }
 
@@ -72,26 +66,14 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
             return InputCompositionDeleteResult(
                 didDelete: false,
                 removedRawCharacter: false,
-                removedResolvedSegment: false,
                 becameEmpty: false,
                 snapshot: currentSnapshot()
             )
         }
 
         deleteCountBeforeCommit += 1
-        if compositionBuffer.undoLastResolvedSegment() {
-            return InputCompositionDeleteResult(
-                didDelete: true,
-                removedRawCharacter: false,
-                removedResolvedSegment: true,
-                becameEmpty: false,
-                snapshot: currentSnapshot()
-            )
-        }
-
         rawInput.removeLast()
         rawRevision += 1
-        compositionBuffer.updateRawInput(rawInput)
         let becameEmpty = rawInput.isEmpty
         if becameEmpty {
             deleteCountBeforeCommit = 0
@@ -99,15 +81,9 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
         return InputCompositionDeleteResult(
             didDelete: true,
             removedRawCharacter: true,
-            removedResolvedSegment: false,
             becameEmpty: becameEmpty,
             snapshot: currentSnapshot()
         )
-    }
-
-    @discardableResult
-    func applySegmentCandidate(_ candidate: CorrectionCandidate) -> Bool {
-        compositionBuffer.apply(candidate)
     }
 
     @discardableResult
@@ -117,7 +93,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
         }
         rawInput = snapshot.rawInput
         rawRevision += 1
-        compositionBuffer.updateRawInput(rawInput)
         return true
     }
 
@@ -126,7 +101,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
         deleteCountBeforeCommit += 1
         if !snapshot.rawInput.isEmpty, rawInput != snapshot.rawInput {
             rawInput = snapshot.rawInput
-            compositionBuffer.updateRawInput(rawInput)
         }
         rawRevision += 1
         return currentSnapshot()
@@ -147,7 +121,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
     @discardableResult
     func resetAfterLifecycleFinish() -> InputCompositionStateSnapshot {
         rawInput = ""
-        compositionBuffer = CompositionBuffer()
         rawRevision += 1
         deleteCountBeforeCommit = 0
         return currentSnapshot()
@@ -158,9 +131,6 @@ final class InputCompositionStateRuntime: @unchecked Sendable {
         case .none:
             return nil
         case .commitRawIfNeeded:
-            if compositionBuffer.hasResolvedSegments {
-                return compositionBuffer.commitText
-            }
             return rawInput.isEmpty ? nil : rawInput
         }
     }

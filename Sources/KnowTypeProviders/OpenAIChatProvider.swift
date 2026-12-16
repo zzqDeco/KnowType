@@ -80,7 +80,7 @@ public struct OpenAIChatProvider: LLMProvider {
         let (data, response) = try await httpClient.data(for: urlRequest)
         try validateHTTPResponse(response, data: data)
         let raw = try decodeJSONObject(from: data)
-        guard let content = ResponseNormalizer.string(at: ["choices", "0", "message", "content"], in: raw) else {
+        guard let content = JSONValueTyping.string(at: ["choices", "0", "message", "content"], in: raw) else {
             throw ProviderError.invalidResponse("missing choices[0].message.content")
         }
         return try StructuredResponseNormalizer.normalizeText(

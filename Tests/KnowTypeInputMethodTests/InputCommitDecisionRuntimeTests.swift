@@ -42,14 +42,13 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
     }
 
     func testTabSuppressesPartialComposition() {
-        var buffer = CompositionBuffer()
-        buffer.updateRawInput("nishi")
-        buffer.apply(candidate("你", rawRange: KnowTypeCore.TextRange(start: 0, length: 2)))
         let context = makeContext(
             action: .tab,
             rawInput: "nishi",
-            compositionBuffer: buffer,
-            suggestion: suggestion(prefixes: [candidate("你是")], continuations: [continuation("继续")])
+            suggestion: suggestion(
+                prefixes: [candidate("你", rawRange: KnowTypeCore.TextRange(start: 0, length: 2))],
+                continuations: [continuation("继续")]
+            )
         )
 
         XCTAssertEqual(runtime.resultPlan(context: context), .result(.noAction))
@@ -66,20 +65,6 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.resultPlan(context: context), .result(.noAction))
     }
 
-    func testFullyResolvedCompositionTabCommitsContinuation() {
-        var buffer = CompositionBuffer()
-        buffer.updateRawInput("ni")
-        buffer.apply(candidate("你", rawRange: KnowTypeCore.TextRange(start: 0, length: 2)))
-        let context = makeContext(
-            action: .tab,
-            rawInput: "ni",
-            compositionBuffer: buffer,
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: [continuation("继续")])
-        )
-
-        XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("你继续")))
-    }
-
     func testSpaceSelectedAIRowCommitsReadyRecommendation() {
         let context = makeContext(
             action: .space,
@@ -89,19 +74,6 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         )
 
         XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("AI 续写")))
-    }
-
-    func testSpaceSelectedSegmentRequestsSegmentApplication() {
-        let context = makeContext(
-            action: .space,
-            rawInput: "nishi",
-            selectedCandidate: InputCandidateSelection(text: "你", kind: .segmentCandidate(index: 0))
-        )
-
-        XCTAssertEqual(
-            runtime.resultPlan(context: context),
-            .applySegmentCandidate(index: 0, commitIfFullyResolved: true)
-        )
     }
 
     func testSpaceSelectedContinuationUsesSessionCommitPolicy() {
@@ -232,41 +204,14 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.resultPlan(context: context), .processNativeSpace)
     }
 
-    func testCommitRawCommitsRawInputOnRimeHotPathAndLegacyResolvedSegments() {
+    func testCommitRawCommitsRawInputOnRimeHotPath() {
         let hotPathContext = makeContext(action: .commitRaw, rawInput: "nishi", isNativeActive: true)
         XCTAssertEqual(runtime.commitPlan(context: hotPathContext), .resolve(.result(.commit("nishi"))))
-
-        var resolvedBuffer = CompositionBuffer()
-        resolvedBuffer.updateRawInput("nishi")
-        resolvedBuffer.apply(candidate("你是", rawRange: KnowTypeCore.TextRange(start: 0, length: 5)))
-        let legacyContext = makeContext(
-            action: .commitRaw,
-            rawInput: "nishi",
-            compositionBuffer: resolvedBuffer,
-            isNativeActive: false
-        )
-        XCTAssertEqual(runtime.commitPlan(context: legacyContext), .resolve(.result(.commit("nishi"))))
-    }
-
-    func testLegacyFullyResolvedCompositionSpaceCommitsResolvedText() {
-        var buffer = CompositionBuffer()
-        buffer.updateRawInput("nishi")
-        buffer.apply(candidate("你是", rawRange: KnowTypeCore.TextRange(start: 0, length: 5)))
-        let context = makeContext(
-            action: .space,
-            rawInput: "nishi",
-            compositionBuffer: buffer,
-            suggestion: suggestion(prefixes: [candidate("你是")], continuations: []),
-            isNativeActive: false
-        )
-
-        XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("你是")))
     }
 
     private func makeContext(
         action: InputAction,
         rawInput: String,
-        compositionBuffer: CompositionBuffer? = nil,
         suggestion: SuggestionResponse? = nil,
         selectedCandidate: InputCandidateSelection? = nil,
         panelSelection: CandidatePanelSelection? = nil,
@@ -279,15 +224,10 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         selectedCandidateShouldSelectBeforeSpace: Bool = false,
         selectedCandidateHasNativeIndex: Bool = false
     ) -> InputCommitDecisionContext {
-        var buffer = compositionBuffer ?? CompositionBuffer()
-        if compositionBuffer == nil {
-            buffer.updateRawInput(rawInput)
-        }
         let suggestionSnapshot = InputSuggestionStateSnapshot(suggestion: suggestion, rawInput: suggestion == nil ? nil : rawInput)
         return InputCommitDecisionContext(
             action: action,
             rawInput: rawInput,
-            compositionBuffer: buffer,
             suggestionSnapshot: suggestionSnapshot,
             commitSuggestionSnapshot: InputSuggestionCommitSnapshot(
                 suggestion: suggestion,

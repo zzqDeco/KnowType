@@ -19,8 +19,8 @@ begin and finish paths.
 - The runtime returns plans only. It must not call host clients, Rime, candidate
   panel presenters, AI runtimes, lexical runtimes, preference stores, or the
   event bus.
-- `InputCompositionStateRuntime` remains the owner of raw input,
-  `CompositionBuffer`, composition id, raw revision, and delete count.
+- `InputCompositionStateRuntime` remains the owner of raw input, composition
+  id, raw revision, and delete count.
 - `InputControllerCoordinator` remains the owner of side-effect order: panel
   hide, commit side effects, host insert or marked-text clear, Rime reset,
   composition-state reset, anchor reset, suggestion invalidation, writer

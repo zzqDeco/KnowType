@@ -122,12 +122,29 @@ final class AIDebugLogSummaryScriptTests: XCTestCase {
         process.standardOutput = output
         process.standardError = error
         try process.run()
+
+        // Drain stdout and stderr concurrently before waitUntilExit to avoid pipe buffer deadlocks.
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
+        let outputBox = DataBox()
+        let errorBox = DataBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outputBox.data = output.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errorBox.data = error.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.wait()
         process.waitUntilExit()
 
-        let outputData = output.fileHandleForReading.readDataToEndOfFile()
-        let errorData = error.fileHandleForReading.readDataToEndOfFile()
-        let stdout = String(data: outputData, encoding: .utf8) ?? ""
-        let stderr = String(data: errorData, encoding: .utf8) ?? ""
+        let stdout = String(data: outputBox.data, encoding: .utf8) ?? ""
+        let stderr = String(data: errorBox.data, encoding: .utf8) ?? ""
         return (process.terminationStatus, stdout, stderr)
     }
 }

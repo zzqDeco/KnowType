@@ -6,7 +6,7 @@
 settings surface, routing between focused per-section SwiftUI views:
 
 - `OverviewSettingsView.swift`: control center for install, AI continuation,
-  lexicon, and privacy status plus common actions.
+  Rime user data directory access, and privacy status plus common actions.
 - `AISettingsView.swift`: AI continuation preferences, active default service,
   promoted core provider editor (protocol, Base URL, model, API Key, explicit
   API key clear, delete profile, test connection, save), collapsible advanced
@@ -14,20 +14,18 @@ settings surface, routing between focused per-section SwiftUI views:
   path), and `isPersistenceBlocked` recovery banner (reload / backup-and-reset).
 - `InputExperienceSettingsView.swift`: punctuation/width defaults, candidate
   panel preferences, and privacy rules.
-- `LexiconSettingsView.swift`: async local lexicon status, sample TSV creation,
-  and recommended lexicon pack installation.
-- `AdvancedDiagnosticsSettingsView.swift`: read-only install/runtime/AI/backup
-  diagnostics and user-facing troubleshooting guidance (no repo-relative
-  `./scripts/` commands).
+- `AdvancedDiagnosticsSettingsView.swift`: read-only install/runtime/Rime/AI/backup
+  diagnostics (delegated to `InstallationDiagnosticsSnapshot`) and user-facing
+  troubleshooting guidance (no repo-relative `./scripts/` commands).
 - `SettingsSharedComponents.swift`: shared form chrome, directory opener links,
   and monospaced text helpers.
 
 ## Boundaries
 
 - `ProviderProfilesView` observes all injected ViewModels (`viewModel`,
-  `lexiconViewModel`, `inputModeViewModel`, `runtimePreferencesViewModel`) via
-  `@ObservedObject` and owns only its view-local `@StateObject private var
-  diagnosticsViewModel = InstallationDiagnosticsViewModel()`.
+  `inputModeViewModel`, `runtimePreferencesViewModel`) via `@ObservedObject` and
+  owns only its view-local `@StateObject private var diagnosticsViewModel =
+  InstallationDiagnosticsViewModel()`.
 - `KnowTypeSettingsRootView` owns default ViewModel instances via clean
   `@StateObject` properties in `OwnedSettingsRootView` (no
   `@StateObject(wrappedValue:)` mixing with injected objects).
@@ -46,8 +44,8 @@ settings surface, routing between focused per-section SwiftUI views:
   HTTP body/response-path settings sit inside a collapsible "高级参数" group.
 - Destructive actions (delete profile, clear API key, backup-and-reset corrupt
   config) require explicit confirmation dialogs.
-- `OverviewSettingsView` and `LexiconSettingsView` kick off asynchronous
-  `refreshIfNeeded()` loads via `.task`, matching `InstallationDiagnosticsViewModel`.
+- `OverviewSettingsView` kicks off asynchronous `diagnosticsViewModel.refreshIfNeeded()`
+  loads via `.task`.
 - `SettingsOverviewPresentation` checks typed `InstallationBundleStatus`
   instead of positional string comparisons against `installRows`.
 - `SettingsDirectoryLink` creates missing logs/support/Rime directories before
@@ -61,4 +59,3 @@ settings surface, routing between focused per-section SwiftUI views:
 - `ProviderProfilesPresentationTests`
 - `DebugInstallGuidanceTests`
 - `InstallationDiagnosticsStatusTests`
-- `LexiconSettingsViewModelTests`

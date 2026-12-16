@@ -18,6 +18,23 @@ public struct AIAcceptedLearningHistoryStatus: Codable, Equatable, Sendable {
     public var recordCount: Int
     public var historyHash: String?
     public var mtime: String?
+    public var readError: String?
+
+    public init(
+        path: String,
+        exists: Bool,
+        recordCount: Int,
+        historyHash: String? = nil,
+        mtime: String? = nil,
+        readError: String? = nil
+    ) {
+        self.path = path
+        self.exists = exists
+        self.recordCount = recordCount
+        self.historyHash = historyHash
+        self.mtime = mtime
+        self.readError = readError
+    }
 }
 
 public struct AIAcceptedLearningSummaryStatus: Codable, Equatable, Sendable {
@@ -59,6 +76,23 @@ public struct AIAcceptedFeedbackHistoryStatus: Codable, Equatable, Sendable {
     public var recordCount: Int
     public var historyHash: String?
     public var mtime: String?
+    public var readError: String?
+
+    public init(
+        path: String,
+        exists: Bool,
+        recordCount: Int,
+        historyHash: String? = nil,
+        mtime: String? = nil,
+        readError: String? = nil
+    ) {
+        self.path = path
+        self.exists = exists
+        self.recordCount = recordCount
+        self.historyHash = historyHash
+        self.mtime = mtime
+        self.readError = readError
+    }
 }
 
 public struct AIAcceptedFeedbackSummaryStatus: Codable, Equatable, Sendable {
@@ -221,7 +255,9 @@ public struct AIAcceptedLearningMaintenance {
             ) = feedbackSnapshot
 
             let summaryIsCurrent: Bool
-            if records.isEmpty, !summaryExists {
+            if loaded.readError != nil {
+                summaryIsCurrent = false
+            } else if records.isEmpty, !summaryExists {
                 summaryIsCurrent = summary == nil
             } else {
                 summaryIsCurrent = records.count <= effectiveMaxRecordCount
@@ -232,14 +268,18 @@ public struct AIAcceptedLearningMaintenance {
             var warnings = loaded.warnings + loadedFeedback.warnings
             if summaryExists, summary == nil {
                 warnings.append("summary_unreadable")
-            } else if !records.isEmpty, summary == nil {
-                warnings.append("summary_missing")
-            } else if !summaryIsCurrent {
-                warnings.append("summary_stale")
+            } else if loaded.readError == nil {
+                if !records.isEmpty, summary == nil {
+                    warnings.append("summary_missing")
+                } else if !summaryIsCurrent {
+                    warnings.append("summary_stale")
+                }
             }
 
             let feedbackSummaryIsCurrent: Bool
-            if feedbackRecords.isEmpty, !feedbackSummaryExists {
+            if loadedFeedback.readError != nil {
+                feedbackSummaryIsCurrent = false
+            } else if feedbackRecords.isEmpty, !feedbackSummaryExists {
                 feedbackSummaryIsCurrent = feedbackSummary == nil
             } else {
                 feedbackSummaryIsCurrent = feedbackRecords.count <= effectiveMaxRecordCount
@@ -248,10 +288,12 @@ public struct AIAcceptedLearningMaintenance {
             }
             if feedbackSummaryExists, feedbackSummary == nil {
                 warnings.append("feedback_summary_unreadable")
-            } else if !feedbackRecords.isEmpty, feedbackSummary == nil {
-                warnings.append("feedback_summary_missing")
-            } else if !feedbackSummaryIsCurrent {
-                warnings.append("feedback_summary_stale")
+            } else if loadedFeedback.readError == nil {
+                if !feedbackRecords.isEmpty, feedbackSummary == nil {
+                    warnings.append("feedback_summary_missing")
+                } else if !feedbackSummaryIsCurrent {
+                    warnings.append("feedback_summary_stale")
+                }
             }
 
             return AIAcceptedLearningMaintenanceStatus(
@@ -262,7 +304,8 @@ public struct AIAcceptedLearningMaintenance {
                     exists: historyExists,
                     recordCount: records.count,
                     historyHash: historyHash,
-                    mtime: historyMtime
+                    mtime: historyMtime,
+                    readError: loaded.readError
                 ),
                 summary: AIAcceptedLearningSummaryStatus(
                     path: summaryURL.path,
@@ -286,7 +329,8 @@ public struct AIAcceptedLearningMaintenance {
                         exists: feedbackHistoryExists,
                         recordCount: feedbackRecords.count,
                         historyHash: feedbackHistoryHash,
-                        mtime: feedbackHistoryMtime
+                        mtime: feedbackHistoryMtime,
+                        readError: loadedFeedback.readError
                     ),
                     summary: AIAcceptedFeedbackSummaryStatus(
                         path: feedbackSummaryURL.path,
@@ -437,7 +481,7 @@ public struct AIAcceptedLearningMaintenance {
         do {
             data = try Data(contentsOf: historyURL)
         } catch {
-            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: historyURL.path) {
+            if isStorageNoSuchFileError(error) {
                 return ([], 0, [])
             }
             throw error
@@ -454,9 +498,15 @@ public struct AIAcceptedLearningMaintenance {
     private func loadRecords() -> (
         records: [AIAcceptedLearningRecord],
         corruptedLineCount: Int,
+        readError: String?,
         warnings: [String]
     ) {
-        (try? loadRecordsOrThrow()) ?? ([], 0, [])
+        do {
+            let loaded = try loadRecordsOrThrow()
+            return (loaded.records, loaded.corruptedLineCount, nil, loaded.warnings)
+        } catch {
+            return ([], 0, readErrorSummary(error), ["history_unreadable"])
+        }
     }
 
     private func loadSummary() -> (exists: Bool, summary: AIAcceptedLanguageSummary?) {
@@ -478,7 +528,7 @@ public struct AIAcceptedLearningMaintenance {
         do {
             data = try Data(contentsOf: feedbackHistoryURL)
         } catch {
-            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: feedbackHistoryURL.path) {
+            if isStorageNoSuchFileError(error) {
                 return ([], 0, [])
             }
             throw error
@@ -495,9 +545,20 @@ public struct AIAcceptedLearningMaintenance {
     private func loadFeedbackRecords() -> (
         records: [AIAcceptedFeedbackRecord],
         corruptedLineCount: Int,
+        readError: String?,
         warnings: [String]
     ) {
-        (try? loadFeedbackRecordsOrThrow()) ?? ([], 0, [])
+        do {
+            let loaded = try loadFeedbackRecordsOrThrow()
+            return (loaded.records, loaded.corruptedLineCount, nil, loaded.warnings)
+        } catch {
+            return ([], 0, readErrorSummary(error), ["feedback_history_unreadable"])
+        }
+    }
+
+    private func readErrorSummary(_ error: any Swift.Error) -> String {
+        let nsError = error as NSError
+        return "\(nsError.domain)(\(nsError.code))"
     }
 
     private func loadFeedbackSummary() -> (exists: Bool, summary: AIAcceptedFeedbackSummary?) {

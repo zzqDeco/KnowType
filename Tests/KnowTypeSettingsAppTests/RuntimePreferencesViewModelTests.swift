@@ -7,7 +7,6 @@ final class RuntimePreferencesViewModelTests: XCTestCase {
     func testViewModelLoadsStoredPreferences() throws {
         let store = makeStore()
         let preferences = InputMethodRuntimePreferences(
-            inputScheme: .xiaohe,
             candidatePageSize: 6,
             candidateLayoutMode: .verticalPreferred,
             cloudContinuationEnabled: false,
@@ -27,7 +26,6 @@ final class RuntimePreferencesViewModelTests: XCTestCase {
         let store = makeStore()
         let viewModel = RuntimePreferencesViewModel(store: store)
 
-        viewModel.setInputScheme(.xiaohe)
         viewModel.setCandidatePageSize(6)
         viewModel.setCandidateLayoutMode(.verticalPreferred)
         viewModel.setCloudContinuationEnabled(false)
@@ -37,7 +35,6 @@ final class RuntimePreferencesViewModelTests: XCTestCase {
 
         XCTAssertNil(viewModel.lastErrorMessage)
         XCTAssertEqual(store.loadPreferences(), viewModel.preferences)
-        XCTAssertEqual(store.loadPreferences().inputScheme, .xiaohe)
         XCTAssertEqual(store.loadPreferences().candidatePageSize, 6)
         XCTAssertEqual(store.loadPreferences().candidateLayoutMode, .verticalPreferred)
         XCTAssertFalse(store.loadPreferences().cloudContinuationEnabled)
@@ -50,7 +47,6 @@ final class RuntimePreferencesViewModelTests: XCTestCase {
     func testViewModelResetsToDefaults() {
         let store = makeStore()
         let viewModel = RuntimePreferencesViewModel(store: store)
-        viewModel.setInputScheme(.xiaohe)
         viewModel.setCloudContinuationEnabled(false)
 
         viewModel.resetToDefaults()

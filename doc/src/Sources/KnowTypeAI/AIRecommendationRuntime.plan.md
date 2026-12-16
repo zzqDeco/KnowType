@@ -57,7 +57,10 @@ construction, cache interaction, health reporting, and the final
   call), relying on generation/requestID fencing to drop late results.
 - `withTimeout` (`TimeoutRace`) uses a 3-state lock machine so its
   `CheckedContinuation` is guaranteed to resume exactly once under any race of
-  timeout, cancellation, or error.
+  timeout, cancellation, or error. Single-flight waiters share the owner's
+  attempt without multiplying timeout failures, and a hard timeout returns to
+  callers immediately while any cancellation-resistant transport retains its
+  interactive gate lease until actual completion.
 - Registry generation changes fence the old runtime operation. A provider that
   ignores cancellation can finish, but its result is `.stale` and is dropped
   before candidate UI publication.

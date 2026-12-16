@@ -3,126 +3,72 @@ import KnowTypeCore
 @testable import KnowTypeInputMethod
 
 final class MVPAcceptanceTests: XCTestCase {
-    func testChineseCorrectionAndTabContinuationFlow() async {
-        let pipeline = SessionSuggestionPipeline()
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "wo jue de zhege fagnan", locale: .zhCN)
+    func testPrefixLockedChineseContinuationCommitsWithoutRewritingLockedPrefix() async {
+        let engine = PrefixContinuationEngine()
+        let lockedPrefix = LockedPrefix(
+            text: "我觉得这个方案",
+            rawInput: "wojuedezhegefangan",
+            candidateID: "rime:0"
+        )
+        let continuations = await engine.continuations(
+            for: lockedPrefix,
+            context: InputContext(rawInput: lockedPrefix.rawInput, locale: .zhCN),
+            lengthLevel: .medium,
+            maxCandidates: 3
         )
         let controller = InputCompositionController()
-        let result = controller.handle(
-            action: .tab,
-            prefixCandidates: response.prefixCandidates,
-            continuationCandidates: response.continuationCandidates,
-            originalText: "wo jue de zhege fagnan"
+        let prefixCandidate = CorrectionCandidate(
+            text: lockedPrefix.text,
+            source: "rime:0",
+            confidence: 1.0,
+            correctionLevel: .contextual
         )
 
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertEqual(result, .commit("我觉得这个方案还有进一步优化空间"))
-    }
-
-    func testChineseCorrectionSupportsContinuousPinyinInput() async {
-        let pipeline = SessionSuggestionPipeline()
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "wojuedezhegefagnan", locale: .zhCN)
-        )
-        let controller = InputCompositionController()
-        let result = controller.handle(
+        let spaceResult = controller.handle(
             action: .space,
-            prefixCandidates: response.prefixCandidates,
-            continuationCandidates: response.continuationCandidates,
-            originalText: "wojuedezhegefagnan"
+            prefixCandidates: [prefixCandidate],
+            continuationCandidates: continuations,
+            originalText: lockedPrefix.rawInput
+        )
+        let tabResult = controller.handle(
+            action: .tab,
+            prefixCandidates: [prefixCandidate],
+            continuationCandidates: continuations,
+            originalText: lockedPrefix.rawInput
         )
 
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertEqual(result, .commit("我觉得这个方案"))
+        XCTAssertEqual(spaceResult, .commit("我觉得这个方案"))
+        XCTAssertEqual(tabResult, .commit("我觉得这个方案还有进一步优化空间"))
     }
 
-    func testLocalImmediateSuggestionsCanDeferContinuationsWhenProviderIsConfigured() {
-        let response = SessionSuggestionPipeline.localSuggestions(
-            for: InputContext(rawInput: "wo jue de zhege fagnan", locale: .zhCN),
-            includeFallbackContinuations: false
+    func testMixedInputPreservesTechnicalTokensAndLatencySignal() async {
+        let engine = PrefixContinuationEngine()
+        let lockedPrefix = LockedPrefix(
+            text: "这个 API latency 有点高",
+            rawInput: "zhege api latency youdian gao",
+            candidateID: "rime:0"
         )
-
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertFalse(response.prefixCandidates.isEmpty)
-        XCTAssertTrue(response.continuationCandidates.isEmpty)
-    }
-
-    func testRuntimePreferencesCanDisableLocalFallbackContinuations() {
-        let response = SessionSuggestionPipeline.localSuggestions(
-            for: InputContext(rawInput: "wo jue de zhege fagnan", locale: .zhCN),
-            includeFallbackContinuations: true,
-            runtimePreferences: InputMethodRuntimePreferences(localContinuationEnabledWhenNoProvider: false)
-        )
-
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertFalse(response.prefixCandidates.isEmpty)
-        XCTAssertTrue(response.continuationCandidates.isEmpty)
-    }
-
-    func testAsyncPipelineKeepsLocalFallbackWhenCloudContinuationIsDisabledWithoutProvider() async {
-        let pipeline = SessionSuggestionPipeline(
-            runtimePreferences: InputMethodRuntimePreferences(
-                cloudContinuationEnabled: false,
-                localContinuationEnabledWhenNoProvider: true
-            )
-        )
-
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "wo jue de zhege fagnan", locale: .zhCN)
-        )
-
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertFalse(response.prefixCandidates.isEmpty)
-        XCTAssertEqual(response.continuationCandidates.first?.text, "还有进一步优化空间")
-    }
-
-    func testAsyncPipelineHonorsDisabledLocalFallbackWithoutProvider() async {
-        let pipeline = SessionSuggestionPipeline(
-            runtimePreferences: InputMethodRuntimePreferences(localContinuationEnabledWhenNoProvider: false)
-        )
-
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "wo jue de zhege fagnan", locale: .zhCN)
-        )
-
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertFalse(response.prefixCandidates.isEmpty)
-        XCTAssertTrue(response.continuationCandidates.isEmpty)
-    }
-
-    func testRuntimePreferencesCanDisableCloudContinuations() async {
-        let provider = RecordingMVPProvider()
-        let pipeline = SessionSuggestionPipeline(
-            provider: provider,
-            runtimePreferences: InputMethodRuntimePreferences(cloudContinuationEnabled: false)
-        )
-
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "wo jue de zhege fagnan", locale: .zhCN)
-        )
-
-        XCTAssertEqual(response.lockedPrefix?.text, "我觉得这个方案")
-        XCTAssertFalse(response.prefixCandidates.isEmpty)
-        XCTAssertTrue(response.continuationCandidates.isEmpty)
-        let tasks = await provider.currentTasks()
-        XCTAssertFalse(tasks.contains(.continuation))
-    }
-
-    func testMixedInputKeepsTechnicalTokensAndCommitsContinuation() async {
-        let pipeline = SessionSuggestionPipeline()
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "zhege api latnecy youdian gao", locale: .mixed)
+        let continuations = await engine.continuations(
+            for: lockedPrefix,
+            context: InputContext(rawInput: lockedPrefix.rawInput, locale: .mixed),
+            lengthLevel: .medium,
+            maxCandidates: 3
         )
         let controller = InputCompositionController()
-        let result = controller.handle(
-            action: .tab,
-            prefixCandidates: response.prefixCandidates,
-            continuationCandidates: response.continuationCandidates,
-            originalText: "zhege api latnecy youdian gao"
+        let prefixCandidate = CorrectionCandidate(
+            text: lockedPrefix.text,
+            source: "rime:0",
+            confidence: 1.0,
+            correctionLevel: .contextual
         )
 
-        XCTAssertEqual(response.lockedPrefix?.text, "这个 API latency 有点高")
+        let result = controller.handle(
+            action: .tab,
+            prefixCandidates: [prefixCandidate],
+            continuationCandidates: continuations,
+            originalText: lockedPrefix.rawInput
+        )
+
         XCTAssertEqual(result, .commit("这个 API latency 有点高需要进一步排查接口链路耗时"))
     }
 
@@ -133,41 +79,77 @@ final class MVPAcceptanceTests: XCTestCase {
         XCTAssertFalse(PrefixContinuationEngine.hasTechnicalLatencySignal("这个 capital 开销"))
     }
 
-    func testEnglishCorrectionAndFallbackContinuationFlow() async {
-        let pipeline = SessionSuggestionPipeline()
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: "I thikn this approch", locale: .enUS)
+    func testEnglishPrefixLockedFallbackContinuationFlow() async {
+        let engine = PrefixContinuationEngine()
+        let lockedPrefix = LockedPrefix(
+            text: "I think this approach",
+            rawInput: "I think this approach",
+            candidateID: "local"
+        )
+        let continuations = await engine.continuations(
+            for: lockedPrefix,
+            context: InputContext(rawInput: lockedPrefix.rawInput, locale: .enUS),
+            lengthLevel: .medium,
+            maxCandidates: 3
         )
         let controller = InputCompositionController()
-        let result = controller.handle(
-            action: .tab,
-            prefixCandidates: response.prefixCandidates,
-            continuationCandidates: response.continuationCandidates,
-            originalText: "I thikn this approch"
+        let prefixCandidate = CorrectionCandidate(
+            text: lockedPrefix.text,
+            source: "local",
+            confidence: 1.0,
+            correctionLevel: .none
         )
 
-        XCTAssertEqual(response.lockedPrefix?.text, "I think this approach")
+        let result = controller.handle(
+            action: .tab,
+            prefixCandidates: [prefixCandidate],
+            continuationCandidates: continuations,
+            originalText: lockedPrefix.rawInput
+        )
+
         XCTAssertEqual(result, .commit("I think this approach still needs more validation"))
     }
 
-    func testLevelZeroPathDoesNotRewriteOrRequireContinuation() async {
-        let path = "/Users/zq/project/KnowType"
-        let pipeline = SessionSuggestionPipeline()
-        let response = await pipeline.suggestions(
-            for: InputContext(rawInput: path, locale: .mixed)
-        )
-        let controller = InputCompositionController()
-        let result = controller.handle(
-            action: .space,
-            prefixCandidates: response.prefixCandidates,
-            continuationCandidates: response.continuationCandidates,
-            originalText: path
+    func testLevelZeroSecretInputDoesNotCallCloudProvider() async {
+        let secret = "Authorization: Bearer sk-test-secret-1234567890"
+        let provider = RecordingMVPProvider()
+        let engine = PrefixContinuationEngine(provider: provider)
+        let lockedPrefix = LockedPrefix(text: secret, rawInput: secret, candidateID: "local")
+
+        let continuations = await engine.continuations(
+            for: lockedPrefix,
+            context: InputContext(rawInput: secret, locale: .mixed),
+            lengthLevel: .medium,
+            maxCandidates: 3
         )
 
-        XCTAssertEqual(response.lockedPrefix?.text, path)
-        XCTAssertEqual(result, .commit(path))
+        XCTAssertTrue(TextProtection.containsSecretLikeContent(secret))
+        XCTAssertTrue(TextProtection.requiresNoCorrection(secret))
+        XCTAssertTrue(continuations.isEmpty)
+        let tasks = await provider.currentTasks()
+        XCTAssertTrue(tasks.isEmpty)
     }
 
+    func testLevelZeroFilePathStaysProtectedAndCommitsUnchanged() {
+        let path = "/Users/zq/project/KnowType"
+        let controller = InputCompositionController()
+        let prefixCandidate = CorrectionCandidate(
+            text: path,
+            source: "local-protection",
+            confidence: 1.0,
+            correctionLevel: .none,
+            protectedRanges: TextProtection.detectProtectedRanges(in: path)
+        )
+
+        XCTAssertTrue(TextProtection.requiresNoCorrection(path))
+        let result = controller.handle(
+            action: .space,
+            prefixCandidates: [prefixCandidate],
+            continuationCandidates: [],
+            originalText: path
+        )
+        XCTAssertEqual(result, .commit(path))
+    }
 }
 
 private actor RecordingMVPProvider: LLMProvider {

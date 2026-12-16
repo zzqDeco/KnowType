@@ -80,28 +80,6 @@ public struct TextRange: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct CandidateSegment: Codable, Sendable, Equatable {
-    public var rawRange: TextRange
-    public var tokenRange: TextRange
-    public var reading: String
-    public var text: String
-    public var isPassthrough: Bool
-
-    public init(
-        rawRange: TextRange,
-        tokenRange: TextRange,
-        reading: String,
-        text: String,
-        isPassthrough: Bool = false
-    ) {
-        self.rawRange = rawRange
-        self.tokenRange = tokenRange
-        self.reading = reading
-        self.text = text
-        self.isPassthrough = isPassthrough
-    }
-}
-
 public struct InputContext: Codable, Sendable, Equatable {
     public var rawInput: String
     public var appBundleID: String?
@@ -128,7 +106,6 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
     public var correctionLevel: CorrectionLevel
     public var protectedRanges: [ProtectedRange]
     public var rawRange: TextRange?
-    public var segments: [CandidateSegment]
 
     public init(
         text: String,
@@ -136,8 +113,7 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         confidence: Double,
         correctionLevel: CorrectionLevel,
         protectedRanges: [ProtectedRange] = [],
-        rawRange: TextRange? = nil,
-        segments: [CandidateSegment] = []
+        rawRange: TextRange? = nil
     ) {
         self.text = text
         self.source = source
@@ -145,7 +121,6 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
         self.correctionLevel = correctionLevel
         self.protectedRanges = protectedRanges
         self.rawRange = rawRange
-        self.segments = segments
     }
 }
 

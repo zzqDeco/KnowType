@@ -15,10 +15,6 @@ public final class RuntimePreferencesViewModel: ObservableObject {
         self.lastErrorMessage = nil
     }
 
-    public func setInputScheme(_ scheme: TraditionalInputEngine.Scheme) {
-        update { $0.inputScheme = scheme }
-    }
-
     public func setCandidatePageSize(_ pageSize: Int) {
         update { $0.candidatePageSize = InputMethodRuntimePreferences.clampedCandidatePageSize(pageSize) }
     }

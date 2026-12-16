@@ -5,142 +5,49 @@ import KnowTypeCore
 import XCTest
 
 final class InputHotPathPerformanceTests: XCTestCase {
-    func testCoordinatorSourceKeepsRetiredLocalConversionOutOfHotPath() throws {
-        let rootURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let coordinator = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputControllerCoordinator.swift"),
-            encoding: .utf8
-        )
-        let inputController = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputController.swift"),
-            encoding: .utf8
-        )
-        let aiRecommendationRuntime = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputAIRecommendationRuntime.swift"),
-            encoding: .utf8
-        )
-        let aiRecommendationDiagnostics = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeAI/AIRecommendationDiagnostics.swift"),
-            encoding: .utf8
-        )
-        let candidateAnchorResolver = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/CandidateAnchorResolver.swift"),
-            encoding: .utf8
-        )
-        let candidatePanelWindowController = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/CandidatePanelWindowController.swift"),
-            encoding: .utf8
-        )
-        let candidatePanelPublicationRuntime = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputCandidatePanelPublicationRuntime.swift"),
-            encoding: .utf8
-        )
-        let inputClientWriteCoordinator = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputClientWriteCoordinator.swift"),
-            encoding: .utf8
-        )
-        let inputControllerClientSeams = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputControllerHostClientSeams.swift"),
-            encoding: .utf8
-        )
-        let inputRuntimeBoundaries = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputRuntimeBoundaries.swift"),
-            encoding: .utf8
-        )
-        let inputTaskSupervisor = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/InputTaskSupervisor.swift"),
-            encoding: .utf8
-        )
-        let rimeEngine = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeInputMethod/RimeConversionEngine.swift"),
-            encoding: .utf8
-        )
-        let settingsView = try String(
-            contentsOf: rootURL.appendingPathComponent("Sources/KnowTypeSettingsUI/ProviderProfilesView.swift"),
-            encoding: .utf8
+    func testIdleDigitAndSpacePassthroughAvoidConversionAndPanelWork() {
+        let client = PerfInputControllerClient()
+        let host = PerfInputControllerHost()
+        host.currentClientValue = client
+        let engine = CountingNoopConversionEngine()
+        let coordinator = InputControllerCoordinator(
+            provider: nil,
+            inputModePreferenceStore: PerfInputModePreferenceStore(),
+            runtimePreferenceStore: PerfRuntimePreferenceStore(),
+            initialRuntimePreferences: .standard,
+            initialAppBundleID: client.bundleIdentifier,
+            userSelectionHistoryPersistence: nil,
+            conversionEngine: engine,
+            host: host,
+            anchorResolver: CandidateAnchorResolver(
+                screenProvider: PerfScreenProvider(),
+                accessibilityProvider: NoopAccessibilityAnchorProvider(),
+                traceEnabled: false
+            ),
+            enablesAsyncSuggestionRefresh: true
         )
 
-        XCTAssertFalse(coordinator.contains("SessionSuggestionPipeline.localSuggestions"))
-        XCTAssertFalse(coordinator.contains("suggestionTask"))
-        XCTAssertFalse(coordinator.contains(".localCandidates"))
-        XCTAssertFalse(coordinator.contains(".segmentCandidates("))
-        XCTAssertFalse(coordinator.contains("mergedPrefixCandidates"))
-        XCTAssertFalse(coordinator.contains("prioritizedSegmentCandidates"))
-        XCTAssertFalse(coordinator.contains("lexiconRuntime.makeEngine"))
-        XCTAssertFalse(coordinator.contains("InputMethodLexiconRuntime.defaultEngine"))
-        XCTAssertFalse(coordinator.contains("TraditionalInputEngine()"))
-        XCTAssertFalse(coordinator.contains("syncUserData"))
-        XCTAssertFalse(coordinator.contains("syncedUserDBTextSnapshot"))
-        XCTAssertFalse(inputController.contains("InputMethodLexiconRuntime.defaultRuntime"))
-        XCTAssertFalse(inputController.contains("initialEngineState"))
-        XCTAssertFalse(rimeEngine.contains("InputMethodLexiconRuntime.defaultEngine"))
-        XCTAssertFalse(rimeEngine.contains("creationLock"))
-        XCTAssertTrue(rimeEngine.contains("preemptedBySpeculativePrewarm"))
-        XCTAssertTrue(rimeEngine.contains("activeCreationMode == .speculative"))
-        XCTAssertTrue(rimeEngine.contains("shouldPreemptSpeculativePrewarm"))
-        XCTAssertTrue(rimeEngine.contains("case .space,"))
-        XCTAssertTrue(rimeEngine.contains("return rawInput.isEmpty"))
-        XCTAssertTrue(rimeEngine.contains("foregroundMayPreemptSpeculative: Self.shouldPreemptSpeculativePrewarm"))
-        XCTAssertTrue(rimeEngine.contains("NativeRimeSession.prewarm(configuration: configuration)"))
-        XCTAssertTrue(rimeEngine.contains("guard InputDebugDiagnostics.isEnabled(.rime) else"))
-        XCTAssertTrue(rimeEngine.contains("guard InputDebugDiagnostics.isEnabled(.startup) else"))
-        XCTAssertTrue(rimeEngine.contains(".init(.elapsedMs, String(format: \"%.1f\", elapsed * 1_000))"))
-        XCTAssertFalse(rimeEngine.contains("details: \"elapsedMs="))
-        XCTAssertFalse(settingsView.contains(#"Picker("Input scheme""#))
-        XCTAssertFalse(settingsView.contains("Xiaohe Shuangpin"))
-        XCTAssertTrue(inputController.contains("DispatchQueue.main.asyncAfter"))
-        XCTAssertTrue(inputController.contains("schedulePostInsertCaretVerification"))
-        XCTAssertTrue(coordinator.contains("shouldScheduleRecommendationRequest"))
-        XCTAssertTrue(coordinator.contains("let canBuildRecommendationContext"))
-        XCTAssertTrue(coordinator.contains("isProviderAvailabilityProbe"))
-        XCTAssertTrue(coordinator.contains("isProviderAvailabilityProbe = shouldScheduleRecommendationRequest && !canBuildRecommendationContext"))
-        XCTAssertTrue(coordinator.contains("shouldBuildRecommendationContext ? lexicalContextSnapshot"))
-        XCTAssertTrue(coordinator.contains("shouldBuildRecommendationContext\n                ? aiAcceptedFeedbackProvider?.snapshot"))
-        XCTAssertTrue(coordinator.contains("schedulePostInsertCaretVerification"))
-        XCTAssertFalse(coordinator.contains("scheduleDelayedReanchor { [weak self, client] in\n                    self?.aiAcceptanceRuntime.verifyPostInsertCaret"))
-        XCTAssertTrue(inputController.contains("debounceMilliseconds: 0"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("dispatchDebounceMilliseconds"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("static let dispatchDebounceMilliseconds = 450"))
-        XCTAssertTrue(aiRecommendationRuntime.contains(".pendingPlaceholder"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("private enum FSMState"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("case debouncing"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("case inFlight"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("case trailing"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("stage: .transportStarted"))
-        XCTAssertTrue(aiRecommendationRuntime.contains(".transportLeftStale"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("trailingWork = work"))
-        XCTAssertTrue(aiRecommendationRuntime.contains("dispatchTrailingIfNeeded()"))
-        XCTAssertFalse(aiRecommendationRuntime.contains(".transportCancellationRequested"))
-        XCTAssertFalse(aiRecommendationRuntime.contains(".transportCancelledByNewInput"))
-        XCTAssertFalse(coordinator.contains("fputs("))
-        XCTAssertFalse(aiRecommendationDiagnostics.contains("fputs("))
-        XCTAssertFalse(candidateAnchorResolver.contains("fputs("))
-        XCTAssertFalse(candidateAnchorResolver.contains("NSLog("))
-        XCTAssertTrue(candidateAnchorResolver.contains(".init(.probeCount, probeCount)"))
-        XCTAssertTrue(candidateAnchorResolver.contains("reason: \"throttled\""))
-        XCTAssertFalse(candidatePanelWindowController.contains("fputs("))
-        XCTAssertTrue(candidatePanelPublicationRuntime.contains("guard InputDebugDiagnostics.isEnabled(.panel) else"))
-        XCTAssertTrue(candidatePanelWindowController.contains("guard InputDebugDiagnostics.isEnabled(.panel) else"))
-        XCTAssertTrue(inputRuntimeBoundaries.contains("guard InputDebugDiagnostics.isEnabled(.panel) else"))
-        XCTAssertTrue(inputTaskSupervisor.contains("private let perfDebugEnabled"))
-        XCTAssertTrue(inputTaskSupervisor.contains("var isEnabled: Bool {\n        enabled || perfDebugEnabled\n    }"))
-        XCTAssertFalse(inputTaskSupervisor.contains("var isEnabled: Bool {\n        enabled || ProcessInfo.processInfo.environment"))
-        XCTAssertTrue(candidatePanelPublicationRuntime.contains("let publicationTraceStartedAt = InputDebugDiagnostics.isEnabled(.panel)"))
-        XCTAssertTrue(coordinator.contains("InputDebugDiagnostics.trace(\n                category: .turn"))
-        XCTAssertTrue(coordinator.contains("guard isTurnTraceEnabled || latencyTracer.isEnabled else"))
-        XCTAssertTrue(coordinator.contains("guard InputDebugDiagnostics.isEnabled(.turn) || !violations.isEmpty else"))
-        XCTAssertTrue(coordinator.contains("guard input == \".\" || input == \"\\\"\" || input == \"'\" else"))
-        XCTAssertTrue(coordinator.contains(#"previous=\(previous.kind.rawValue);source=\(previous.source.rawValue)"#))
-        XCTAssertFalse(coordinator.contains("punctuation_context_text"))
-        XCTAssertTrue(inputControllerClientSeams.contains("NSRange(location: range.location - 1, length: 1)"))
-        XCTAssertFalse(inputClientWriteCoordinator.contains("fputs("))
-        XCTAssertTrue(inputClientWriteCoordinator.contains("guard InputDebugDiagnostics.isEnabled(.clientWrite) else"))
-        XCTAssertFalse(inputRuntimeBoundaries.contains("fputs("))
-        XCTAssertFalse(aiRecommendationDiagnostics.contains("candidateCount="))
-        XCTAssertFalse(aiRecommendationDiagnostics.contains("acceptedCount="))
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "2", keyCode: 19), client: client))
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "0", keyCode: 29), client: client))
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: " ", keyCode: 49), client: client))
+
+        XCTAssertEqual(client.insertTextWrites.map(\.text), ["2", "0", " "])
+        XCTAssertEqual(engine.processCallCount, 0)
+        XCTAssertEqual(engine.resetCallCount, 0)
+        XCTAssertTrue(host.panelStates.isEmpty)
+    }
+
+    func testInputLatencyTracerCachesDebugFlagsAtInitialization() {
+        let disabledTracer = InputLatencyTracer(enabled: false, perfDebugEnabled: false)
+        XCTAssertFalse(disabledTracer.isEnabled)
+        XCTAssertEqual(disabledTracer.trace("noop") { 42 }, 42)
+
+        let enabledTracer = InputLatencyTracer(enabled: true, perfDebugEnabled: false)
+        XCTAssertTrue(enabledTracer.isEnabled)
+        XCTAssertEqual(enabledTracer.trace("active") { 99 }, 99)
+
+        let perfOnlyTracer = InputLatencyTracer(enabled: false, perfDebugEnabled: true)
+        XCTAssertTrue(perfOnlyTracer.isEnabled)
     }
 
     func testCandidateAnchorProbeBudgetsStayFixed() {
@@ -490,9 +397,6 @@ final class InputHotPathPerformanceTests: XCTestCase {
         host.currentClientValue = client
         let coordinator = InputControllerCoordinator(
             provider: nil,
-            traditionalInputEngine: TraditionalInputEngine(),
-            lexiconRuntimeSnapshot: InputMethodLexiconRuntimeSnapshot(directories: [], scheme: .fullPinyin),
-            lexiconRuntime: InputMethodLexiconRuntime(directories: []),
             inputModePreferenceStore: PerfInputModePreferenceStore(),
             runtimePreferenceStore: PerfRuntimePreferenceStore(),
             initialRuntimePreferences: .standard,
@@ -508,6 +412,23 @@ final class InputHotPathPerformanceTests: XCTestCase {
             enablesAsyncSuggestionRefresh: true
         )
         return (coordinator, client)
+    }
+}
+
+private final class CountingNoopConversionEngine: KnowTypeConversionEngine, @unchecked Sendable {
+    var isNativeActive: Bool = true
+    var activeSchemaID: String = "pinyin_simp"
+    var snapshot: ConversionEngineSnapshot = ConversionEngineSnapshot()
+    private(set) var processCallCount = 0
+    private(set) var resetCallCount = 0
+
+    func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        processCallCount += 1
+        return ConversionEngineResult(handled: false, commitText: nil, snapshot: snapshot)
+    }
+
+    func reset() {
+        resetCallCount += 1
     }
 }
 

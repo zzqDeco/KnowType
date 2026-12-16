@@ -7,14 +7,17 @@ download while Developer ID notarization is unavailable.
 
 ## Behavior Notes
 
-- The script builds `KnowType.app` and the `knowtype-inputsource-tool` helper
-  (`KnowTypePreferencePane` is retired), serializes `release-manifest.json` with
-  `python3` (`json.dump`), and stages them under a self-contained DMG root.
+- The script builds `KnowType.app`, `knowtype-inputsource-tool`, and
+  `knowtype-diagnostics-tool` (`KnowTypePreferencePane` is retired), serializes
+  `release-manifest.json` with `python3` (`json.dump`), and stages them under a
+  self-contained DMG root.
 - The DMG contains `Install KnowType.command`, `Uninstall KnowType.command`,
   `Payload/`, `Resources/release-manifest.json`, `Scripts/`, and
   `README_FIRST.txt`.
-- The packaged `Scripts/lib/` includes `provider_endpoint_summary.py` so text and
-  JSON diagnostics keep the same endpoint-redaction contract outside the repo.
+- The packaged `Scripts/lib/` includes `diagnostics-tool.sh` alongside the
+  prebuilt `knowtype-diagnostics-tool` binary so text and JSON diagnostics share
+  the exact same Swift `InstallationDiagnosticsSnapshot` parsing and endpoint
+  redaction outside the repo.
 - The install command calls `scripts/install-inputmethod.sh --from-dmg-payload`
   from inside the mounted image and records `source=dmg-dev-preview`.
   This self-contained path reads version/provenance from the payload and release

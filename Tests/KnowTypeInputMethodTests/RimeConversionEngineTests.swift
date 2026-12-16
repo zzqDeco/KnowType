@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import KnowTypeInputMethod
 import KnowTypeAI
@@ -5,10 +6,7 @@ import KnowTypeCore
 
 final class RimeConversionEngineTests: XCTestCase {
     func testUnavailableSessionTracksRawInputWithoutTraditionalCandidates() {
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: nil
-        )
+        var engine = RimeConversionEngine(configuration: nil)
 
         XCTAssertFalse(engine.isNativeActive)
         XCTAssertTrue(engine.process(.text("w")).handled)
@@ -25,10 +23,7 @@ final class RimeConversionEngineTests: XCTestCase {
     }
 
     func testUnavailableSessionDoesNotCommitCandidateSelection() {
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: nil
-        )
+        var engine = RimeConversionEngine(configuration: nil)
 
         _ = engine.process(.text("n"))
         _ = engine.process(.text("i"))
@@ -312,48 +307,8 @@ final class RimeConversionEngineTests: XCTestCase {
         XCTAssertEqual(session.syncCallCount, 1)
     }
 
-    func testRimeMaintenanceServiceSyncsOnlyAfterIdlePolicyAllowsIt() async throws {
-        let provider = CountingSyncSnapshotProvider()
-        let service = RimeMaintenanceService(snapshotProvider: provider)
-        let now = Date(timeIntervalSince1970: 1_000)
-        let policy = RimeMaintenancePolicy(idleInterval: 60, minimumSyncInterval: 600)
-
-        _ = try await service.syncUserDataIfIdle(
-            schemaID: "pinyin_simp",
-            lastInputAt: now.addingTimeInterval(-10),
-            now: now,
-            policy: policy
-        )
-        var counts = await provider.counts()
-        XCTAssertEqual(counts.existing, 1)
-        XCTAssertEqual(counts.synced, 0)
-
-        _ = try await service.syncUserDataIfIdle(
-            schemaID: "pinyin_simp",
-            lastInputAt: now.addingTimeInterval(-120),
-            now: now,
-            policy: policy
-        )
-        counts = await provider.counts()
-        XCTAssertEqual(counts.existing, 1)
-        XCTAssertEqual(counts.synced, 1)
-
-        _ = try await service.syncUserDataIfIdle(
-            schemaID: "pinyin_simp",
-            lastInputAt: now.addingTimeInterval(-120),
-            now: now.addingTimeInterval(120),
-            policy: policy
-        )
-        counts = await provider.counts()
-        XCTAssertEqual(counts.existing, 2)
-        XCTAssertEqual(counts.synced, 1)
-    }
-
     func testUnavailableSessionPreservesRawBypassForNonASCIIInput() {
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: nil
-        )
+        var engine = RimeConversionEngine(configuration: nil)
 
         XCTAssertTrue(engine.process(.text("n")).handled)
         XCTAssertTrue(engine.process(.text("i")).handled)
@@ -682,22 +637,16 @@ final class RimeConversionEngineTests: XCTestCase {
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-prewarm-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
-        // librime keeps process-global state after a session is destroyed, so do
-        // not remove this sandbox before the test process exits.
 
         NativeRimeSession.resetPrewarmStateForTesting()
         XCTAssertTrue(RimeConversionEngine.prewarmNativeSession(configuration: configuration))
         XCTAssertEqual(NativeRimeSession.prewarmMetricsForTesting().sessionCreateCalls, 1)
         XCTAssertTrue(NativeRimeSession.prewarmMetricsForTesting().hasCachedSession)
 
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: configuration
-        )
+        var engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("n")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -715,17 +664,11 @@ final class RimeConversionEngineTests: XCTestCase {
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-smoke-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
-        // librime keeps process-global state after a session is destroyed, so do
-        // not remove this sandbox before the test process exits.
 
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: configuration
-        )
+        var engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("w")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -747,8 +690,7 @@ final class RimeConversionEngineTests: XCTestCase {
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-mode-options-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
         var engine = RimeConversionEngine(configuration: configuration)
@@ -790,8 +732,7 @@ final class RimeConversionEngineTests: XCTestCase {
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-active-mode-options-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
         var engine = RimeConversionEngine(configuration: configuration)
@@ -825,17 +766,11 @@ final class RimeConversionEngineTests: XCTestCase {
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-paging-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
-        // librime keeps process-global state after a session is destroyed, so do
-        // not remove this sandbox before the test process exits.
 
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: configuration
-        )
+        var engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("s")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -861,17 +796,11 @@ final class RimeConversionEngineTests: XCTestCase {
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-nonascii-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
-        // librime keeps process-global state after a session is destroyed, so do
-        // not remove this sandbox before the test process exits.
 
-        var engine = RimeConversionEngine(
-            traditionalInputEngine: TraditionalInputEngine(),
-            configuration: configuration
-        )
+        var engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("n")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -985,33 +914,6 @@ final class RimeConversionEngineTests: XCTestCase {
         let provider = RimeUserDBTextSnapshotProvider(configuration: configuration)
         let snapshot = try await provider.userDBTextSnapshot(schemaID: "nested_schema")
         XCTAssertEqual(snapshot.fileURL.lastPathComponent, "real_top_dict.userdb.txt")
-    }
-
-    func testMaintenanceServiceCoalescesConcurrentIdleSyncCalls() async throws {
-        let provider = DelayedSyncSnapshotProvider(delayNanoseconds: 80_000_000)
-        let service = RimeMaintenanceService(snapshotProvider: provider)
-        let now = Date()
-        let lastInputAt = now.addingTimeInterval(-120)
-        let policy = RimeMaintenancePolicy(idleInterval: 60, minimumSyncInterval: 600)
-
-        async let first = service.syncUserDataIfIdle(
-            schemaID: "pinyin_simp",
-            lastInputAt: lastInputAt,
-            now: now,
-            policy: policy
-        )
-        async let second = service.syncUserDataIfIdle(
-            schemaID: "pinyin_simp",
-            lastInputAt: lastInputAt,
-            now: now,
-            policy: policy
-        )
-        let (firstResult, secondResult) = try await (first, second)
-
-        XCTAssertEqual(firstResult.schemaID, "pinyin_simp")
-        XCTAssertEqual(secondResult.schemaID, "pinyin_simp")
-        let syncCalls = await provider.syncCount
-        XCTAssertEqual(syncCalls, 1)
     }
 
     func testTransientCreateForegroundFailureRecoversOnSubsequentReset() throws {
@@ -1133,23 +1035,12 @@ final class RimeConversionEngineTests: XCTestCase {
         XCTAssertTrue(response.prefixCandidates.allSatisfy { $0.protectedRanges.isEmpty })
     }
 
-    func testRimeBridgeUsesRecursiveAPIMutexAndSerializesConcurrentTypingAndSync() throws {
-        let bridgeURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/KnowTypeRimeBridge/KnowTypeRimeBridge.c")
-        let bridgeSource = try String(contentsOf: bridgeURL, encoding: .utf8)
-        XCTAssertTrue(bridgeSource.contains("PTHREAD_MUTEX_RECURSIVE"))
-        XCTAssertTrue(bridgeSource.contains("ktb_rime_api_lock()"))
-        XCTAssertFalse(bridgeSource.contains("ktb_rime_sync_mutex"))
-
+    func testRimeBridgeSerializesConcurrentTypingAndSync() throws {
         let environment = ["KNOWTYPE_RIME_ENABLED": "1"]
         guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
             throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
         }
-        let sandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-rime-mutex-\(UUID().uuidString)", isDirectory: true)
+        let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
 
@@ -1178,6 +1069,17 @@ final class RimeConversionEngineTests: XCTestCase {
         }
         XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
     }
+}
+
+private enum RimeProcessSandbox {
+    static let directory: URL = {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-rime-test-sandbox-\(UUID().uuidString)", isDirectory: true)
+        atexit {
+            try? FileManager.default.removeItem(at: RimeProcessSandbox.directory)
+        }
+        return url
+    }()
 }
 
 private func temporaryDirectory(name: String) -> URL {
@@ -1219,59 +1121,5 @@ private final class FakeRimeUserDBSnapshotSession: RimeUserDBMaintenanceSession,
 
     func userDictionaryName(schemaID _: String) -> String? {
         dictionaryName
-    }
-}
-
-private actor CountingSyncSnapshotProvider: RimeUserDBTextSnapshotSyncProviding {
-    private(set) var existingCount = 0
-    private(set) var syncCount = 0
-
-    func counts() -> (existing: Int, synced: Int) {
-        (existingCount, syncCount)
-    }
-
-    func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
-        existingCount += 1
-        return snapshot(schemaID: schemaID, content: "existing\t已有\t1\n")
-    }
-
-    func syncedUserDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
-        syncCount += 1
-        return snapshot(schemaID: schemaID, content: "synced\t同步\t2\n")
-    }
-
-    private func snapshot(schemaID: String, content: String) -> RimeUserDBTextSnapshot {
-        RimeUserDBTextSnapshot(
-            schemaID: schemaID,
-            fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
-            content: content
-        )
-    }
-}
-
-private actor DelayedSyncSnapshotProvider: RimeUserDBTextSnapshotSyncProviding {
-    private let delayNanoseconds: UInt64
-    private(set) var syncCount = 0
-
-    init(delayNanoseconds: UInt64) {
-        self.delayNanoseconds = delayNanoseconds
-    }
-
-    func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
-        RimeUserDBTextSnapshot(
-            schemaID: schemaID,
-            fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
-            content: "existing\t已有\t1\n"
-        )
-    }
-
-    func syncedUserDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
-        syncCount += 1
-        try? await Task.sleep(nanoseconds: delayNanoseconds)
-        return RimeUserDBTextSnapshot(
-            schemaID: schemaID,
-            fileURL: URL(fileURLWithPath: "/tmp/\(schemaID).userdb.txt"),
-            content: "synced\t同步\t2\n"
-        )
     }
 }

@@ -37,4 +37,13 @@ public enum ProviderEndpointURLPolicy {
         }
         return redactedQuery ? "\(summary) [query redacted]" : summary
     }
+
+    public static func privacySafeSummary(rawValue: String?) -> String {
+        guard let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let url = URL(string: trimmed) else {
+            return "<invalid endpoint>"
+        }
+        return privacySafeSummary(url)
+    }
 }

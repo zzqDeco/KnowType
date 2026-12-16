@@ -2,7 +2,7 @@
 
 ## Responsibility
 
-`RuntimePreferencesViewModel` edits candidate layout, page size, and continuation runtime preferences. It still preserves the legacy input-scheme field through the shared model for compatibility, but the Rime-only settings UI no longer exposes that control.
+`RuntimePreferencesViewModel` edits candidate layout, page size, and continuation runtime preferences. Legacy persisted `"inputScheme"` / `runtime.input.scheme` values are ignored by `InputMethodRuntimePreferences`.
 
 ## Boundaries
 

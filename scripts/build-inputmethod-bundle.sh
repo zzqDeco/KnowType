@@ -110,7 +110,6 @@ for resource_path in "$ROOT_DIR"/Resources/InputMethod/*; do
     cp "$resource_path" "$CONTENTS_DIR/Resources/"
   fi
 done
-copy_swiftpm_resource_bundle "KnowType_KnowTypeCore.bundle"
 copy_swiftpm_resource_bundle "KnowType_KnowTypeSettingsUI.bundle"
 if [[ -d "$RIME_VENDOR_DIR/dist/lib" ]]; then
   mkdir -p "$FRAMEWORKS_DIR"

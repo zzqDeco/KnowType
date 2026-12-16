@@ -103,14 +103,19 @@ bundle_path="$(
 )"
 
 swift build --package-path "$ROOT_DIR" --configuration "$CONFIGURATION" --product knowtype-inputsource-tool >&2
+swift build --package-path "$ROOT_DIR" --configuration "$CONFIGURATION" --product knowtype-diagnostics-tool >&2
 bin_dir="$(swift build --package-path "$ROOT_DIR" --configuration "$CONFIGURATION" --show-bin-path 2>/dev/null)"
 inputsource_tool_path="$bin_dir/knowtype-inputsource-tool"
+diagnostics_tool_path="$bin_dir/knowtype-diagnostics-tool"
 [[ -x "$inputsource_tool_path" ]] || die "missing input-source helper: $inputsource_tool_path"
+[[ -x "$diagnostics_tool_path" ]] || die "missing diagnostics helper: $diagnostics_tool_path"
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$inputsource_tool_path" >/dev/null
+codesign --force --sign "${CODESIGN_IDENTITY:--}" "$diagnostics_tool_path" >/dev/null
 
 [[ -d "$bundle_path" ]] || die "missing built input method bundle: $bundle_path"
 codesign --verify --deep --strict "$bundle_path"
 codesign --verify --strict "$inputsource_tool_path"
+codesign --verify --strict "$diagnostics_tool_path"
 
 artifact_stem="KnowType-v${VERSION}-macos-dev-preview"
 staging_dir="$RELEASE_DIR/${artifact_stem}-dmg-root"
@@ -126,9 +131,10 @@ cp "$ROOT_DIR/scripts/uninstall-inputmethod.sh" "$staging_dir/Scripts/"
 cp "$ROOT_DIR/scripts/diagnose-inputmethod.sh" "$staging_dir/Scripts/"
 cp "$ROOT_DIR/scripts/lib/inputsource-ids.sh" "$staging_dir/Scripts/lib/"
 cp "$ROOT_DIR/scripts/lib/inputsource-tool.sh" "$staging_dir/Scripts/lib/"
+cp "$ROOT_DIR/scripts/lib/diagnostics-tool.sh" "$staging_dir/Scripts/lib/"
 cp "$ROOT_DIR/scripts/lib/inputmethod-installation.sh" "$staging_dir/Scripts/lib/"
-cp "$ROOT_DIR/scripts/lib/provider_endpoint_summary.py" "$staging_dir/Scripts/lib/"
 cp "$inputsource_tool_path" "$staging_dir/Scripts/bin/"
+cp "$diagnostics_tool_path" "$staging_dir/Scripts/bin/"
 
 release_commit="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 release_tag="${KNOWTYPE_RELEASE_TAG:-}"
@@ -240,7 +246,8 @@ chmod +x \
   "$staging_dir/Scripts/install-inputmethod.sh" \
   "$staging_dir/Scripts/uninstall-inputmethod.sh" \
   "$staging_dir/Scripts/diagnose-inputmethod.sh" \
-  "$staging_dir/Scripts/bin/knowtype-inputsource-tool"
+  "$staging_dir/Scripts/bin/knowtype-inputsource-tool" \
+  "$staging_dir/Scripts/bin/knowtype-diagnostics-tool"
 
 hdiutil create \
   -volname "KnowType v${VERSION} Developer Preview" \
