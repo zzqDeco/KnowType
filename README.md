@@ -535,27 +535,38 @@ commands, code-like text, and protected app contexts.
 
 Correction-protected examples include:
 
-- URLs and `www.` addresses, including bare `.bar` domains such as `nic.bar`
-  and `cocktail.bar`. Unschemed, pathless, portless lexical code tokens such as
-  `foo.bar`, `user.bar`, and `self.coordinator` remain excluded from URL
-  classification; dotted calls remain code-protected. Explicit schemes,
-  `www.`, paths, and ports take URL precedence. This is a lexical rule, not DNS
-  validation; inner `camelCase`/`snake_case` protection is unchanged.
+- URLs, `www.` addresses, explicit path/port endpoints, and known bare domains
+  (such as `github.com`, `openai.com`, `go.dev`, `nic.bar`). Unknown bare dotted
+  pairs and code-prefixed short-TLD tokens such as `Mr.Smith`, `ok.thanks`,
+  `v1.beta`, `account.id`, `user.io`, `data.ai`, `config.dev`, `item.to`,
+  `foo.bar`, and `self.coordinator` remain excluded from URL classification;
+  dotted calls remain code-protected. Explicit schemes, `www.`, paths, and ports
+  take URL precedence. This is a lexical rule, not DNS validation; inner
+  `camelCase`/`snake_case` protection is unchanged.
 - email-like input
-- absolute, home-relative, and relative file paths
+- multi-segment, extension, dotfile, home-relative (`~/`), and relative
+  (`./`, `../`) file paths (single-segment slash commands such as `/help` and
+  `/今天` are not treated as file paths)
 - command-like input such as `swift test` or `git status`
-- code-like snippets containing braces, semicolons, `=>`, or callable expressions such as `console.log("x")`
+- code-like snippets containing braces, `=>`, code-style semicolons, or callable
+  expressions such as `console.log("x")` (mid-sentence prose semicolons such as
+  `I agree; however, we should wait` remain editable)
 - Terminal, iTerm, and Xcode sessions by bundle identifier
 
 Real-time AI recommendation uses a narrower cloud privacy gate: `AI 已禁用`
 appears only when raw input or confirmed prefix looks like a credential, such as
-API keys, bearer tokens, JWTs, private keys, or password/token assignments.
+API keys, bearer tokens, JWTs, private keys, or credential assignments/query
+parameters (non-credential token metrics like `max_token: 4096`, prose/schema
+labels like `password: required` or `token: 数量太多`, and benign `?key=...`
+queries do not disable AI).
 Secret-like Rime candidate hints are filtered without disabling the whole
 request.
-Accepted AI learning uses the same secret-like hard block: credential-shaped
-accepted text is not recorded, while ordinary technical text can be summarized
-locally for future recommendations. AI feedback learning follows the same
-secret-only block and records only verified post-accept edits.
+Accepted AI learning and local lexical profiles use the same secret-like hard
+block: credential-shaped text is filtered, while ordinary English words,
+technical tokens (`Swift`, `FastAPI`, `macOS`, `KnowType`, `JSON`, `camelCase`,
+`snake_case`), and developer sentences can be summarized locally for future
+recommendations. AI feedback learning follows the same secret-only block and
+records only verified post-accept edits.
 
 Technical tokens such as `API`, `JSON`, `FastAPI`, `iOS`, `macOS`,
 `InputMethodKit`, `snake_case`, and `camelCase` are preserved or canonicalized.

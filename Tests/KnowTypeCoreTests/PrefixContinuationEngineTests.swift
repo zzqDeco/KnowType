@@ -425,15 +425,137 @@ final class PrefixContinuationEngineTests: XCTestCase {
         )
         XCTAssertEqual(
             PrefixContinuationEngine.sanitizeContinuationDetailed(
-                "? Hello world",
-                lockedPrefix: "Hello"
+                "? Hello world again",
+                lockedPrefix: "Hello world"
             ),
             ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
         )
         XCTAssertEqual(
             PrefixContinuationEngine.sanitizeContinuationDetailed(
-                "、甲乙",
-                lockedPrefix: "甲"
+                "、我觉得这个方案还有问题",
+                lockedPrefix: "我觉得这个方案"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+    }
+
+    func testSanitizerPreservesMeaningfulSingleLeadingSpaceWithoutBreakingTightSuffixes() {
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                " I think",
+                lockedPrefix: "Wait,"
+            ),
+            ContinuationSanitizationResult(text: " I think", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                " is fast",
+                lockedPrefix: "KnowType"
+            ),
+            ContinuationSanitizationResult(text: " is fast", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "   is fast  \n",
+                lockedPrefix: "KnowType"
+            ),
+            ContinuationSanitizationResult(text: " is fast", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "\tis fast\n",
+                lockedPrefix: "KnowType"
+            ),
+            ContinuationSanitizationResult(text: " is fast", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "s",
+                lockedPrefix: "KnowType"
+            ),
+            ContinuationSanitizationResult(text: "s", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                " is fast",
+                lockedPrefix: "KnowType "
+            ),
+            ContinuationSanitizationResult(text: "is fast", reason: .accepted)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "\n\nis fast\n",
+                lockedPrefix: "KnowType"
+            ),
+            ContinuationSanitizationResult(text: "is fast", reason: .accepted)
+        )
+    }
+
+    func testSanitizerAllowsNaturalShortPrefixContinuationsAndReduplicationWhileRejectingLongEchoes() {
+        let shortAllowed: [(prefix: String, response: String, expected: ContinuationSanitizationResult)] = [
+            ("今天", "，今天天气不错", ContinuationSanitizationResult(text: "，今天天气不错", reason: .accepted)),
+            ("今天", "今天，今天天气不错", ContinuationSanitizationResult(text: "，今天天气不错", reason: .repeatedPrefixRepaired)),
+            ("可以", "，可以先验证一下", ContinuationSanitizationResult(text: "，可以先验证一下", reason: .accepted)),
+            ("不", "，不知道", ContinuationSanitizationResult(text: "，不知道", reason: .accepted)),
+            ("the", ", the other one", ContinuationSanitizationResult(text: ", the other one", reason: .accepted)),
+            ("Hello", "? Hello world", ContinuationSanitizationResult(text: "? Hello world", reason: .accepted)),
+            ("甲", "、甲乙", ContinuationSanitizationResult(text: "、甲乙", reason: .accepted)),
+            ("哈哈", "哈哈哈哈", ContinuationSanitizationResult(text: "哈哈", reason: .repeatedPrefixRepaired))
+        ]
+        for testCase in shortAllowed {
+            XCTAssertEqual(
+                PrefixContinuationEngine.sanitizeContinuationDetailed(
+                    testCase.response,
+                    lockedPrefix: testCase.prefix
+                ),
+                testCase.expected,
+                "\(testCase.prefix) + \(testCase.response)"
+            )
+        }
+
+        // Exact duplicate before stripping must still be rejected even for short prefixes.
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed("哈哈", lockedPrefix: "哈哈"),
+            ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed("今天", lockedPrefix: "今天"),
+            ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
+        )
+
+        // Genuine long-prefix echoes and direct prefix echoes remain rejected.
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "，我觉得这个方案不错",
+                lockedPrefix: "我觉得这个方案"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "我觉得这个方案我觉得这个方案",
+                lockedPrefix: "我觉得这个方案"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "InputMethodKitInputMethodKit is useful",
+                lockedPrefix: "InputMethodKit"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                ", InputMethodKit is useful",
+                lockedPrefix: "InputMethodKit"
+            ),
+            ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
+        )
+        XCTAssertEqual(
+            PrefixContinuationEngine.sanitizeContinuationDetailed(
+                "HelloHello world",
+                lockedPrefix: "Hello"
             ),
             ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
         )

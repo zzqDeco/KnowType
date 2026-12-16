@@ -55,22 +55,27 @@ degraded conversion state instead of synthesizing hidden local candidates.
 
 - `TextProtection` detects Level 0 correction-protection input such as secrets,
   URLs, emails, paths, commands (including shell pipes and redirections),
-  code-like snippets, and protected app contexts, and separately exposes
-  secret-like credential detection for cloud AI hard blocks. `requiresNoCorrection`
-  includes `containsSecretLikeContent` so secrets are also blocked from local
-  correction, lexical profile capture, and selection-history persistence without
-  changing the secret-only real-time cloud AI gate. Bare `.bar` hosts such as
-  `nic.bar` and `cocktail.bar` retain URL protection alone and in prose, while
-  ambiguous unschemed file/code suffixes (`.app`, `.sh`, `.cc`, `.info`) and
-  code-prefixed `.local`/`.test` tokens (such as `config.local`, `foo.test`)
-  stay excluded from bare URL matching (`https://knowtype.app`,
-  `example.sh/install`, `api.local:8080`, `printer.local`, `self.com`,
-  `this.dev`, `super.ai` retain URL protection). Sub-`url` ranges covered by
-  `email`, `file_path`, or wider `url` matches are suppressed. Dotted calls,
-  including bare `.bar` followed by `(` after optional whitespace, remain
-  code-protected; explicit schemes, `www.`, paths, and ports keep URL
-  precedence. This is lexical disambiguation, not DNS or intent validation, and
-  it does not change the secret-only cloud AI gate.
+  code-like snippets, and protected app contexts (`isProtectedAppBundleID`), and
+  separately exposes secret-like credential detection for cloud AI hard blocks.
+  `requiresNoCorrection` includes `containsSecretLikeContent` so secrets are
+  also blocked from local correction, lexical profile capture, and
+  selection-history persistence without changing the secret-only real-time cloud
+  AI gate. Unschemed bare-domain URL matching uses explicit TLD allowlists
+  rather than defaulting unknown dotted pairs to URLs: classic/reserved domains
+  (such as `github.com`, `openai.com`, `ark.cn-beijing.volces.com`, `self.com`)
+  and non-code-prefixed short/tech domains (`go.dev`, `knowtype.ai`,
+  `printer.local`, `nic.bar`, `cocktail.bar`) keep URL protection, while unknown
+  dotted pairs and code-prefixed tech-TLD identifiers (`Mr.Smith`, `Dr.Zhang`,
+  `hello.world`, `ok.thanks`, `v1.beta`, `account.id`, `user.io`, `data.ai`,
+  `config.dev`, `item.to`, `KnowType.app`, `install.sh`, `main.cc`, `self.info`,
+  `config.local`, `foo.test`) stay excluded unless given an explicit scheme,
+  `www.`, port, or path. Slash commands (`/help`, `/今天`) are excluded from
+  `file_path`, and mid-sentence prose semicolons (`I agree; however, ...`) do
+  not trigger code-like protection. Sub-`url` ranges covered by `email`,
+  `file_path`, or wider `url` matches are suppressed. Dotted calls, including
+  bare `.bar` followed by `(` after optional whitespace, remain code-protected.
+  This is lexical disambiguation, not DNS or intent validation, and it does not
+  change the secret-only cloud AI gate.
 - `TraditionalInputEngine` provides clean-room MVP pinyin decoding with compact segmentation, indexed lexicon lookup, typo normalization, same-pinyin candidates, partial-syllable handling, and initial abbreviations.
 - `TraditionalInputEngine` is retained for core/offline tests, package-level demos, and lexicon tooling, but it is retired from the production IMK key path.
 - `TraditionalInputEngine` raw-range segment metadata is legacy/offline behavior; the production IMK frontend no longer generates or applies those segment candidates.

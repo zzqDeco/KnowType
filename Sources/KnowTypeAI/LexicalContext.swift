@@ -260,11 +260,10 @@ public struct LexicalContextBuilder: Sendable {
     private static let asciiWordRegex = LexicalContextRegex(#"[A-Za-z0-9_]"#)
     private static let hanRegex = LexicalContextRegex(#"\p{Han}"#)
     private static let numericRegex = LexicalContextRegex(#"^\d+$"#)
-    private static let protectedPrefixRegex = LexicalContextRegex(#"^(https?://|[A-Za-z]:/|/|~/)"#)
-    private static let acceptedProtectedPrefixRegex = LexicalContextRegex(#"(?i)^(https?://|www\.|[A-Za-z]:[\\/]|/|~/|\./|\.\./)"#)
+    private static let acceptedProtectedPrefixRegex = LexicalContextRegex(#"(?i)^([a-z][a-z0-9+.-]*://|www\.|[A-Za-z]:[\\/]|/|~/|\./|\.\./)"#)
     private static let acceptedEmailRegex = LexicalContextRegex(#"(?i)^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$"#)
     private static let acceptedHostRegex = LexicalContextRegex(#"(?i)^[A-Z0-9.-]+\.[A-Z]{2,}([/?#].*)?$"#)
-    private static let technicalTokenRegex = LexicalContextRegex(#"^[A-Za-z0-9_./:-]{2,}$"#)
+    private static let levelZeroRangeReasons: Set<String> = ["url", "email", "file_path"]
 
     public var maxTerms: Int
     public var maxRecentCommits: Int
@@ -513,18 +512,24 @@ public struct LexicalContextBuilder: Sendable {
         guard !clean.isEmpty, clean.count <= 48 else {
             return nil
         }
-        if TextProtection.requiresNoCorrection(clean) {
+        if TextProtection.containsSecretLikeContent(clean) {
             return nil
         }
         if Self.numericRegex.matches(clean) {
             return nil
         }
-        if Self.protectedPrefixRegex.matches(clean) {
+        if Self.acceptedProtectedPrefixRegex.matches(clean) {
+            return nil
+        }
+        if Self.acceptedEmailRegex.matches(clean) {
+            return nil
+        }
+        if TextProtection.detectProtectedRanges(in: clean).contains(where: { Self.levelZeroRangeReasons.contains($0.reason) }) {
             return nil
         }
         let hasHan = Self.hanRegex.matches(clean)
-        let isTechnicalToken = Self.technicalTokenRegex.matches(clean)
-        guard hasHan || !isTechnicalToken else {
+        let hasWord = Self.wordRegex.matches(clean)
+        guard hasHan || hasWord else {
             return nil
         }
         return clean

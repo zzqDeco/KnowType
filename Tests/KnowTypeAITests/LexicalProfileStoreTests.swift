@@ -23,7 +23,7 @@ final class LexicalProfileStoreTests: XCTestCase {
 
         let terms = RimeUserDBTextParser(maxTerms: 5).parse(content)
 
-        XCTAssertEqual(terms.map(\.text), ["费用", "测试", "真实词", "方案", "回退方案"])
+        XCTAssertEqual(terms.map(\.text), ["API", "费用", "测试", "真实词", "方案"])
         XCTAssertEqual(terms.first?.source, "rime-userdb")
         XCTAssertEqual(terms.first?.score, 1)
         XCTAssertLessThan(terms[1].score, 1)
@@ -357,6 +357,47 @@ final class LexicalProfileStoreTests: XCTestCase {
             XCTAssertNil(
                 LexicalContextBuilder.sanitizedProfileText(secret),
                 "\(secret) must not enter lexical profile"
+            )
+        }
+    }
+
+    func testSanitizedProfileTextRetainsEnglishAndTechnicalTokensWhileFilteringProtectedValues() {
+        let allowed = [
+            "Swift",
+            "FastAPI",
+            "macOS",
+            "KnowType",
+            "JSON",
+            "API",
+            "camelCase",
+            "snake_case",
+            "hello world",
+            "使用 FastAPI 和 Swift 开发"
+        ]
+        for token in allowed {
+            XCTAssertEqual(
+                LexicalContextBuilder.sanitizedProfileText(token),
+                token,
+                "\(token) should be retained in lexical profile"
+            )
+        }
+
+        let rejected = [
+            "123456",
+            "https://example.com/path",
+            "www.example.com",
+            "github.com",
+            "support@example.com",
+            "/Users/zq/project",
+            "~/Library/Input Methods",
+            "./scripts/env.sh",
+            "../README.md",
+            "..."
+        ]
+        for value in rejected {
+            XCTAssertNil(
+                LexicalContextBuilder.sanitizedProfileText(value),
+                "\(value) should be filtered from lexical profile"
             )
         }
     }

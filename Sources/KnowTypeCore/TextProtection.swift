@@ -1,5 +1,26 @@
 import Foundation
 
+private struct CompiledRegex: @unchecked Sendable {
+    let regex: NSRegularExpression
+
+    init(_ pattern: String, options: NSRegularExpression.Options = []) {
+        self.regex = try! NSRegularExpression(pattern: pattern, options: options)
+    }
+
+    func matches(_ text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, options: [], range: range) != nil
+    }
+
+    func firstMatchRange(in text: String) -> Range<String.Index>? {
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: nsRange) else {
+            return nil
+        }
+        return Range(match.range, in: text)
+    }
+}
+
 private struct TextProtectionRegexPattern: @unchecked Sendable {
     let regex: NSRegularExpression
     let reason: String
@@ -45,6 +66,11 @@ public enum TextProtection {
     private static let executableCommandNames: Set<String> = [
         "node", "python", "python3", "sudo", "zsh"
     ]
+    private static let knownCommandNames: Set<String> = Set(commandSubcommands.keys)
+        .union(shellBuiltins)
+        .union(pathCommandNames)
+        .union(networkCommandNames)
+        .union(executableCommandNames)
     private static let shellFilterCommandNames: Set<String> = [
         "awk", "cat", "cut", "echo", "find", "grep", "head", "jq", "ls",
         "printf", "ps", "rg", "sed", "sort", "tail", "tee", "tr", "uniq", "wc", "xargs"
@@ -52,6 +78,21 @@ public enum TextProtection {
     private static let scriptFileExtensions: Set<String> = [
         "js", "mjs", "py", "rb", "sh", "swift", "ts"
     ]
+    private static let levelZeroProtectedReasons: Set<String> = [
+        "url", "email", "file_path"
+    ]
+    private static let sudoOptionsWithValue: Set<String> = [
+        "-C", "--close-from",
+        "-D", "--chdir",
+        "-g", "--group",
+        "-h", "--host",
+        "-p", "--prompt",
+        "-R", "--chroot",
+        "-r", "--role",
+        "-t", "--type",
+        "-u", "--user"
+    ]
+    private static let quoteTrimCharacters = CharacterSet(charactersIn: "`'\"")
     private static let protectedTokens: [String: String] = [
         "api": "API",
         "css": "CSS",
@@ -68,15 +109,19 @@ public enum TextProtection {
     ]
     private static let unambiguousBareDomainTLDs: Set<String> = [
         "com", "cn", "org", "net", "edu", "gov", "mil", "int", "arpa",
-        "io", "co", "ai", "dev", "me", "tv", "gg", "fm", "ly",
-        "to", "gl", "xyz", "top", "tech", "online", "site", "store", "cloud",
+        "xyz", "top", "online", "site", "store", "cloud",
         "eu", "uk", "de", "jp", "fr", "ru", "br", "au", "ca",
-        "hk", "tw", "mo", "sg", "kr", "us", "nz", "it", "es", "nl", "ch", "se",
-        "no", "dk", "fi", "pl", "be", "at", "cz", "gr", "pt", "ie", "hu", "ro",
-        "tr", "il", "za", "mx", "ar", "cl", "my", "ph", "th", "vn",
-        "aero", "asia", "biz", "cat", "coop", "jobs", "mobi", "museum",
-        "post", "pro", "tel", "travel", "xxx",
+        "hk", "tw", "mo", "sg", "kr", "nz", "es", "nl", "ch", "se",
+        "dk", "fi", "pl", "cz", "gr", "pt", "ie", "hu", "ro",
+        "tr", "il", "za", "mx", "ar", "cl", "ph", "th", "vn",
+        "aero", "asia", "biz", "coop", "jobs", "mobi", "museum",
+        "post", "tel", "travel", "xxx",
         "lan", "internal", "example", "invalid", "localhost", "onion"
+    ]
+    private static let codeAmbiguousBareDomainTLDs: Set<String> = [
+        "io", "co", "ai", "dev", "me", "tv", "gg", "fm", "ly",
+        "to", "gl", "tech", "pro", "cat", "local", "bar",
+        "at", "be", "it", "my", "no", "us"
     ]
     private static let likelyCodeIdentifierPrefixes: Set<String> = [
         "self", "this", "super", "user", "users", "item", "items", "elem", "element",
@@ -103,15 +148,117 @@ public enum TextProtection {
         "app", "info",
         "xcode", "textedit", "iterm2", "terminal", "vscode"
     ]
+    private static let nonCredentialTokenPrefixWords: Set<String> = [
+        "max", "min", "input", "output", "prompt", "completion", "total",
+        "cached", "cache", "reasoning", "thinking", "context", "num", "used",
+        "remaining", "limit", "budget", "count", "avg", "mean", "median",
+        "billed", "consumed", "estimated", "window", "chunk", "batch", "vocab",
+        "design", "color", "style", "theme", "font", "spacing", "ui", "css",
+        "pad", "eos", "bos", "unk", "sep", "cls", "mask", "stop", "special",
+        "next", "prev", "first", "last", "per", "target", "current", "available",
+        "peak", "length", "len", "size"
+    ]
+    private static let nonSecretAssignmentValues: Set<String> = [
+        "true", "false", "null", "none", "nil", "undefined", "nan",
+        "string", "number", "boolean", "bool", "object", "array", "integer",
+        "int", "float", "double", "text", "bytes", "any", "void", "never",
+        "required", "optional", "expired", "invalid", "valid", "missing",
+        "empty", "unknown", "disabled", "enabled", "reset", "changed",
+        "updated", "pending", "active", "inactive", "revoked", "refreshed",
+        "verified", "unverified", "hidden", "masked", "default", "auto",
+        "manual", "custom", "placeholder", "example"
+    ]
+    private static let bareCredentialKeyNames: Set<String> = [
+        "token", "password", "passwd", "secret"
+    ]
+    private static let explicitAuthTokenSuffixes: [String] = [
+        "access_token", "accesstoken", "access-token",
+        "refresh_token", "refreshtoken", "refresh-token",
+        "auth_token", "authtoken", "auth-token",
+        "api_token", "apitoken", "api-token",
+        "bearer_token", "bearertoken", "bearer-token",
+        "session_token", "sessiontoken", "session-token",
+        "oauth_token", "oauthtoken", "oauth-token",
+        "id_token", "idtoken", "id-token",
+        "csrf_token", "csrftoken", "csrf-token",
+        "xsrf_token", "xsrftoken", "xsrf-token"
+    ]
     private static let bareDomainURLPattern =
         #"(?<![a-z0-9_@/-]|\.[a-z0-9_-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63})\b(?![a-z0-9_-]|\.[a-z0-9_-])(?::\d+)?(?:/[^\s]*)?"#
+    private static let schemeOrWWWURLRegex = CompiledRegex(#"(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)\S+$"#)
+    private static let localhostURLRegex = CompiledRegex(#"(?i)^localhost(?::\d+)?(?:/[^\s]*)?$"#)
+    private static let ipv4URLRegex = CompiledRegex(
+        #"^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d+)?(?:/[^\s]*)?$"#
+    )
+    private static let bareDomainExactURLRegex = CompiledRegex(#"(?i)^"# + bareDomainURLPattern + #"$"#)
+    private static let emailExactRegex = CompiledRegex(
+        #"^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$"#,
+        options: .caseInsensitive
+    )
+    private static let filePathExactRegex = CompiledRegex(
+        #"^(?:(?:file://|~/|\./|\.\./|[A-Za-z]:[\\/])\S.*|/(?:[^\s/]+/.*|[^\s/]+\.[A-Za-z0-9]{1,10}|\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*))$"#
+    )
+    private static let windowsDrivePathPrefixRegex = CompiledRegex(#"^[A-Za-z]:[\\/]"#)
+    private static let codeTightSemicolonRegex = CompiledRegex(#";[A-Za-z0-9_($]"#)
+    private static let codeSemicolonOperatorRegex = CompiledRegex(
+        #"(?:=|::|->|\+\+|--|\(\s*\)|[A-Za-z_][A-Za-z0-9_]*\([^)]*\))"#
+    )
+    private static let codeSemicolonStatementPrefixRegex = CompiledRegex(
+        #"^(?:\s*)?(?:return|break|continue|throw|yield|const|let|var|import|export|package|using|typedef|delete|raise|pass|int|char|void|bool|float|double|string|auto|static|public|private|protected|final)\b"#
+    )
+    private static let codeTrailingSemicolonTokenRegex = CompiledRegex(
+        #"(?:[A-Za-z0-9_]\.[A-Za-z_]|[a-z]+_[A-Za-z0-9_]+|[a-z]+[A-Z][A-Za-z0-9]*|^\S+;$)"#
+    )
+    private static let codeLetVarRegex = CompiledRegex(
+        #"^(?:\s*)?(?:let|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*(?::|=)"#
+    )
+    private static let codeTypeDeclRegex = CompiledRegex(
+        #"^(?:\s*)?(?:func|class|struct|enum)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*[({:]|\s*$)"#
+    )
+    private static let codeImportRegex = CompiledRegex(
+        #"^(?:\s*)?import\s+(?:[A-Z][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+)(?:\s*$|;)"#
+    )
+    private static let codeAssignmentOrComparisonRegex = CompiledRegex(
+        #"^[A-Za-z_][A-Za-z0-9_.]*\s*(?:=|\+=|-=|\*=|/=|==|!=|<=|>=)\s*\S+"#
+    )
+    private static let codeFunctionCallRegex = CompiledRegex(#"^[A-Za-z_][A-Za-z0-9_]*\("#)
+    private static let codeDottedCallRegex = CompiledRegex(
+        #"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*\("#
+    )
+    private static let snakeCaseExactRegex = CompiledRegex(#"^[a-z]+_[A-Za-z0-9_]+$"#)
+    private static let camelCaseExactRegex = CompiledRegex(#"^[a-z]+[A-Z][A-Za-z0-9]*$"#)
+    private static let commandOperatorRegex = CompiledRegex(#"(?:&&|\|\||&>>|&>|[0-9]?>>|[0-9]?>|<<|<|\|)"#)
+    private static let redirectionFDPrefixRegex = CompiledRegex(#"^&(?:[0-9]+|-)(?=$|[\s|&<>;])"#)
+    private static let hereDocDelimiterRegex = CompiledRegex(#"^-?[A-Za-z_][A-Za-z0-9_-]*$"#)
+    private static let redirectionFDExactRegex = CompiledRegex(#"^&(?:[0-9]+|-)$"#)
+    private static let asciiLetterRegex = CompiledRegex(#"[A-Za-z]"#)
+    private static let hanRegex = CompiledRegex(#"\p{Han}"#)
+    private static let pureNumberRegex = CompiledRegex(#"^\d+(?:\.\d+)?$"#)
+    private static let environmentAssignmentRegex = CompiledRegex(#"^[A-Za-z_][A-Za-z0-9_]*=.+"#)
+    private static let commandAssignmentPrefixRegex = CompiledRegex(#"^[A-Za-z_][A-Za-z0-9_]*="#)
+    private static let shellIdentifierExactRegex = CompiledRegex(#"^[A-Za-z_][A-Za-z0-9_]*$"#)
+    private static let hostLikeArgumentRegex = CompiledRegex(
+        #"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?:localhost|[A-Za-z0-9][A-Za-z0-9-]*|[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$"#
+    )
+    private static let basenameFileArgumentRegex = CompiledRegex(
+        #"^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$"#
+    )
+    private static let scriptFileArgumentRegex = CompiledRegex(
+        #"^(?:(?:~|\.|\.\.)/)?[A-Za-z0-9][A-Za-z0-9_.-]*\.[A-Za-z0-9]+$"#
+    )
+    private static let dotfileArgumentRegex = CompiledRegex(
+        #"^(?:(?:~|\.|\.\.)/)?\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$"#
+    )
     private static let protectedRangePatterns: [TextProtectionRegexPattern] = [
         TextProtectionRegexPattern(#"(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s]+"#, reason: "url"),
         TextProtectionRegexPattern(#"(?i)"# + bareDomainURLPattern, reason: "url"),
         TextProtectionRegexPattern(#"(?i)\blocalhost(?::\d+)?(?:/[^\s]*)?"#, reason: "url"),
         TextProtectionRegexPattern(#"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d+)?(?:/[^\s]*)?"#, reason: "url"),
         TextProtectionRegexPattern(#"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#, reason: "email"),
-        TextProtectionRegexPattern(#"(?<!\S)(?:~?/|\./|\.\./)[^\s]+"#, reason: "file_path"),
+        TextProtectionRegexPattern(
+            #"(?<!\S)(?:(?:~/|\./|\.\./)[^\s]+|/(?:[^\s/]+/[^\s]*|[^\s/]+\.[A-Za-z0-9]{1,10}(?=$|[\s,;:)}\]])|\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?=$|[\s,;:)}\]])))"#,
+            reason: "file_path"
+        ),
         TextProtectionRegexPattern(#"\b[A-Za-z]:[\\/][^\s]+"#, reason: "file_path"),
         TextProtectionRegexPattern(#"\b[A-Z]{2,}\b"#, reason: "acronym"),
         TextProtectionRegexPattern(#"\b[a-z]+_[a-zA-Z0-9_]+\b"#, reason: "snake_case"),
@@ -140,17 +287,27 @@ public enum TextProtection {
             reason: "secret_jwt"
         ),
         TextProtectionRegexPattern(
-            #"(?i)(?:^|[^A-Za-z0-9_-])['"]?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret)['"]?\s*(?::=|:(?!=)|=(?!=))\s*(?:"(?=[^"\r\n]*\S)(?:[^"\\\r\n]|\\.){4,}"?|'(?=[^'\r\n]*\S)(?:[^'\\\r\n]|\\.){4,}'?|(?!(?:true|false|null|none|nil)(?:$|[\s,;}\])]))[^'"\s]{4,})"#,
+            #"(?i)(?:^|[^A-Za-z0-9_-])(['"]?)([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret))\1\s*(:=|:(?!=)|=(?!=))\s*("(?:(?=[^"\r\n]*\S)(?:[^"\\\r\n]|\\.){4,}"?)|'(?:(?=[^'\r\n]*\S)(?:[^'\\\r\n]|\\.){4,}'?)|[^\s'",;}\])，。！？；：、]{4,})"#,
             reason: "secret_assignment"
         ),
         TextProtectionRegexPattern(
-            #"(?i)[?&](?:key|[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret))=(?!(?:true|false|null|none|nil)(?:$|[&#\s]))[^&#\s]{4,}"#,
+            #"(?i)[?&]([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret))=([\x21-\x22\x24-\x25\x27-\x7E]{4,})"#,
             reason: "secret_url_query"
         )
     ]
 
     public static func canonicalTechnicalToken(_ token: String) -> String? {
         protectedTokens[token.lowercased()]
+    }
+
+    public static func isProtectedAppBundleID(_ bundleID: String?) -> Bool {
+        guard let bundleID else {
+            return false
+        }
+        if protectedAppBundleIDs.contains(bundleID) {
+            return true
+        }
+        return protectedAppBundleIDPrefixes.contains { bundleID.hasPrefix($0) }
     }
 
     public static func requiresNoCorrection(_ text: String, appBundleID: String? = nil) -> Bool {
@@ -247,56 +404,28 @@ public enum TextProtection {
         }
     }
 
-    private static func isProtectedAppBundleID(_ appBundleID: String?) -> Bool {
-        guard let appBundleID else {
-            return false
-        }
-        if protectedAppBundleIDs.contains(appBundleID) {
-            return true
-        }
-        return protectedAppBundleIDPrefixes.contains { appBundleID.hasPrefix($0) }
-    }
-
     private static func containsLevelZeroProtectedRange(in text: String) -> Bool {
-        let levelZeroReasons: Set<String> = ["url", "email", "file_path"]
-        return detectProtectedRanges(in: text).contains { levelZeroReasons.contains($0.reason) }
+        detectProtectedRanges(in: text).contains { levelZeroProtectedReasons.contains($0.reason) }
     }
 
     private static func isURL(_ text: String) -> Bool {
-        if text.range(of: #"(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)\S+$"#, options: .regularExpression) != nil
-            || text.range(
-                of: #"(?i)^localhost(?::\d+)?(?:/[^\s]*)?$"#,
-                options: .regularExpression
-            ) != nil
-            || text.range(
-                of: #"^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d+)?(?:/[^\s]*)?$"#,
-                options: .regularExpression
-            ) != nil {
+        if schemeOrWWWURLRegex.matches(text)
+            || localhostURLRegex.matches(text)
+            || ipv4URLRegex.matches(text) {
             return true
         }
-        guard text.range(
-            of: #"(?i)^"# + bareDomainURLPattern + #"$"#,
-            options: .regularExpression
-        ) != nil else {
+        guard bareDomainExactURLRegex.matches(text) else {
             return false
         }
         return !isLikelyDottedIdentifierOrProseToken(text)
     }
 
     private static func isEmail(_ text: String) -> Bool {
-        text.range(
-            of: #"^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$"#,
-            options: [.regularExpression, .caseInsensitive]
-        ) != nil
+        emailExactRegex.matches(text)
     }
 
     private static func isFilePath(_ text: String) -> Bool {
-        text.hasPrefix("/")
-            || text.hasPrefix("~/")
-            || text.hasPrefix("./")
-            || text.hasPrefix("../")
-            || text.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
-            || text.hasPrefix("file://")
+        filePathExactRegex.matches(text)
     }
 
     private static func isCommand(_ text: String) -> Bool {
@@ -321,52 +450,56 @@ public enum TextProtection {
     }
 
     private static func isCodeLike(_ text: String) -> Bool {
-        if text.contains(";") || text.contains("{") || text.contains("}") || text.contains("=>") {
+        if text.contains("{") || text.contains("}") || text.contains("=>") {
             return true
         }
-        if text.range(
-            of: #"^(?:\s*)?(?:let|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*(?::|=)"#,
-            options: .regularExpression
-        ) != nil {
+        if hasCodeLikeSemicolon(text) {
             return true
         }
-        if text.range(
-            of: #"^(?:\s*)?(?:func|class|struct|enum)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*[({:]|\s*$)"#,
-            options: .regularExpression
-        ) != nil {
+        if codeLetVarRegex.matches(text) {
             return true
         }
-        if text.range(
-            of: #"^(?:\s*)?import\s+(?:[A-Z][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_.]+)(?:\s*$|;)"#,
-            options: .regularExpression
-        ) != nil {
+        if codeTypeDeclRegex.matches(text) {
             return true
         }
-        if text.range(
-            of: #"^[A-Za-z_][A-Za-z0-9_.]*\s*(?:=|\+=|-=|\*=|/=|==|!=|<=|>=)\s*\S+"#,
-            options: .regularExpression
-        ) != nil {
+        if codeImportRegex.matches(text) {
             return true
         }
-        if text.range(of: #"^[A-Za-z_][A-Za-z0-9_]*\("#, options: .regularExpression) != nil {
+        if codeAssignmentOrComparisonRegex.matches(text) {
             return true
         }
-        if text.range(of: #"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*\("#, options: .regularExpression) != nil {
+        if codeFunctionCallRegex.matches(text) {
+            return true
+        }
+        if codeDottedCallRegex.matches(text) {
             return true
         }
         let tokens = text.split(whereSeparator: { $0.isWhitespace })
         if tokens.count == 1 {
-            return text.range(of: #"^[a-z]+_[A-Za-z0-9_]+$"#, options: .regularExpression) != nil
-                || text.range(of: #"^[a-z]+[A-Z][A-Za-z0-9]*$"#, options: .regularExpression) != nil
+            return snakeCaseExactRegex.matches(text) || camelCaseExactRegex.matches(text)
+        }
+        return false
+    }
+
+    private static func hasCodeLikeSemicolon(_ text: String) -> Bool {
+        guard text.contains(";") else {
+            return false
+        }
+        if codeTightSemicolonRegex.matches(text) {
+            return true
+        }
+        if codeSemicolonOperatorRegex.matches(text) {
+            return true
+        }
+        if text.hasSuffix(";") {
+            return codeSemicolonStatementPrefixRegex.matches(text)
+                || codeTrailingSemicolonTokenRegex.matches(text)
         }
         return false
     }
 
     private static func hasCommandOperator(in text: String) -> Bool {
-        guard let operatorRange = text.range(
-            of: #"(?:&&|\|\||&>>|&>|[0-9]?>>|[0-9]?>|<<|<|\|)"#,
-            options: .regularExpression
-        ) else {
+        guard let operatorRange = commandOperatorRegex.firstMatchRange(in: text) else {
             return false
         }
 
@@ -409,13 +542,13 @@ public enum TextProtection {
         if isCommandInvocation(firstToken: firstToken, tokens: tokens) {
             return true
         }
-        let stripped = firstToken.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+        let stripped = firstToken.trimmingCharacters(in: quoteTrimCharacters)
         if stripped == "sudo" {
             let sudoArguments = argumentsAfterSudoOptions(Array(tokens.dropFirst()))
             guard let wrapped = sudoArguments.first else {
                 return false
             }
-            let wrappedName = wrapped.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+            let wrappedName = wrapped.trimmingCharacters(in: quoteTrimCharacters)
             return shellFilterCommandNames.contains(wrappedName)
         }
         return shellFilterCommandNames.contains(stripped)
@@ -423,7 +556,7 @@ public enum TextProtection {
 
     private static func firstRedirectionTargetToken(from rhs: String) -> String {
         let trimmed = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let fdMatch = trimmed.range(of: #"^&(?:[0-9]+|-)(?=$|[\s|&<>;])"#, options: .regularExpression) {
+        if let fdMatch = redirectionFDPrefixRegex.firstMatchRange(in: trimmed) {
             return String(trimmed[fdMatch])
         }
         var end = trimmed.startIndex
@@ -438,14 +571,14 @@ public enum TextProtection {
     }
 
     private static func isRedirectionTarget(_ argument: String, isHereDoc: Bool) -> Bool {
-        let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+        let trimmed = argument.trimmingCharacters(in: quoteTrimCharacters)
         guard !trimmed.isEmpty else {
             return false
         }
         if isHereDoc {
-            return trimmed.range(of: #"^-?[A-Za-z_][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil
+            return hereDocDelimiterRegex.matches(trimmed)
         }
-        if trimmed.range(of: #"^&(?:[0-9]+|-)$"#, options: .regularExpression) != nil {
+        if redirectionFDExactRegex.matches(trimmed) {
             return true
         }
         if trimmed.hasPrefix("$") {
@@ -455,7 +588,7 @@ public enum TextProtection {
             return true
         }
         if isBasenameFileArgument(trimmed),
-           trimmed.range(of: #"[A-Za-z]"#, options: .regularExpression) != nil {
+           asciiLetterRegex.matches(trimmed) {
             return true
         }
         return false
@@ -517,30 +650,22 @@ public enum TextProtection {
     }
 
     private static func normalizedCommandName(_ token: String) -> String? {
-        let stripped = token.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
-        let knownCommands = Set(commandSubcommands.keys)
-            .union(shellBuiltins)
-            .union(pathCommandNames)
-            .union(networkCommandNames)
-            .union(executableCommandNames)
-        guard knownCommands.contains(stripped) else {
+        let stripped = token.trimmingCharacters(in: quoteTrimCharacters)
+        guard knownCommandNames.contains(stripped) else {
             return nil
         }
         return stripped
     }
 
     private static func isEnvironmentAssignment(_ token: String) -> Bool {
-        let stripped = token.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
-        return stripped.range(
-            of: #"^[A-Za-z_][A-Za-z0-9_]*=.+"#,
-            options: .regularExpression
-        ) != nil
+        let stripped = token.trimmingCharacters(in: quoteTrimCharacters)
+        return environmentAssignmentRegex.matches(stripped)
     }
 
     private static func argumentsAfterSudoOptions(_ arguments: [String]) -> [String] {
         var index = 0
         while index < arguments.count {
-            let argument = arguments[index].trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+            let argument = arguments[index].trimmingCharacters(in: quoteTrimCharacters)
             if argument == "--" {
                 index += 1
                 break
@@ -559,23 +684,12 @@ public enum TextProtection {
 
     private static func sudoOptionTakesValue(_ option: String) -> Bool {
         let optionName = option.split(separator: "=", maxSplits: 1).first.map(String.init) ?? option
-        let optionsWithValue: Set<String> = [
-            "-C", "--close-from",
-            "-D", "--chdir",
-            "-g", "--group",
-            "-h", "--host",
-            "-p", "--prompt",
-            "-R", "--chroot",
-            "-r", "--role",
-            "-t", "--type",
-            "-u", "--user"
-        ]
-        return optionsWithValue.contains(optionName) && !option.contains("=")
+        return sudoOptionsWithValue.contains(optionName) && !option.contains("=")
     }
 
     private static func isCommandFlagOrAssignment(_ argument: String) -> Bool {
         argument.hasPrefix("-")
-            || argument.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil
+            || commandAssignmentPrefixRegex.matches(argument)
     }
 
     private static func isShellBuiltinInvocation(command: String, arguments: [String]) -> Bool {
@@ -596,7 +710,7 @@ public enum TextProtection {
                 || arguments.contains(where: isDotfileArgument)
         case "unset":
             return arguments.contains { argument in
-                argument.range(of: #"^[A-Za-z_][A-Za-z0-9_]*$"#, options: .regularExpression) != nil
+                shellIdentifierExactRegex.matches(argument)
             }
         default:
             return false
@@ -610,37 +724,31 @@ public enum TextProtection {
             || argument.hasPrefix("../")
             || argument.hasPrefix("file://")
             || argument.contains("/")
-            || argument.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
+            || windowsDrivePathPrefixRegex.matches(argument)
     }
 
     private static func isURLLikeArgument(_ argument: String) -> Bool {
-        argument.range(of: #"(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)\S+$"#, options: .regularExpression) != nil
+        schemeOrWWWURLRegex.matches(argument)
     }
 
     private static func isHostLikeArgument(_ argument: String) -> Bool {
-        let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
-        return trimmed.range(
-            of: #"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?:localhost|[A-Za-z0-9][A-Za-z0-9-]*|[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$"#,
-            options: .regularExpression
-        ) != nil
+        let trimmed = argument.trimmingCharacters(in: quoteTrimCharacters)
+        return hostLikeArgumentRegex.matches(trimmed)
     }
 
     private static func isBasenameFileArgument(_ argument: String) -> Bool {
-        let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+        let trimmed = argument.trimmingCharacters(in: quoteTrimCharacters)
         if isDotfileArgument(trimmed) {
             return true
         }
-        guard trimmed.range(of: #"[A-Za-z]"#, options: .regularExpression) != nil else {
+        guard asciiLetterRegex.matches(trimmed) else {
             return false
         }
-        return trimmed.range(
-            of: #"^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$"#,
-            options: .regularExpression
-        ) != nil
+        return basenameFileArgumentRegex.matches(trimmed)
     }
 
     private static func isScriptFileArgument(_ argument: String) -> Bool {
-        let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
+        let trimmed = argument.trimmingCharacters(in: quoteTrimCharacters)
         guard let extensionStart = trimmed.lastIndex(of: "."),
               extensionStart != trimmed.startIndex else {
             return false
@@ -649,12 +757,12 @@ public enum TextProtection {
         guard scriptFileExtensions.contains(fileExtension) else {
             return false
         }
-        return trimmed.range(of: #"^(?:(?:~|\.|\.\.)/)?[A-Za-z0-9][A-Za-z0-9_.-]*\.[A-Za-z0-9]+$"#, options: .regularExpression) != nil
+        return scriptFileArgumentRegex.matches(trimmed)
     }
 
     private static func isDotfileArgument(_ argument: String) -> Bool {
-        let trimmed = argument.trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
-        return trimmed.range(of: #"^(?:(?:~|\.|\.\.)/)?\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$"#, options: .regularExpression) != nil
+        let trimmed = argument.trimmingCharacters(in: quoteTrimCharacters)
+        return dotfileArgumentRegex.matches(trimmed)
     }
 
     private static func isLikelyDottedIdentifierOrProseToken(
@@ -667,8 +775,13 @@ public enum TextProtection {
             || lowercased.contains("://")
             || lowercased.hasPrefix("www.")
             || token.contains(":")
-            || token.contains("/") {
+            || token.contains("/")
+            || ipv4URLRegex.matches(token) {
             return false
+        }
+
+        if followingText.drop(while: { $0.isWhitespace }).first == "(" {
+            return true
         }
 
         let labels = lowercased.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
@@ -686,16 +799,250 @@ public enum TextProtection {
             return true
         }
 
-        // .bar is a delegated TLD; only code prefixes or an argument list disambiguate it here.
-        if lastLabel == "bar" {
-            return followingText.drop(while: { $0.isWhitespace }).first == "("
-        }
-
         if likelyCodeIdentifierSuffixes.contains(lastLabel) {
             return true
         }
 
+        if codeAmbiguousBareDomainTLDs.contains(lastLabel) {
+            return false
+        }
+
+        return true
+    }
+
+    private static func splitIdentifierWords(_ key: String) -> [String] {
+        let chars = Array(key)
+        var words: [String] = []
+        var current = ""
+        for index in chars.indices {
+            let char = chars[index]
+            if char == "_" || char == "-" {
+                if !current.isEmpty {
+                    words.append(current.lowercased())
+                    current = ""
+                }
+                continue
+            }
+            if !current.isEmpty, char.isUppercase {
+                let prev = chars[index - 1]
+                let nextIsLower = index + 1 < chars.count && chars[index + 1].isLowercase
+                if prev.isLowercase || (prev.isUppercase && nextIsLower) {
+                    words.append(current.lowercased())
+                    current = ""
+                }
+            }
+            current.append(char)
+        }
+        if !current.isEmpty {
+            words.append(current.lowercased())
+        }
+        return words
+    }
+
+    private static func isNonCredentialTokenMetricKey(_ key: String) -> Bool {
+        let lower = key.lowercased()
+        guard lower.hasSuffix("token") else {
+            return false
+        }
+        if explicitAuthTokenSuffixes.contains(where: { lower.hasSuffix($0) }) {
+            return false
+        }
+        let words = splitIdentifierWords(key)
+        guard words.count >= 2, words.last == "token" else {
+            return false
+        }
+        return words.dropLast().contains { nonCredentialTokenPrefixWords.contains($0) }
+    }
+
+    private static func trimTrailingAssignmentDelimiters(_ value: String) -> String {
+        var end = value.endIndex
+        while end > value.startIndex {
+            let prev = value.index(before: end)
+            let char = value[prev]
+            if char == "." || char == "," || char == ";" || char == ")" || char == "}" || char == "]" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(value[..<end])
+    }
+
+    private static func looksLikeCredentialASCIIValue(_ value: String) -> Bool {
+        guard value.count >= 4 else {
+            return false
+        }
+        guard value.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else {
+            return false
+        }
+        if nonSecretAssignmentValues.contains(value.lowercased()) {
+            return false
+        }
+        let hasDigit = value.unicodeScalars.contains { $0.value >= 48 && $0.value <= 57 }
+        if hasDigit {
+            return true
+        }
+        let hasNonAlphaSymbol = value.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            let isUpper = v >= 65 && v <= 90
+            let isLower = v >= 97 && v <= 122
+            let isDigit = v >= 48 && v <= 57
+            return !isUpper && !isLower && !isDigit
+        }
+        if hasNonAlphaSymbol {
+            return true
+        }
+        let hasUpper = value.unicodeScalars.contains { $0.value >= 65 && $0.value <= 90 }
+        let hasLower = value.unicodeScalars.contains { $0.value >= 97 && $0.value <= 122 }
+        if hasUpper && hasLower {
+            let isTitleCase = (value.unicodeScalars.first.map { $0.value >= 65 && $0.value <= 90 } ?? false)
+                && value.unicodeScalars.dropFirst().allSatisfy { $0.value >= 97 && $0.value <= 122 }
+            if !isTitleCase {
+                return true
+            }
+        }
+        return value.count >= 16
+    }
+
+    private static func hasMixedScriptCredentialMaterial(
+        _ value: String,
+        isTokenCountKey: Bool
+    ) -> Bool {
+        var hasASCIILetter = false
+        var digitCount = 0
+        var hasASCIICredentialSymbol = false
+
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            if (v >= 65 && v <= 90) || (v >= 97 && v <= 122) {
+                hasASCIILetter = true
+            } else if v >= 48 && v <= 57 {
+                digitCount += 1
+            } else if v >= 0x21 && v <= 0x7E {
+                // Exclude ordinary sentence/delimiter punctuation that can appear around CJK prose.
+                if scalar != "." && scalar != "," && scalar != ";" && scalar != ":"
+                    && scalar != "(" && scalar != ")" && scalar != "[" && scalar != "]"
+                    && scalar != "{" && scalar != "}" {
+                    hasASCIICredentialSymbol = true
+                }
+            }
+        }
+
+        if hasASCIILetter && (digitCount > 0 || hasASCIICredentialSymbol) {
+            return true
+        }
+        if !isTokenCountKey && digitCount >= 4 {
+            return true
+        }
         return false
+    }
+
+    private static func isLikelySecretAssignment(
+        match: NSTextCheckingResult,
+        in text: String
+    ) -> Bool {
+        guard match.numberOfRanges >= 5,
+              let keyQuoteRange = Range(match.range(at: 1), in: text),
+              let keyRange = Range(match.range(at: 2), in: text),
+              let operatorRange = Range(match.range(at: 3), in: text),
+              let rawValueRange = Range(match.range(at: 4), in: text) else {
+            return false
+        }
+        let isKeyQuoted = !text[keyQuoteRange].isEmpty
+        let keyName = String(text[keyRange])
+        let lowerKey = keyName.lowercased()
+        let op = String(text[operatorRange])
+        let rawValue = String(text[rawValueRange])
+
+        if isNonCredentialTokenMetricKey(keyName) {
+            return false
+        }
+
+        let isBareKey = bareCredentialKeyNames.contains(lowerKey)
+        let isTokenCountKey = lowerKey.hasSuffix("token")
+            && !explicitAuthTokenSuffixes.contains(where: { lowerKey.hasSuffix($0) })
+        let isQuoted = rawValue.hasPrefix("\"") || rawValue.hasPrefix("'")
+
+        if isQuoted {
+            let quote = rawValue.first!
+            var inner = rawValue.dropFirst()
+            if inner.last == quote {
+                inner = inner.dropLast()
+            }
+            let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmedInner.count >= 4 else {
+                return false
+            }
+            if nonSecretAssignmentValues.contains(trimmedInner.lowercased()) {
+                return false
+            }
+            if isBareKey && op == ":" {
+                if hanRegex.matches(trimmedInner) {
+                    return hasMixedScriptCredentialMaterial(
+                        trimmedInner,
+                        isTokenCountKey: isTokenCountKey
+                    )
+                }
+                if isKeyQuoted {
+                    return true
+                }
+                if !trimmedInner.contains(where: \.isWhitespace) {
+                    return looksLikeCredentialASCIIValue(trimmedInner)
+                }
+            }
+            return true
+        }
+
+        let trimmedValue = trimTrailingAssignmentDelimiters(rawValue)
+        guard trimmedValue.count >= 4 else {
+            return false
+        }
+        if nonSecretAssignmentValues.contains(trimmedValue.lowercased()) {
+            return false
+        }
+        if hanRegex.matches(trimmedValue) {
+            return hasMixedScriptCredentialMaterial(
+                trimmedValue,
+                isTokenCountKey: isTokenCountKey
+            )
+        }
+        if isTokenCountKey, pureNumberRegex.matches(trimmedValue) {
+            return false
+        }
+        if isBareKey && op == ":" {
+            return looksLikeCredentialASCIIValue(trimmedValue)
+        }
+        return true
+    }
+
+    private static func isLikelySecretURLQuery(
+        match: NSTextCheckingResult,
+        in text: String
+    ) -> Bool {
+        guard match.numberOfRanges >= 3,
+              let paramRange = Range(match.range(at: 1), in: text),
+              let valueRange = Range(match.range(at: 2), in: text) else {
+            return false
+        }
+        let paramName = String(text[paramRange])
+        let value = String(text[valueRange])
+
+        if isNonCredentialTokenMetricKey(paramName) {
+            return false
+        }
+        if valueRange.upperBound < text.endIndex {
+            let nextChar = String(text[valueRange.upperBound])
+            if hanRegex.matches(nextChar) {
+                return false
+            }
+        }
+        let lowerParam = paramName.lowercased()
+        if lowerParam.hasSuffix("token"),
+           !explicitAuthTokenSuffixes.contains(where: { lowerParam.hasSuffix($0) }),
+           pureNumberRegex.matches(value) {
+            return false
+        }
+        return looksLikeCredentialASCIIValue(value)
     }
 
     private static func isLikelyJWT(_ token: String) -> Bool {
@@ -751,6 +1098,14 @@ public enum TextProtection {
             }
             if pattern.reason == "secret_jwt",
                !isLikelyJWT(String(text[range])) {
+                return nil
+            }
+            if pattern.reason == "secret_assignment",
+               !isLikelySecretAssignment(match: match, in: text) {
+                return nil
+            }
+            if pattern.reason == "secret_url_query",
+               !isLikelySecretURLQuery(match: match, in: text) {
                 return nil
             }
             let start = text.distance(from: text.startIndex, to: range.lowerBound)

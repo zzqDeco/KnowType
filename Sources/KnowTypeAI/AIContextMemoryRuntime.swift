@@ -2063,7 +2063,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         let originalCommittedText = event.committedText
 
         if event.commitKind == .externalDelete, originalRawInput == nil, originalCommittedText == nil,
-           TextProtection.requiresNoCorrection("knowtype", appBundleID: event.appBundleID) {
+           TextProtection.isProtectedAppBundleID(event.appBundleID) {
             event.rawInput = "protected:delete"
             event.committedText = "protected:delete"
             event.candidateSource = "protected"
@@ -2080,14 +2080,15 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         }
 
         let rawIsProtected = originalRawInput.map {
-            TextProtection.requiresNoCorrection($0, appBundleID: event.appBundleID)
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && TextProtection.requiresNoCorrection($0)
         } ?? false
         let committedIsProtected = originalCommittedText.map {
-            TextProtection.requiresNoCorrection($0, appBundleID: event.appBundleID)
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && TextProtection.requiresNoCorrection($0)
         } ?? false
-        let appIsProtected = TextProtection.requiresNoCorrection("knowtype", appBundleID: event.appBundleID)
 
-        if rawIsProtected || committedIsProtected || appIsProtected {
+        if rawIsProtected || committedIsProtected {
             let labelSource: String
             if rawIsProtected, let originalRawInput {
                 labelSource = originalRawInput

@@ -442,23 +442,23 @@ Level 0 纠错保护用于避免把本应原样提交的文本改写，例如 UR
 
 纠错保护输入包括：
 
-- URL 和 `www.` 地址，包括 `nic.bar`、`cocktail.bar` 等 `.bar` 裸域名。
-  无协议、无路径、无端口的词法代码 token，如 `foo.bar`、`user.bar`、
-  `self.coordinator`，仍排除 URL 分类；点分调用仍按代码保护。显式 scheme、
-  `www.`、路径和端口优先按 URL 处理。这是词法规则，不做 DNS 验证；内部
-  `camelCase`/`snake_case` token 保护不变。
+- URL、`www.` 地址、显式路径/端口地址以及已知裸域名（如 `github.com`、
+  `openai.com`、`go.dev`、`nic.bar`）。未知裸点分词以及代码前缀短 TLD token
+  （如 `Mr.Smith`、`ok.thanks`、`v1.beta`、`account.id`、`user.io`、`data.ai`、
+  `config.dev`、`item.to`、`foo.bar`、`self.coordinator`）不归类为 URL；点分调用仍按代码保护。显式 scheme、`www.`、路径和端口优先按 URL 处理。这是词法规则，不做 DNS 验证；内部 `camelCase`/`snake_case` token 保护不变。
 - 邮箱格式输入
-- 绝对路径、`~/` 路径和相对路径
+- 多段绝对路径、带扩展名/隐藏文件绝对路径、`~/` 路径和相对路径（`./`、`../`）；`/help`、`/今天` 等单段斜杠命令不会误判为文件路径
 - `swift test`、`git status` 等命令类输入
-- 包含大括号、分号、`=>` 或函数/方法调用（如 `console.log("x")`）的代码片段
+- 包含大括号、`=>`、代码形态分号或函数/方法调用（如 `console.log("x")`）的代码片段；英文句中自然分号（如 `I agree; however, we should wait`）不触发代码保护
 - 通过 bundle identifier 识别的 Terminal、iTerm 和 Xcode 会话
 
 实时 AI 推荐使用更窄的云端隐私门禁：只有 raw input 或已确认前缀疑似包含
-API key、Bearer token、JWT、私钥、password/token 赋值等 credential 时才显示
-`AI 已禁用`。
-Accepted AI learning 也只用 secret-like hard block：疑似 credential 的 AI
-接受文本不会被记录，普通技术文本可以留在本地摘要中用于后续推荐。AI feedback
-learning 同样只拦截 secret-like 内容，并且只记录可验证的 post-accept edit。
+API key、Bearer token、JWT、私钥、明确凭据赋值或凭据 query 参数时才显示
+`AI 已禁用`（`max_token: 4096` 等用量参数、`password: required` / `token: 数量太多`
+等自然语言或 schema 文案以及普通 `?key=...` 参数不会误触发）。
+Accepted AI learning 与本地词汇画像同样只拦截 secret-like 及独立 URL/路径/邮箱内容：
+疑似 credential 的文本不会被记录，普通英文词、技术 token（`Swift`、`FastAPI`、
+`macOS`、`KnowType`、`JSON`、`camelCase`、`snake_case`）和开发者句段可以正常保留在本地摘要中用于后续推荐。AI feedback learning 同样只拦截 secret-like 内容，并且只记录可验证的 post-accept edit。
 
 `API`、`JSON`、`FastAPI`、`iOS`、`macOS`、`InputMethodKit`、
 `snake_case`、`camelCase` 等技术 token 会被保留或规范化。

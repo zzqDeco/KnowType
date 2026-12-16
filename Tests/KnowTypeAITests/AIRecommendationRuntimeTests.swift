@@ -478,7 +478,9 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             ("semicolon", "The result", "The result; however", "; however", "The result; however"),
             ("colon", "结论", "结论：可以推进", "：可以推进", "结论：可以推进"),
             ("exact duplicate", "I think,", "I think,, therefore I am", " therefore I am", "I think, therefore I am"),
-            ("suffix only", "I think", ", therefore I am", ", therefore I am", "I think, therefore I am")
+            ("suffix only", "I think", ", therefore I am", ", therefore I am", "I think, therefore I am"),
+            ("leading space after comma", "However,", " I think", " I think", "However, I think"),
+            ("leading space after English word", "KnowType", " is fast", " is fast", "KnowType is fast")
         ]
 
         for testCase in cases {
@@ -1079,12 +1081,19 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertNotEqual(firstFeedback.sha256, secondFeedback.sha256)
     }
 
-    func testLexicalProfileFiltersStandaloneProtectedTechnicalTokens() throws {
+    func testLexicalProfileRetainsTechnicalTokensWhileIgnoringRimeCandidatesAndProtectedInputs() throws {
         let snapshot = try XCTUnwrap(
             LexicalContextBuilder().snapshot(
                 rimeCandidates: ["当前候选", "API", "JSON"],
                 recentCommits: ["请同步这个方案"],
-                selectionHistory: ["snake_case"]
+                selectionHistory: [
+                    "snake_case",
+                    "Swift",
+                    "FastAPI",
+                    "https://example.com/private",
+                    "/Users/zq/project",
+                    "sk-abcdefghijklmnopqrstuvwxyz123456"
+                ]
             )
         )
 
@@ -1092,7 +1101,12 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertFalse(snapshot.terms.contains { $0.text == "当前候选" })
         XCTAssertFalse(snapshot.terms.contains { $0.text == "API" })
         XCTAssertFalse(snapshot.terms.contains { $0.text == "JSON" })
-        XCTAssertFalse(snapshot.terms.contains { $0.text == "snake_case" })
+        XCTAssertTrue(snapshot.terms.contains { $0.text == "snake_case" })
+        XCTAssertTrue(snapshot.terms.contains { $0.text == "Swift" })
+        XCTAssertTrue(snapshot.terms.contains { $0.text == "FastAPI" })
+        XCTAssertFalse(snapshot.terms.contains { $0.text.contains("example.com") })
+        XCTAssertFalse(snapshot.terms.contains { $0.text.contains("/Users") })
+        XCTAssertFalse(snapshot.terms.contains { $0.text.contains("sk-") })
     }
 
     func testSecretLikeInputDoesNotCallProvider() async {

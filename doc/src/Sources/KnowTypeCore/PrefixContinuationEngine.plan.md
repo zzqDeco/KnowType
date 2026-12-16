@@ -24,14 +24,30 @@ locked.
   table rows). Chinese and English comma, period, semicolon, colon, exclamation,
   question, and ideographic comma (`！`, `!`, `？`, `?`, `、`) remain part of
   the suffix.
+- For suffix-only candidates, leading blank lines and trailing whitespace are
+  trimmed, while a single leading space is preserved when the original
+  candidate began with horizontal whitespace (space or tab) and `lockedPrefix`
+  does not already end with whitespace (for example, `"Wait,"` + `" I think"`
+  or `"KnowType"` + `" is fast"`), leaving tight suffixes such as `"KnowType"`
+  + `"s"` unspaced.
 - When the locked prefix already ends with the same boundary punctuation that
   begins the repaired suffix, exactly one duplicate punctuation character is
   removed, and any residual leading protocol separator (`|`/`｜`, even after
   whitespace) is stripped while preserving ordinary leading spaces such as
   `" therefore I am"`. Different punctuation is preserved.
-- Boundary punctuation is ignored only while checking whether a repaired
-  suffix repeats the locked prefix again; it is not removed from accepted
-  output. Ordinary suffix-only provider output remains unchanged.
+- Direct repeated-prefix echoes (`candidate.hasPrefix(prefix)`) remain rejected
+  for all prefixes except the short post-strip reduplication case
+  (`<= 2` characters, such as `"哈哈"` + `"哈哈"` from `"哈哈哈哈"`), so longer
+  single-word identifiers such as `InputMethodKit` still reject direct repeats
+  like `InputMethodKitInputMethodKit is useful`.
+- Boundary punctuation is ignored while checking whether a suffix repeats the
+  locked prefix again only when the locked prefix meets the echo threshold
+  (at least 4 non-whitespace characters for Han prefixes, or at least 8
+  characters for non-Han prefixes, including single-word identifiers such as
+  `InputMethodKit`). Short prefixes therefore allow natural continuations after
+  punctuation (such as `"今天"` + `"，今天天气不错"` or `"the"` +
+  `", the other one"`), while initial exact duplicates (`candidate == prefix`)
+  and genuine longer-prefix echoes remain rejected.
 - `sanitizeContinuationDetailed` reports normalized rejection and repair
   reasons such as `same_as_prefix`, `still_repeats_prefix`,
   `no_usable_suffix`, and `repeated_prefix_repaired` for AI diagnostics.
