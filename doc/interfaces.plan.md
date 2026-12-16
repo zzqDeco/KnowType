@@ -60,26 +60,36 @@ session-cached capability detection (`thinking_disable_unsupported` /
 `thinking_disable_unsupported_cached`) when a specific model rejects disabling thinking.
 `ProviderConfiguration.endpoint(path:)` also avoids appending `/v1/` onto base URLs that
 already end in a versioned API path segment (such as `/api/v3`, `/api/plan/v3`, or `/api/paas/v4`).
-Ollama and
-custom HTTP do not claim provider-enforced schema; custom HTTP throws when an explicit
+OpenAI Chat, OpenAI Responses, and Anthropic Messages share
+`ProviderCapabilityFallbackExecutor` in `LLMOutputContract` for structured-output
+and thinking-disable fallback attempts. `StructuredResponseNormalizer` unwraps
+leading/trailing Markdown code fences (such as `` ```json ... ``` ``) before JSON
+decoding and tolerates extra unexpected JSON keys while retaining strict type
+validation for required fields (`candidates`, `markdown`, `text`, finite
+non-boolean `confidence`, and string `reason`). `OllamaNativeProvider` sets
+`"format": "json"` on `/api/chat` requests. Custom HTTP throws when an explicit
 `customResponsePath` is missing and supports plain markdown strings for `contextDigest` while preserving
 JSON-in-string schema validation. All six adapters and model discovery map HTTP 200 non-JSON bodies to
 `ProviderError.invalidResponse`.
 
 Raw OpenAI Responses payloads are accepted only after the adapter confirms a
-completed response, traverses every `message` output and `output_text` content
-item (falling back to `output_text` when `output` is omitted or `null`), and
-rejects any refusal or incomplete message. All collected text is
+completed response (tolerating empty `"incomplete_details": {}` or blank/null
+`reason` when `status == "completed"`), traverses every `message` output and
+`output_text` content item (falling back to `output_text` when `output` is
+omitted or `null`), and rejects any refusal, non-empty `incomplete_details.reason`,
+or incomplete message. All collected text is
 decoded as one structured value, so a valid-looking partial item cannot be
 accepted independently. Anthropic Messages requests omit `temperature`,
 `top_p`, and `top_k` by default; ordinary completion and Settings connection
 diagnostics use the same adapter request builder. `URLSessionHTTPClient` uses a
 shared `.ephemeral` session (no cookies, no URL cache, 120s resource timeout)
-that blocks HTTP redirects, scrubs query/userinfo from thrown `URLError`s while
-preserving `URLError.code`, and truncates non-429 error bodies to 8 KiB on a
-valid UTF-8 boundary. `ProviderConnectionDiagnostic` returns the sanitized
-suffix from `PrefixContinuationEngine.sanitizeContinuation` in
-`firstCandidateText`.
+that allows at most 2 bounded same-origin HTTP redirects (same scheme/host/port,
+or `http` -> `https` upgrades on the same host) while blocking cross-origin
+redirects, port changes, and `https` -> `http` downgrades, scrubs query/userinfo
+from thrown `URLError`s while preserving `URLError.code`, and truncates non-429
+error bodies to 8 KiB on a valid UTF-8 boundary. `ProviderConnectionDiagnostic`
+returns the sanitized suffix from `PrefixContinuationEngine.sanitizeContinuation`
+in `firstCandidateText`.
 
 Real-time AI recommendation requests use `task: continuation`, `rawInput`, app context, and `contextDocuments["ENV.md"]` / `contextDocuments["CORRECTION.md"]`. `lockedPrefix` is present only for text the user has already confirmed or resolved; unselected Rime candidates are not sent to the provider and must not be promoted into a locked prefix. Background memory updates use `task: contextDigest` with the pending event batch in `rawInput` and the current `ENV.md` as a context document.
 
@@ -90,7 +100,9 @@ Provider prompts are task-specific. Continuation requests distinguish confirmed 
 
 When a non-empty `lockedPrefix` exists, cloud eligibility is gated by that locked prefix alone; otherwise it is gated by raw input length. Runtime output must preserve the original locked-prefix text, including intentional leading or trailing whitespace, and may only use trimmed text for emptiness and sanitizer comparisons. `PrefixContinuationEngine.sanitizeContinuationDetailed` preserves a single meaningful leading space on suffix-only candidates when the original candidate begins with horizontal whitespace and `lockedPrefix` does not already end with whitespace, retains direct repeated-prefix rejection for all prefixes except `<= 2`-character post-strip reduplication, and applies a minimum prefix-length threshold (4 non-whitespace Han chars, or 8+ non-Han chars) before rejecting punctuation-prefixed repeats so natural short-prefix continuations are not discarded. `AI 已禁用` is reserved for secret-like raw input or confirmed locked prefixes (excluding non-credential `*_token` usage counts, prose/schema labels after bare colons, and benign `?key=...` query params). Correction and context digest requests keep separate prompts so continuation examples cannot leak into those tasks. The local prefix-lock sanitizer remains authoritative whenever a locked prefix exists, even when a provider follows the prompt.
 
-Provider dispatch is bounded before adapter serialization. Recommendation requests use
+Provider dispatch is bounded before adapter serialization using one shared set
+of constants (`ProviderRequestBudget`, forwarded by `AIRequestBudget`).
+Recommendation requests use
 32 KiB logical and 64 KiB HTTP-body limits; Context Digest uses 64 KiB logical and
 96 KiB HTTP-body limits, with a 48 KiB event claim and 8 KiB ENV projection.
 Generated notes, User Notes, correction, feedback, and lexical projections remain
@@ -98,45 +110,48 @@ within their local 4/4/4/4/6 KiB UTF-8 limits. Generated and User Notes limits
 count their structured bodies without canonical marker/heading separator
 newlines. A local budget rejection is a
 non-provider outcome and its budgeted payload fingerprint is the recommendation
-cache key. `ProviderRequestGate` hashes provider identity, permits one in-flight
-request per identity, fences generations, and honors valid 429 recovery hints
-from 15 seconds through 7 days. A valid standard `Retry-After` header wins;
+cache key. `ProviderRequestGate` hashes provider identity, isolates single-flight
+(`inFlight`) and retryable cooldowns per `(identityHash, lane)` using
+`ProviderRequestLane` (`.interactive` vs `.background`), fences generations,
+and shares `.rateLimit` (429) and `.auth` (401/403) cooldowns across lanes per
+`identityHash`. Valid 429 recovery hints are clamped to 1 second through 30
+minutes (`1...1800`s). A valid standard `Retry-After` header wins;
 otherwise at most 64 KiB of structured JSON may supply a finite numeric
 `reset_seconds`, `reset_time`, `retry_after`, or `retry_after_seconds` value.
-Raw 429 bodies never enter diagnostics. A 429 without a hint uses 15 minutes,
-30 minutes, 1 hour, 2 hours, 4 hours, 8 hours, 16 hours, and then a 24-hour cap;
-non-429 backoff is unchanged. Persisted
-gate state contains only the identity hash, deadline, failure class, and a
-bounded count in atomic mode-0600 storage; it never persists in-flight state.
+Raw 429 bodies never enter diagnostics. A 429 without a hint uses `[15s, 30s,
+60s, 180s, 300s]` (5-minute cap) and resets `rateLimitWithoutHintCount` to `0`
+once the cooldown naturally expires (with a 5-minute in-memory grace window so
+back-to-back 429s can escalate). Retryable errors (`.timeout`, `.server5xx`,
+`.transport`) require 3 consecutive failures before starting per-lane cooldown
+`[15s, 30s, 60s, 180s]`; `.invalidOutput` is diagnostic-only and never triggers
+global cooldown; `.auth` requires 2 consecutive failures for a 60-second shared
+cooldown cleared immediately on generation change. Persisted
+gate state (`provider-request-gate.json`) is a best-effort fail-open ephemeral
+cache containing only identity hash, optional lane, deadline, failure class, and
+bounded counts in atomic mode-0600 storage (set on write only, never `chmod` on
+read); it never persists in-flight state. On read, decode, oversized (>64 KiB),
+non-regular file, invalid entry, or permission errors, the gate emits
+`provider_gate_persistence_reset`, unlinks the corrupt cache best-effort, resets
+in-memory persisted entries, and proceeds normally.
 One real gate attempt receives a non-reusable gate attempt id and records at
 most one failure before caller-visible timeout release, and its in-memory and
-persisted failure count clamps at 16. Existing-state permission, bounded-read,
-decode, atomic-write, replace, or final-permission failure blocks subsequent
-attempts; generation invalidation does not reinterpret that failure as empty
-state. An internal value-only preflight distinguishes available, busy, cooldown,
-stale-generation, and persistence-blocked states without admitting a transport.
-Persistence-blocked state owns a 5-to-60-second retry deadline and a reload or
-rewrite recovery operation. Calls before that deadline perform no persistence
-I/O; state changes from already-started transports merge into the desired
-in-memory rewrite. The first genuinely newer Provider generation can force one
-immediate revalidation, while stale invalidations cannot bypass the deadline.
-Successful recovery preserves valid cooldowns and active transport ownership,
-while Recommendation and Context Digest resume through this shared state rather
-than holding runtime-local permanent latches. Cancellation after admission
+persisted failure count clamps at 16. An internal value-only preflight
+distinguishes available, busy, cooldown, and stale-generation states per lane
+without admitting a transport. Cancellation after admission
 but before transport registration aborts only the matching attempt, wakes
 waiters, and records no failure. A timeout that wins before `beginTransport`
-atomically records cooldown, releases only that attempt, runs its completion,
-and prevents the late operation task from invoking the provider. A timeout
-after transport starts records once while retaining ownership through its
-fenced real completion. The gate actor associates each active attempt with the
-same phase fence and exactly-once completion used by its operation task.
-Generation invalidation aborts and completes an admitted attempt without
-cooldown, allowing the new generation to admit immediately; an already-started
-transport remains busy until its real stale-fenced completion. Registry-driven
-invalidation supplies one explicit target generation: the gate linearizes its
-phase/state change and waiter wake first, while concurrent registry lease or
-revision paths coalesce behind that transition until its exactly-once cleanup
-and capability reset finish.
+atomically records failure/cooldown, releases only that attempt, runs its
+completion, and prevents the late operation task from invoking the provider. A
+timeout after transport starts records once while retaining lane ownership
+through its fenced real completion. The gate actor associates each active
+attempt with the same phase fence and exactly-once completion used by its
+operation task. Generation invalidation aborts and completes an admitted attempt
+without cooldown, allowing the new generation to admit immediately; an
+already-started transport remains busy on its lane until its real stale-fenced
+completion. Registry-driven invalidation supplies one explicit target
+generation: the gate linearizes its phase/state change and waiter wake first,
+while concurrent registry lease or revision paths coalesce behind that
+transition until its exactly-once cleanup and capability reset finish.
 
 ## Input Client Compatibility
 
@@ -249,7 +264,11 @@ paths use the no-create loader, so a genuinely absent provider profile does not
 create `Application Support/KnowType` merely because the IMK host was launched.
 The process-level runtime registry observes the signal and returns leases with
 `revision`, `generation`, opaque `fingerprint`, and optional `provider`. It uses
-the file revision only as an eligible-dispatch fallback. A generation change
+a lightweight `stat()`-cached file revision check (`mtime`/`inode`/`size`) as an
+eligible-dispatch fallback so unchanged `providers.v2.json` files avoid repeated
+`flock(LOCK_SH)` and JSON decode, fast-paths stable `provider == nil` leases
+when no publication is pending, and avoids double-loading on cold start or
+revision changes. A generation change cancels all tracked `activeOperations`,
 has one actor-owned transition and explicit target generation; concurrent
 eligible-dispatch and revision observations merge behind that transition, so
 the monotonic latest accepted/pending revision, generation, and current lease
@@ -291,12 +310,15 @@ empty, settings and runtime loading share seeded defaults. The default profile
 is local OpenAI-compatible at `http://127.0.0.1:8317/v1`, may leave `model`
 blank for discovery, and does not embed an API key.
 New Anthropic and Gemini templates use `claude-haiku-4-5-20251001` and
-`gemini-3.5-flash`. On profile load, the exact retired IDs
-`claude-3-5-haiku-latest` and `gemini-1.5-flash` migrate once through the
-observed provider-file revision only when the provider kind and official HTTPS
-endpoint also match. Anthropic accepts its root and `/v1` base paths; Gemini
-remains root-only. Custom proxy paths, hosts, queries, userinfo, fragments,
-nonstandard ports, and non-exact model IDs are preserved.
+`gemini-3.5-flash`. Exact retired IDs `claude-3-5-haiku-latest` and
+`gemini-1.5-flash` migrate only when the provider kind and official HTTPS
+endpoint also match (Anthropic accepts root and `/v1`; Gemini remains
+root-only). Read-only runtime loading (`ProviderRuntimeLoader.loadDefaultProviderRuntime`)
+applies this retired-model migration strictly in memory without writing
+`providers.v2.json` or posting revision notifications; persistent transactional
+migration remains on explicit settings/storage save paths. Custom proxy paths,
+hosts, queries, userinfo, fragments, nonstandard ports, and non-exact model IDs
+are preserved.
 
 Settings validation rules:
 
@@ -774,10 +796,11 @@ Runtime behavior is represented by `InputMethodRuntimePreferences`: legacy input
 `AIRecommendationRuntime`:
 
 - reads `~/.knowtype/ENV.md` and `~/.knowtype/CORRECTION.md`
-- checks the shared gate's value-only persistence state before either document
-  read; a blocked gate returns `AI 状态异常，正在重试` without context projection,
-  while repeated preflights remain disk-free until the shared retry deadline
+- runs all `ProviderRequestGate` calls on `ProviderRequestLane.interactive` so
+  background `AIContextMemoryRuntime` digests never block live typing
 - includes `LEXICAL_PROFILE.md` when the coordinator provides a lexical snapshot
+  and folds `feedbackContext.sha256` into `contextVersion` so feedback changes
+  invalidate stale recommendation cache entries
 - creates default documents when missing
 - defaults `debounceMilliseconds` to `0` so provider dispatch does not stack a
   second debounce on top of `InputAIRecommendationRuntime`'s 450 ms input-method
@@ -791,21 +814,26 @@ Runtime behavior is represented by `InputMethodRuntimePreferences`: legacy input
   in-flight transport task immediately
 - propagates waiter cancellation to the underlying attempt task when the final
   waiter cancels, tracks the cancelling attempt before resuming the waiter, and
-  drains any tracked cancelling attempt after a cache miss (before gate
-  admission/dispatch) so a cancelled session's transport releases the shared
-  `ProviderRequestGate` lease without blocking cache hits or new sessions
-- returns a caller-visible hard timeout after 10 seconds by default, independent
+  caps cancelling-attempt drainage after a cache miss to a short grace period
+  (100 ms by default, instead of stalling up to 10 s for a slow-unwinding HTTP
+  call), relying on generation/requestID fencing to drop late results
+- returns a caller-visible hard timeout after 10 seconds by default (using a
+  race-safe single-resume `TimeoutRace` continuation), independent
   of the provider profile's network timeout; for an uncancelled request that
-  exceeds the hard timeout, the shared-gate lease remains held until
+  exceeds the hard timeout, the interactive gate lease remains held until
   cancellation-resistant provider transport actually finishes, and the late
-  completion does not erase the recorded timeout cooldown
+  completion does not erase any recorded timeout cooldown
+- joins `prefix` and `continuation` without inserting spurious spaces between
+  ASCII alphanumeric tokens (inserting a space only when `prefix` ends with a
+  Han character and `continuation` starts with `[A-Za-z0-9]`)
 - caches by the actual budgeted provider payload fingerprint plus generation,
   rather than by unbounded source strings
 - rejects stale results at the coordinator boundary
-- rebuilds cache and health state for each provider generation; an internal
-  stale-generation state clears its own normal pending slot to `.idle`, while an
-  older stale request cannot clear a newer request or overwrite a newer skip
-  state
+- relies on `ProviderRequestGate` for failure thresholds and cooldowns (without
+  a duplicate `AIHealthMonitor` circuit breaker) and rebuilds per-generation
+  caches on configuration change; an internal stale-generation state clears its
+  own normal pending slot to `.idle`, while an older stale request cannot clear
+  a newer request or overwrite a newer skip state
 - skips cloud requests for too-short context: with a confirmed locked prefix, fewer than two Han characters or fewer than six visible mixed/Latin characters; without a locked prefix, fewer than three visible raw-input characters
 - hard-blocks cloud requests only for secret-like raw input or locked prefixes, with diagnostic reason `secret_like_text`
 - rejects provider output that repeats or rewrites the locked prefix through local sanitization
@@ -821,13 +849,13 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
 `AIContextMemoryRuntime`:
 
 - records only committed text, not marked text
+- executes all `ProviderRequestGate` operations on `ProviderRequestLane.background`
+  so background 4,096-token digests never block interactive typing recommendations,
+  and never pollutes provider gate cooldowns on local `ENV.md` or file commit
+  failures
 - requires a usable provider lease before any registry-backed event is
-  appended, including the gate-persistence-blocked append-only fallback, so
-  text entered with a missing or disabled provider is not retained for later
-  upload; an available fallback lease applies the current generation without
-  starting a provider request; after lease lookup, a new claim-recovery backoff
-  drops the event, a recovered episode uses normal append and scheduling, and
-  only the current blocked episode remains append-only
+  appended, so text entered with a missing or disabled provider is not retained
+  for later upload
 - writes JSONL events under `~/.knowtype/events/typing-events.jsonl`
 - limits AI raw input and locked prefix to 4 KiB UTF-8 before dispatch; event
   text fields are bounded to 2,048 Unicode scalars before JSONL append
@@ -881,8 +909,8 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
   data; calls arriving during a digest coalesce into one post-completion
   re-evaluation rather than a concurrent digest, except that an already
   installed gate waiter remains the sole wake source for its contention
-  episode. Deadline sleep uses the actual target, including a multi-day 429
-  recovery time, rather than periodically waking at 15 minutes. If such a
+  episode. Deadline sleep uses the actual target (up to the gate's 30-minute
+  maximum 429 cooldown bound) rather than polling. If such a
   record, manual, or deadline wake reaches a live-claim
   guard, one signal is retained until both the actor flow and real gate attempt
   finish; one actor-owned `processIfNeeded` pass then rechecks pending data,
@@ -907,14 +935,8 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
   below-threshold and unchanged-generation cooldown paths do not decode JSONL;
   the inventory also carries the oldest retained decoded event timestamp, so a
   post-claim tail receives its own pending-age anchor
-- returns before digest-claim, pending-prefix, or ENV reads while the shared
-  gate is persistence-blocked; one actor deadline rechecks the gate at its retry
-  time; fallback lease application preserves that deadline, while a new Provider
-  generation may revalidate it immediately on normal processing paths; lease
-  waits never revive an older retry deadline
 - emits count-only `context_event_truncated`, `context_backlog_trimmed`,
-  `context_digest_deferred`, `context_archive_pruned`,
-  `context_gate_persistence_blocked`, and
+  `context_digest_deferred`, `context_archive_pruned`, and
   `context_claim_recovery_blocked` diagnostics
 - persists only privacy-safe claim metadata plus bounded timestamp/count schedule
   state and a deterministic archive receipt, so an ENV-success/archive-failure

@@ -27,10 +27,10 @@ Current responsibilities:
   app selection history out of lexical profile inputs, but those correction
   protection rules are not the cloud-AI disabled-state gate.
 - `AIContextMemoryRuntime` records committed typing events and periodically asks the provider to summarize them into `ENV.md`.
-- `ProviderRuntimeRegistry` owns process-level provider leases and fences
-  recommendation/context results when the revision generation changes without
-  cancelling started provider operations. Disk revision fallback runs only
-  before eligible AI dispatch.
+- `ProviderRuntimeRegistry` owns process-level provider leases, cancels tracked
+  active operations and fences recommendation/context results when the revision
+  generation changes, and uses a `stat()`-cached revision fallback before
+  eligible AI dispatch.
 - Production shares one `AIContextMemoryRuntime` actor across all input
   controllers. `TypingEventStore` stores event batches as JSONL and atomically
   claims the processed prefix while ENV and archive persistence remain guarded
@@ -41,7 +41,9 @@ Current responsibilities:
   repaired snapshot is returned.
 - `CorrectionInstructionStore` creates `~/.knowtype/CORRECTION.md` with enforced
   mode 0600; deterministic traditional input does not read this file.
-- `AIHealthMonitor` keeps transient provider failures from hammering the provider or blocking input.
+- `ProviderRequestGate` is the single provider failure-threshold, lane-isolated
+  concurrency, and cooldown coordinator (replacing the redundant
+  `AIHealthMonitor`).
 
 Testing concerns:
 

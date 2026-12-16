@@ -216,6 +216,7 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
     public enum Defaults {
         public static let debounceMilliseconds = 0
         public static let hardTimeoutMilliseconds = 10_000
+        public static let cancellingDrainGraceMilliseconds = 100
     }
 
     private final class AttemptCompletionSignal: @unchecked Sendable {
@@ -594,9 +595,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
     private let provider: (any LLMProvider)?
     private let environmentStore: EnvironmentDocumentStore
     private let correctionStore: CorrectionInstructionStore
-    private let healthMonitor: AIHealthMonitor
     private let debounceNanoseconds: UInt64
     private let hardTimeoutNanoseconds: UInt64
+    private let cancellingDrainGraceNanoseconds: UInt64
     private let diagnosticSink: any AIRecommendationDiagnosticSink
     private let cacheTTL: TimeInterval
     private let requestGate: ProviderRequestGate
@@ -610,9 +611,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         provider: (any LLMProvider)?,
         environmentStore: EnvironmentDocumentStore = EnvironmentDocumentStore(),
         correctionStore: CorrectionInstructionStore = CorrectionInstructionStore(),
-        healthMonitor: AIHealthMonitor = AIHealthMonitor(),
         debounceMilliseconds: Int = Defaults.debounceMilliseconds,
         hardTimeoutMilliseconds: Int = Defaults.hardTimeoutMilliseconds,
+        cancellingDrainGraceMilliseconds: Int = Defaults.cancellingDrainGraceMilliseconds,
         diagnosticSink: any AIRecommendationDiagnosticSink = OSLogAIRecommendationDiagnosticSink(),
         cacheTTL: TimeInterval = 300,
         requestGate: ProviderRequestGate = .shared,
@@ -622,9 +623,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         self.provider = provider
         self.environmentStore = environmentStore
         self.correctionStore = correctionStore
-        self.healthMonitor = healthMonitor
         self.debounceNanoseconds = UInt64(max(0, debounceMilliseconds)) * 1_000_000
         self.hardTimeoutNanoseconds = UInt64(max(1, hardTimeoutMilliseconds)) * 1_000_000
+        self.cancellingDrainGraceNanoseconds = UInt64(max(0, cancellingDrainGraceMilliseconds)) * 1_000_000
         self.diagnosticSink = diagnosticSink
         self.cacheTTL = max(1, cacheTTL)
         self.requestGate = requestGate
@@ -634,7 +635,6 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
 
     public func recommendation(for request: AIRecommendationRequest) async -> AIRecommendationState {
         let startedAt = Date()
-        var request = request
         let requestID = request.requestID
         let trackerKey = CancellingTrackerKey(
             gateID: ObjectIdentifier(requestGate),
@@ -644,7 +644,6 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         defer {
             Self.cancellingAttemptTracker.clearRequest(requestID: requestID)
         }
-        request.candidateHints = []
         guard !request.rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               Self.hasUsableRecommendationContext(in: request) else {
             record(
@@ -700,20 +699,12 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             )
             return .unavailable(reason: "AI 未配置")
         }
-        if let reason = await healthMonitor.unavailableReason() {
-            record(
-                .cooldownActive,
-                request: request,
-                providerName: provider.providerName,
-                elapsedSince: startedAt,
-                reason: reason
-            )
-            return .unavailable(reason: reason)
-        }
-        let drainDeadlineNanoseconds = DispatchTime.now().uptimeNanoseconds &+ hardTimeoutNanoseconds
+        let drainGraceNanoseconds = min(hardTimeoutNanoseconds, cancellingDrainGraceNanoseconds)
+        let drainDeadlineNanoseconds = DispatchTime.now().uptimeNanoseconds &+ drainGraceNanoseconds
         switch await requestGate.preflight(
             providerIdentity: providerIdentity,
-            generation: providerGeneration
+            generation: providerGeneration,
+            lane: .interactive
         ) {
         case .available, .busy:
             break
@@ -735,15 +726,6 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 reason: "stale_generation"
             )
             return .stale
-        case .persistenceBlocked:
-            record(
-                .cooldownActive,
-                request: request,
-                providerName: provider.providerName,
-                elapsedSince: startedAt,
-                reason: "gate_persistence_blocked"
-            )
-            return .unavailable(reason: "AI 状态异常，正在重试")
         }
 
         var waitingForIdle = false
@@ -877,7 +859,8 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 contextVersion: [
                     environment.sha256.prefix(12),
                     correction.sha256.prefix(12),
-                    request.lexicalContext?.sha256.prefix(12)
+                    request.lexicalContext?.sha256.prefix(12),
+                    request.feedbackContext?.sha256.prefix(12)
                 ]
                 .compactMap { $0.map(String.init) }
                 .joined(separator: ":")
@@ -931,15 +914,6 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         } catch ProviderRequestGateError.staleGeneration {
             record(.cancelled, request: request, providerName: provider.providerName, elapsedSince: startedAt, reason: "stale_generation")
             return .stale
-        } catch ProviderRequestGatePersistenceError.blocked {
-            record(
-                .cooldownActive,
-                request: request,
-                providerName: provider.providerName,
-                elapsedSince: startedAt,
-                reason: "gate_persistence_blocked"
-            )
-            return .unavailable(reason: "AI 状态异常，正在重试")
         } catch is CancellationError {
             record(
                 .cancelled,
@@ -1160,42 +1134,23 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         let identity = providerIdentity
         let generation = providerGeneration
         let timeout = hardTimeoutNanoseconds
-        let healthMonitor = self.healthMonitor
         return Task<LLMResponse, Error> {
-            do {
-                let response = try await gate.executeWithHardTimeout(
-                    providerIdentity: identity,
-                    generation: generation,
-                    timeoutNanoseconds: timeout,
-                    onAttemptCompletion: {
-                        Self.cancellingAttemptTracker.completeAndRemove(
-                            key: trackerKey,
-                            attemptID: attemptID,
-                            signal: completionSignal
-                        )
-                    }
-                ) {
-                    try await provider.complete(request)
+            try await gate.executeWithHardTimeout(
+                providerIdentity: identity,
+                generation: generation,
+                lane: .interactive,
+                timeoutNanoseconds: timeout,
+                onAttemptCompletion: {
+                    Self.cancellingAttemptTracker.completeAndRemove(
+                        key: trackerKey,
+                        attemptID: attemptID,
+                        signal: completionSignal
+                    )
                 }
-                await healthMonitor.recordSuccess()
-                return response
-            } catch {
-                if Self.shouldRecordProviderHealthFailure(error) {
-                    await healthMonitor.recordFailure(error)
-                }
-                throw error
+            ) {
+                try await provider.complete(request)
             }
         }
-    }
-
-    private static func shouldRecordProviderHealthFailure(_ error: Error) -> Bool {
-        guard !(error is ProviderRequestBudgetError),
-              !(error is ProviderRequestGatePersistenceError),
-              !(error is ProviderRequestGateError),
-              !isCancellation(error) else {
-            return false
-        }
-        return true
     }
 
     static func isEligibleForProviderDispatch(_ request: AIRecommendationRequest) -> Bool {
@@ -1275,12 +1230,8 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         )
     }
 
-    private static func join(prefix: String, continuation: String) -> String {
+    static func join(prefix: String, continuation: String) -> String {
         if prefix.range(of: #"\p{Han}$"#, options: .regularExpression) != nil,
-           continuation.range(of: #"^[A-Za-z0-9]"#, options: .regularExpression) != nil {
-            return "\(prefix) \(continuation)"
-        }
-        if prefix.range(of: #"[A-Za-z0-9]$"#, options: .regularExpression) != nil,
            continuation.range(of: #"^[A-Za-z0-9]"#, options: .regularExpression) != nil {
             return "\(prefix) \(continuation)"
         }
@@ -1408,12 +1359,27 @@ func withTimeout<T: Sendable>(
                 }
             }
             let timeoutTask = Task {
+                var resolved = false
+                defer {
+                    if !resolved {
+                        race.releaseClaimedTimeoutIfNeeded(error: nil)
+                    }
+                }
                 do {
                     try await Task.sleep(nanoseconds: nanoseconds)
-                    guard try await onTimeout(race.claimTimeout) else { return }
-                    race.completeClaimedTimeout(.failure(TimeoutError()))
+                    if try await onTimeout(race.claimTimeout) {
+                        resolved = true
+                        race.completeClaimedTimeout(.failure(TimeoutError()))
+                    } else {
+                        resolved = true
+                        race.releaseClaimedTimeoutIfNeeded(error: nil)
+                    }
                 } catch {
-                    if !(error is CancellationError) {
+                    resolved = true
+                    if error is CancellationError {
+                        race.releaseClaimedTimeoutIfNeeded(error: error)
+                    } else {
+                        race.releaseClaimedTimeoutIfNeeded(error: error)
                         race.complete(.failure(error))
                     }
                 }
@@ -1426,17 +1392,24 @@ func withTimeout<T: Sendable>(
 }
 
 private final class TimeoutRace<T: Sendable>: @unchecked Sendable {
+    private enum State {
+        case idle
+        case claimingTimeout
+        case completed(Result<T, Error>)
+    }
+
     private let lock = NSLock()
+    private var state: State = .idle
     private var continuation: CheckedContinuation<T, Error>?
     private var tasks: [Task<Void, Never>] = []
-    private var completed = false
-    private var timeoutClaimed = false
+    private var deferredResultWhileClaiming: Result<T, Error>?
+    private var cancelRequestedWhileClaiming = false
 
     func setContinuation(_ continuation: CheckedContinuation<T, Error>) -> Bool {
         lock.lock()
-        if completed {
+        if case .completed(let result) = state {
             lock.unlock()
-            continuation.resume(throwing: CancellationError())
+            continuation.resume(with: result)
             return false
         }
         self.continuation = continuation
@@ -1446,7 +1419,7 @@ private final class TimeoutRace<T: Sendable>: @unchecked Sendable {
 
     func setTasks(_ tasks: [Task<Void, Never>]) {
         lock.lock()
-        if completed {
+        if case .completed = state {
             lock.unlock()
             tasks.forEach { $0.cancel() }
             return
@@ -1457,47 +1430,107 @@ private final class TimeoutRace<T: Sendable>: @unchecked Sendable {
 
     func complete(_ result: Result<T, Error>) {
         lock.lock()
-        guard !completed, !timeoutClaimed else {
+        switch state {
+        case .idle:
+            state = .completed(result)
+            let continuation = self.continuation
+            self.continuation = nil
+            let tasks = self.tasks
+            self.tasks = []
             lock.unlock()
-            return
+            tasks.forEach { $0.cancel() }
+            continuation?.resume(with: result)
+        case .claimingTimeout:
+            if deferredResultWhileClaiming == nil {
+                deferredResultWhileClaiming = result
+            }
+            lock.unlock()
+        case .completed:
+            lock.unlock()
         }
-        completed = true
-        let continuation = continuation
-        self.continuation = nil
-        let tasks = tasks
-        self.tasks = []
-        lock.unlock()
-
-        tasks.forEach { $0.cancel() }
-        continuation?.resume(with: result)
     }
 
     func claimTimeout() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !completed, !timeoutClaimed else { return false }
-        timeoutClaimed = true
+        guard case .idle = state else { return false }
+        state = .claimingTimeout
         return true
     }
 
     func completeClaimedTimeout(_ result: Result<T, Error>) {
         lock.lock()
-        guard !completed, timeoutClaimed else {
+        guard case .claimingTimeout = state else {
             lock.unlock()
             return
         }
-        completed = true
-        let continuation = continuation
+        state = .completed(result)
+        let continuation = self.continuation
         self.continuation = nil
-        let tasks = tasks
+        let tasks = self.tasks
         self.tasks = []
+        deferredResultWhileClaiming = nil
+        cancelRequestedWhileClaiming = false
         lock.unlock()
 
         tasks.forEach { $0.cancel() }
         continuation?.resume(with: result)
     }
 
+    func releaseClaimedTimeoutIfNeeded(error: Error?) {
+        lock.lock()
+        guard case .claimingTimeout = state else {
+            lock.unlock()
+            return
+        }
+        let resolvedResult: Result<T, Error>?
+        if cancelRequestedWhileClaiming {
+            resolvedResult = .failure(CancellationError())
+        } else if let deferred = deferredResultWhileClaiming {
+            resolvedResult = deferred
+        } else if let error, !(error is CancellationError) {
+            resolvedResult = .failure(error)
+        } else {
+            resolvedResult = nil
+        }
+
+        deferredResultWhileClaiming = nil
+        cancelRequestedWhileClaiming = false
+
+        guard let resolvedResult else {
+            state = .idle
+            lock.unlock()
+            return
+        }
+
+        state = .completed(resolvedResult)
+        let continuation = self.continuation
+        self.continuation = nil
+        let tasks = self.tasks
+        self.tasks = []
+        lock.unlock()
+
+        tasks.forEach { $0.cancel() }
+        continuation?.resume(with: resolvedResult)
+    }
+
     func cancel() {
-        complete(.failure(CancellationError()))
+        lock.lock()
+        switch state {
+        case .idle:
+            state = .completed(.failure(CancellationError()))
+            let continuation = self.continuation
+            self.continuation = nil
+            let tasks = self.tasks
+            self.tasks = []
+            lock.unlock()
+            tasks.forEach { $0.cancel() }
+            continuation?.resume(throwing: CancellationError())
+        case .claimingTimeout:
+            cancelRequestedWhileClaiming = true
+            lock.unlock()
+        case .completed:
+            lock.unlock()
+        }
     }
 }

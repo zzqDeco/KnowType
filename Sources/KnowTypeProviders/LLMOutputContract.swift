@@ -265,6 +265,78 @@ enum ThinkingDisableFallback {
     }
 }
 
+struct ProviderCapabilityAttempt: Sendable {
+    let outputMode: StructuredOutputMode
+    let disableThinking: Bool
+    let diagnostics: [String]
+}
+
+enum ProviderCapabilityFallbackExecutor {
+    static func execute(
+        providerName: String,
+        configuration: ProviderConfiguration,
+        model: String,
+        onUnhandledError: (@Sendable (Error) async -> Void)? = nil,
+        operation: (ProviderCapabilityAttempt) async throws -> LLMResponse
+    ) async throws -> LLMResponse {
+        let cacheKey = StructuredOutputFallback.capabilityKey(
+            providerName: providerName,
+            configuration: configuration,
+            model: model
+        )
+        var outputMode = await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) ?? .jsonSchema
+        let defaultDisableThinking = ProviderThinkingPolicy.shouldDisableThinkingByDefault(
+            for: configuration.baseURL
+        )
+        let thinkingDisableCachedUnsupported: Bool
+        if defaultDisableThinking {
+            thinkingDisableCachedUnsupported = await ThinkingDisableCapabilityCache.shared.isUnsupported(
+                for: cacheKey
+            )
+        } else {
+            thinkingDisableCachedUnsupported = false
+        }
+        var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
+        var structuredDiagnostic: String? = outputMode == .jsonSchema
+            ? nil
+            : StructuredOutputFallback.unsupportedCachedDiagnostic
+        var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
+            ? ThinkingDisableFallback.unsupportedCachedDiagnostic
+            : nil
+
+        while true {
+            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
+            let attempt = ProviderCapabilityAttempt(
+                outputMode: outputMode,
+                disableThinking: disableThinking,
+                diagnostics: diagnostics
+            )
+            do {
+                return try await operation(attempt)
+            } catch {
+                if disableThinking && ThinkingDisableFallback.isThinkingDisableUnsupported(error) {
+                    await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
+                    disableThinking = false
+                    thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
+                    continue
+                }
+                if let nextMode = StructuredOutputFallback.nextFallbackMode(
+                    after: outputMode,
+                    from: error,
+                    providerName: providerName
+                ) {
+                    await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: nextMode)
+                    outputMode = nextMode
+                    structuredDiagnostic = StructuredOutputFallback.unsupportedDiagnostic
+                    continue
+                }
+                await onUnhandledError?(error)
+                throw error
+            }
+        }
+    }
+}
+
 enum StructuredOutputFallback {
     typealias Mode = StructuredOutputMode
 

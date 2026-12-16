@@ -4,6 +4,15 @@ import Foundation
 import KnowTypeProviders
 import OSLog
 
+public struct TimeoutError: Error, Sendable, Equatable {
+    public init() {}
+}
+
+public enum ProviderRequestLane: String, Codable, Sendable, Equatable, CaseIterable {
+    case interactive
+    case background
+}
+
 public enum ProviderRequestFailureClass: String, Codable, Sendable, Equatable {
     case transport
     case timeout
@@ -20,16 +29,11 @@ public enum ProviderRequestGateError: Error, Sendable, Equatable {
     case staleGeneration
 }
 
-enum ProviderRequestGatePersistenceError: Error, Sendable, Equatable {
-    case blocked
-}
-
 enum ProviderRequestGatePreflightState: Sendable, Equatable {
     case available
     case busy
     case cooldown(deadline: Date, failureClass: ProviderRequestFailureClass)
     case staleGeneration
-    case persistenceBlocked(retryAt: Date)
 }
 
 final class ProviderRequestGateTestProbe: @unchecked Sendable {
@@ -40,9 +44,8 @@ final class ProviderRequestGateTestProbe: @unchecked Sendable {
     private var admittedAttempts = 0
     private var preflightChecks = 0
     private var rejectedTransportStarts = 0
-    private var persistenceBlocks = 0
-    private var persistenceRecoveryProbes = 0
-    private var persistenceRecoveries = 0
+    private var persistenceResets = 0
+    private var persistenceWriteFailures = 0
 
     var admittedAttemptCount: Int {
         lock.lock()
@@ -62,22 +65,16 @@ final class ProviderRequestGateTestProbe: @unchecked Sendable {
         return rejectedTransportStarts
     }
 
-    var persistenceBlockCount: Int {
+    var persistenceResetCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return persistenceBlocks
+        return persistenceResets
     }
 
-    var persistenceRecoveryProbeCount: Int {
+    var persistenceWriteFailureCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return persistenceRecoveryProbes
-    }
-
-    var persistenceRecoveryCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return persistenceRecoveries
+        return persistenceWriteFailures
     }
 
     func failNextPermissionChanges(_ count: Int) {
@@ -116,21 +113,15 @@ final class ProviderRequestGateTestProbe: @unchecked Sendable {
         lock.unlock()
     }
 
-    fileprivate func recordPersistenceBlock() {
+    fileprivate func recordPersistenceReset() {
         lock.lock()
-        persistenceBlocks += 1
+        persistenceResets += 1
         lock.unlock()
     }
 
-    fileprivate func recordPersistenceRecoveryProbe() {
+    fileprivate func recordPersistenceWriteFailure() {
         lock.lock()
-        persistenceRecoveryProbes += 1
-        lock.unlock()
-    }
-
-    fileprivate func recordPersistenceRecovery() {
-        lock.lock()
-        persistenceRecoveries += 1
+        persistenceWriteFailures += 1
         lock.unlock()
     }
 
@@ -254,65 +245,66 @@ public actor ProviderRequestGate {
 
     private static let maximumPersistenceByteCount = 64 * 1_024
     private static let maximumPersistedEntryCount = 256
-    private static let maximumCooldownInterval: TimeInterval = 7 * 24 * 60 * 60
-    private static let rateLimitWithoutHintBackoff: [TimeInterval] = [
-        15 * 60,
-        30 * 60,
-        60 * 60,
-        2 * 60 * 60,
-        4 * 60 * 60,
-        8 * 60 * 60,
-        16 * 60 * 60,
-        24 * 60 * 60
-    ]
-    private static let persistenceRecoveryInitialDelay: TimeInterval = 5
-    private static let persistenceRecoveryMaximumDelay: TimeInterval = 60
+    private static let minimumRateLimitHintInterval: TimeInterval = 1
+    public static let maximumCooldownInterval: TimeInterval = 30 * 60
+    private static let retryableFailureThreshold = 3
+    private static let retryableBackoff: [TimeInterval] = [15, 30, 60, 180]
+    private static let authFailureThreshold = 2
+    private static let authCooldownInterval: TimeInterval = 60
+    private static let rateLimitWithoutHintBackoff: [TimeInterval] = [15, 30, 60, 180, 300]
+    private static let rateLimitWithoutHintDecayWindow: TimeInterval = 5 * 60
     private static let logger = Logger(
         subsystem: "com.knowtype.inputmethod.KnowType",
         category: "ai"
     )
 
-    private enum PersistenceRecoveryOperation: String {
-        case reload
-        case rewrite
+    private struct LaneKey: Hashable, Sendable {
+        var identityHash: String
+        var lane: ProviderRequestLane
     }
 
-    private enum PersistenceState {
-        case uninitialized
-        case available
-        case blocked(
-            retryAt: Date,
-            failureCount: Int,
-            operation: PersistenceRecoveryOperation
-        )
-        case probing(
-            failureCount: Int,
-            operation: PersistenceRecoveryOperation
-        )
+    private struct PersistedEntryKey: Hashable, Sendable {
+        var identityHash: String
+        var lane: ProviderRequestLane?
     }
 
     private struct Attempt: Sendable {
         let id: UUID
         let identityHash: String
+        let lane: ProviderRequestLane
         let generation: UInt64
         let fence: ProviderRequestAttemptFence
         let completion: ProviderRequestAttemptCompletion
+
+        var laneKey: LaneKey {
+            LaneKey(identityHash: identityHash, lane: lane)
+        }
     }
 
-    private struct State {
-        var generation: UInt64 = 0
+    private struct LaneState {
         var activeAttemptID: UUID?
         var timedOutAttemptID: UUID?
-        var failureCount = 0
-        var rateLimitWithoutHintCount = 0
+        var consecutiveRetryableFailures = 0
         var cooldownUntil: Date?
         var failureClass: ProviderRequestFailureClass?
 
         var inFlight: Bool { activeAttemptID != nil }
     }
 
+    private struct IdentityState {
+        var generation: UInt64 = 0
+        var authFailureCount = 0
+        var invalidOutputCount = 0
+        var rateLimitWithoutHintCount = 0
+        var rateLimitEscalationExpiresAt: Date?
+        var sharedCooldownUntil: Date?
+        var sharedFailureClass: ProviderRequestFailureClass?
+        var lanes: [ProviderRequestLane: LaneState] = [:]
+    }
+
     private struct PersistedEntry: Codable {
         var identityHash: String
+        var lane: ProviderRequestLane?
         var deadline: Date
         var failureClass: ProviderRequestFailureClass
         var failureCount: Int
@@ -324,12 +316,8 @@ public actor ProviderRequestGate {
     }
 
     private struct LoadedPersistedState {
-        var entries: [String: PersistedEntry]
+        var entries: [PersistedEntryKey: PersistedEntry]
         var needsRewrite: Bool
-    }
-
-    private struct PersistenceOperationFailure: Error {
-        var operation: PersistenceRecoveryOperation
     }
 
     private struct AvailabilityWaiter {
@@ -337,18 +325,16 @@ public actor ProviderRequestGate {
         var deadlineTask: Task<Void, Never>?
     }
 
-    private var states: [String: State] = [:]
-    private var activeAttempts: [String: Attempt] = [:]
+    private var states: [String: IdentityState] = [:]
+    private var activeAttempts: [LaneKey: Attempt] = [:]
     private let now: @Sendable () -> Date
     private let persistenceURL: URL?
     private let fileManager: FileManager
     private let testProbe: ProviderRequestGateTestProbe?
     private let afterAttemptAdmission: (@Sendable () async -> Void)?
-    private var persistedEntries: [String: PersistedEntry] = [:]
-    private var pendingPersistedEntryClears: Set<String> = []
-    private var persistenceState: PersistenceState = .uninitialized
-    private var lastForcedPersistenceRecoveryGeneration: UInt64?
-    private var availabilityWaiters: [String: [UUID: AvailabilityWaiter]] = [:]
+    private var persistedEntries: [PersistedEntryKey: PersistedEntry] = [:]
+    private var persistenceLoaded = false
+    private var availabilityWaiters: [LaneKey: [UUID: AvailabilityWaiter]] = [:]
 
     public init(
         now: @escaping @Sendable () -> Date = Date.init,
@@ -395,130 +381,97 @@ public actor ProviderRequestGate {
         newGeneration: UInt64
     ) async {
         let key = Self.identityHash(providerIdentity)
-        let knownGeneration = states[key, default: State()].generation
-        _ = ensurePersistenceAvailable(
-            forceRecovery: newGeneration > knownGeneration,
-            identityHash: key,
-            generation: newGeneration
-        )
+        loadPersistenceIfNeeded(identityHash: key, generation: newGeneration)
         var state = state(for: key)
         guard expectedGeneration >= state.generation else { return }
-        let abortedCompletion: ProviderRequestAttemptCompletion?
-        if let activeAttempt = activeAttempts[key] {
-            abortedCompletion = closePreTransportAttemptIfMatching(
-                activeAttempt,
-                state: &state
-            )
-        } else {
-            abortedCompletion = nil
+
+        var abortedCompletions: [ProviderRequestAttemptCompletion] = []
+        for lane in ProviderRequestLane.allCases {
+            let laneKey = LaneKey(identityHash: key, lane: lane)
+            if let activeAttempt = activeAttempts[laneKey] {
+                var laneState = state.lanes[lane, default: LaneState()]
+                if let completion = closePreTransportAttemptIfMatching(
+                    activeAttempt,
+                    laneState: &laneState
+                ) {
+                    abortedCompletions.append(completion)
+                }
+                state.lanes[lane] = laneState
+            }
         }
-        state.generation = newGeneration
-        state.cooldownUntil = nil
-        state.failureClass = nil
-        state.failureCount = 0
-        state.rateLimitWithoutHintCount = 0
-        state.timedOutAttemptID = nil
+
+        Self.resetForGenerationChange(&state, newGeneration: newGeneration)
         states[key] = state
-        clearPersistedEntry(for: key)
-        resumeAvailabilityWaiters(for: key)
-        await abortedCompletion?.run()
+        clearAllPersistedEntries(for: key)
+        resumeAllAvailabilityWaiters(for: key)
+        for completion in abortedCompletions {
+            await completion.run()
+        }
     }
 
-    public func cooldownDeadline(providerIdentity: String, generation: UInt64) -> Date? {
+    public func cooldownDeadline(
+        providerIdentity: String,
+        generation: UInt64,
+        lane: ProviderRequestLane = .interactive
+    ) -> Date? {
         let key = Self.identityHash(providerIdentity)
-        guard ensurePersistenceAvailable(
-            forceRecovery: generation > states[key, default: State()].generation,
-            identityHash: key,
-            generation: generation
-        ) else { return nil }
-        let state = state(for: key)
-        guard isPersistenceAvailable else { return nil }
+        loadPersistenceIfNeeded(identityHash: key, generation: generation)
+        var state = state(for: key)
+        adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         guard state.generation <= generation else { return nil }
-        guard let deadline = state.cooldownUntil, deadline > now() else {
-            if state.rateLimitWithoutHintCount == 0,
-               persistedEntries[key] != nil {
-                clearPersistedEntry(for: key)
-            }
+        if generation > state.generation {
             return nil
         }
-        return deadline
+        return Self.activeCooldown(in: state, lane: lane, at: now())?.deadline
     }
 
     func preflight(
         providerIdentity: String,
-        generation: UInt64
+        generation: UInt64,
+        lane: ProviderRequestLane = .interactive
     ) -> ProviderRequestGatePreflightState {
         testProbe?.recordPreflightCheck()
         let key = Self.identityHash(providerIdentity)
-        guard ensurePersistenceAvailable(
-            forceRecovery: generation > states[key, default: State()].generation,
-            identityHash: key,
-            generation: generation
-        ) else {
-            return .persistenceBlocked(retryAt: persistenceRetryAt)
-        }
+        loadPersistenceIfNeeded(identityHash: key, generation: generation)
         var state = state(for: key)
-        guard isPersistenceAvailable else {
-            return .persistenceBlocked(retryAt: persistenceRetryAt)
-        }
         adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         if generation < state.generation { return .staleGeneration }
         if generation > state.generation {
-            state.generation = generation
-            state.failureCount = 0
-            state.rateLimitWithoutHintCount = 0
-            state.cooldownUntil = nil
-            state.failureClass = nil
-            state.timedOutAttemptID = nil
+            Self.resetForGenerationChange(&state, newGeneration: generation)
             states[key] = state
-            clearPersistedEntry(for: key)
-            resumeAvailabilityWaiters(for: key)
-            guard isPersistenceAvailable else {
-                return .persistenceBlocked(retryAt: persistenceRetryAt)
-            }
+            clearAllPersistedEntries(for: key)
+            resumeAllAvailabilityWaiters(for: key)
         }
-        if state.inFlight { return .busy }
-        if let deadline = state.cooldownUntil, deadline > now() {
+        if state.lanes[lane]?.inFlight == true { return .busy }
+        if let active = Self.activeCooldown(in: state, lane: lane, at: now()) {
             return .cooldown(
-                deadline: deadline,
-                failureClass: state.failureClass ?? .transport
+                deadline: active.deadline,
+                failureClass: active.failureClass
             )
         }
         return .available
     }
 
-    func persistencePreflight() -> ProviderRequestGatePreflightState {
-        testProbe?.recordPreflightCheck()
-        guard ensurePersistenceAvailable() else {
-            return .persistenceBlocked(retryAt: persistenceRetryAt)
-        }
-        return .available
-    }
-
-    public func waitForAvailability(providerIdentity: String, generation: UInt64) async {
+    public func waitForAvailability(
+        providerIdentity: String,
+        generation: UInt64,
+        lane: ProviderRequestLane = .interactive
+    ) async {
         let key = Self.identityHash(providerIdentity)
+        let laneKey = LaneKey(identityHash: key, lane: lane)
         while !Task.isCancelled {
-            guard ensurePersistenceAvailable(
-                forceRecovery: generation > states[key, default: State()].generation,
-                identityHash: key,
-                generation: generation
-            ) else { return }
+            loadPersistenceIfNeeded(identityHash: key, generation: generation)
             var state = state(for: key)
-            guard isPersistenceAvailable else { return }
             adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
             if generation < state.generation {
                 return
             }
+            let laneInFlight = state.lanes[lane]?.inFlight == true
             if generation > state.generation {
-                if !state.inFlight {
+                if !laneInFlight {
                     return
                 }
-            } else if !state.inFlight &&
-                (state.cooldownUntil == nil || state.cooldownUntil ?? .distantPast <= now()) {
-                if state.rateLimitWithoutHintCount == 0,
-                   persistedEntries[key] != nil {
-                    clearPersistedEntry(for: key)
-                }
+            } else if !laneInFlight && Self.activeCooldown(in: state, lane: lane, at: now()) == nil {
                 return
             }
             let waiterID = UUID()
@@ -526,13 +479,13 @@ public actor ProviderRequestGate {
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     registerAvailabilityWaiter(
                         continuation,
-                        for: key,
+                        for: laneKey,
                         id: waiterID,
                         generation: generation
                     )
                 }
             }, onCancel: {
-                Task { await self.cancelAvailabilityWaiter(for: key, id: waiterID) }
+                Task { await self.cancelAvailabilityWaiter(for: laneKey, id: waiterID) }
             })
         }
     }
@@ -540,6 +493,7 @@ public actor ProviderRequestGate {
     public func execute<T: Sendable>(
         providerIdentity: String,
         generation: UInt64,
+        lane: ProviderRequestLane = .interactive,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let fence = ProviderRequestAttemptFence()
@@ -547,6 +501,7 @@ public actor ProviderRequestGate {
         let attempt = try beginAttempt(
             providerIdentity: providerIdentity,
             generation: generation,
+            lane: lane,
             fence: fence,
             completion: completion
         )
@@ -573,6 +528,7 @@ public actor ProviderRequestGate {
     func executeWithHardTimeout<T: Sendable>(
         providerIdentity: String,
         generation: UInt64,
+        lane: ProviderRequestLane = .interactive,
         timeoutNanoseconds: UInt64,
         onAttemptCompletion: @escaping @Sendable () async -> Void = {},
         operation: @escaping @Sendable () async throws -> T
@@ -584,6 +540,7 @@ public actor ProviderRequestGate {
             attempt = try beginAttempt(
                 providerIdentity: providerIdentity,
                 generation: generation,
+                lane: lane,
                 fence: fence,
                 completion: completion
             )
@@ -644,55 +601,42 @@ public actor ProviderRequestGate {
     private func beginAttempt(
         providerIdentity: String,
         generation: UInt64,
+        lane: ProviderRequestLane,
         fence: ProviderRequestAttemptFence,
         completion: ProviderRequestAttemptCompletion
     ) throws -> Attempt {
         let key = Self.identityHash(providerIdentity)
-        guard ensurePersistenceAvailable(
-            forceRecovery: generation > states[key, default: State()].generation,
-            identityHash: key,
-            generation: generation
-        ) else {
-            throw ProviderRequestGatePersistenceError.blocked
-        }
+        loadPersistenceIfNeeded(identityHash: key, generation: generation)
         var state = state(for: key)
-        guard isPersistenceAvailable else {
-            throw ProviderRequestGatePersistenceError.blocked
-        }
         adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         if generation < state.generation { throw ProviderRequestGateError.staleGeneration }
         if generation > state.generation {
-            state.generation = generation
-            state.failureCount = 0
-            state.rateLimitWithoutHintCount = 0
-            state.cooldownUntil = nil
-            state.failureClass = nil
-            state.timedOutAttemptID = nil
+            Self.resetForGenerationChange(&state, newGeneration: generation)
             states[key] = state
-            clearPersistedEntry(for: key)
-            resumeAvailabilityWaiters(for: key)
-            guard isPersistenceAvailable else {
-                throw ProviderRequestGatePersistenceError.blocked
-            }
+            clearAllPersistedEntries(for: key)
+            resumeAllAvailabilityWaiters(for: key)
         }
-        if state.inFlight { throw ProviderRequestGateError.busy }
-        if let deadline = state.cooldownUntil, deadline > now() {
+        var laneState = state.lanes[lane, default: LaneState()]
+        if laneState.inFlight { throw ProviderRequestGateError.busy }
+        if let active = Self.activeCooldown(in: state, lane: lane, at: now()) {
             throw ProviderRequestGateError.cooldown(
-                deadline: deadline,
-                failureClass: state.failureClass ?? .transport
+                deadline: active.deadline,
+                failureClass: active.failureClass
             )
         }
         let attempt = Attempt(
             id: UUID(),
             identityHash: key,
+            lane: lane,
             generation: generation,
             fence: fence,
             completion: completion
         )
-        state.activeAttemptID = attempt.id
-        state.timedOutAttemptID = nil
+        laneState.activeAttemptID = attempt.id
+        laneState.timedOutAttemptID = nil
+        state.lanes[lane] = laneState
         states[key] = state
-        activeAttempts[key] = attempt
+        activeAttempts[attempt.laneKey] = attempt
         testProbe?.recordAttemptAdmission()
         return attempt
     }
@@ -717,163 +661,189 @@ public actor ProviderRequestGate {
 
     private func closePreTransportAttemptIfMatching(
         _ attempt: Attempt,
-        state: inout State
+        laneState: inout LaneState
     ) -> ProviderRequestAttemptCompletion? {
-        guard state.activeAttemptID == attempt.id,
-              activeAttempts[attempt.identityHash]?.id == attempt.id,
+        guard laneState.activeAttemptID == attempt.id,
+              activeAttempts[attempt.laneKey]?.id == attempt.id,
               attempt.fence.abortBeforeTransportIfPossible() else { return nil }
-        state.activeAttemptID = nil
-        if state.timedOutAttemptID == attempt.id {
-            state.timedOutAttemptID = nil
+        laneState.activeAttemptID = nil
+        if laneState.timedOutAttemptID == attempt.id {
+            laneState.timedOutAttemptID = nil
         }
-        activeAttempts[attempt.identityHash] = nil
+        activeAttempts[attempt.laneKey] = nil
         return attempt.completion
     }
 
     private func removeActiveAttemptIfMatching(_ attempt: Attempt) {
-        guard activeAttempts[attempt.identityHash]?.id == attempt.id else { return }
-        activeAttempts[attempt.identityHash] = nil
+        guard activeAttempts[attempt.laneKey]?.id == attempt.id else { return }
+        activeAttempts[attempt.laneKey] = nil
     }
 
     private func abortAttempt(_ attempt: Attempt) {
-        var state = states[attempt.identityHash, default: State()]
-        guard state.timedOutAttemptID != attempt.id else { return }
-        guard closePreTransportAttemptIfMatching(attempt, state: &state) != nil else { return }
+        var state = states[attempt.identityHash, default: IdentityState()]
+        var laneState = state.lanes[attempt.lane, default: LaneState()]
+        guard laneState.timedOutAttemptID != attempt.id else { return }
+        guard closePreTransportAttemptIfMatching(attempt, laneState: &laneState) != nil else { return }
+        state.lanes[attempt.lane] = laneState
         states[attempt.identityHash] = state
-        resumeAvailabilityWaiters(for: attempt.identityHash)
+        resumeAvailabilityWaiters(for: attempt.laneKey)
     }
 
     private func recordTimeout(
         for attempt: Attempt,
         claimingTimeout: @Sendable () -> Bool
     ) async throws -> ProviderRequestTimeoutOwnership? {
-        var state = states[attempt.identityHash, default: State()]
+        var state = states[attempt.identityHash, default: IdentityState()]
+        var laneState = state.lanes[attempt.lane, default: LaneState()]
         guard state.generation == attempt.generation else {
-            let completion = closePreTransportAttemptIfMatching(attempt, state: &state)
+            let completion = closePreTransportAttemptIfMatching(attempt, laneState: &laneState)
             if completion != nil {
+                state.lanes[attempt.lane] = laneState
                 states[attempt.identityHash] = state
-                resumeAvailabilityWaiters(for: attempt.identityHash)
+                resumeAvailabilityWaiters(for: attempt.laneKey)
             }
             await completion?.run()
             throw ProviderRequestGateError.staleGeneration
         }
-        guard state.activeAttemptID == attempt.id else { return nil }
-        guard state.timedOutAttemptID != attempt.id,
+        guard laneState.activeAttemptID == attempt.id else { return nil }
+        guard laneState.timedOutAttemptID != attempt.id,
               let ownership = attempt.fence.claimTimeoutOwnership(claimingTimeout) else { return nil }
 
-        Self.applyFailure(
+        let currentDate = now()
+        _ = Self.applyFailure(
             to: &state,
+            lane: attempt.lane,
             failureClass: .timeout,
             retryAfter: nil,
-            now: now()
+            now: currentDate
         )
+        laneState = state.lanes[attempt.lane, default: LaneState()]
         switch ownership {
         case .beforeTransport:
-            state.activeAttemptID = nil
-            state.timedOutAttemptID = nil
+            laneState.activeAttemptID = nil
+            laneState.timedOutAttemptID = nil
             removeActiveAttemptIfMatching(attempt)
         case .transportStarted:
-            state.timedOutAttemptID = attempt.id
+            laneState.timedOutAttemptID = attempt.id
         }
+        state.lanes[attempt.lane] = laneState
         states[attempt.identityHash] = state
-        persist(state, for: attempt.identityHash)
+        persist(state, for: attempt.identityHash, lane: attempt.lane)
         if case .beforeTransport = ownership {
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
         }
         return ownership
     }
 
     private func finishSuccess<T: Sendable>(_ value: T, attempt: Attempt) throws -> T {
-        var state = states[attempt.identityHash, default: State()]
-        guard state.activeAttemptID == attempt.id else {
+        var state = states[attempt.identityHash, default: IdentityState()]
+        var laneState = state.lanes[attempt.lane, default: LaneState()]
+        guard laneState.activeAttemptID == attempt.id else {
             throw ProviderRequestGateError.staleGeneration
         }
-        state.activeAttemptID = nil
+        laneState.activeAttemptID = nil
         removeActiveAttemptIfMatching(attempt)
-        let timedOut = state.timedOutAttemptID == attempt.id
-        state.timedOutAttemptID = nil
+        let timedOut = laneState.timedOutAttemptID == attempt.id
+        laneState.timedOutAttemptID = nil
+        state.lanes[attempt.lane] = laneState
         guard state.generation == attempt.generation else {
             states[attempt.identityHash] = state
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
             throw ProviderRequestGateError.staleGeneration
         }
         if timedOut {
             states[attempt.identityHash] = state
-            persist(state, for: attempt.identityHash)
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            persist(state, for: attempt.identityHash, lane: attempt.lane)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
             throw TimeoutError()
         }
-        if let deadline = state.cooldownUntil, deadline > now() {
-            states[attempt.identityHash] = state
-            persist(state, for: attempt.identityHash)
-            resumeAvailabilityWaiters(for: attempt.identityHash)
-            return value
+
+        let currentDate = now()
+        laneState.consecutiveRetryableFailures = 0
+        laneState.cooldownUntil = nil
+        laneState.failureClass = nil
+        state.lanes[attempt.lane] = laneState
+        clearPersistedEntry(for: PersistedEntryKey(identityHash: attempt.identityHash, lane: attempt.lane))
+
+        let hasActiveSharedCooldown = state.sharedCooldownUntil.map { $0 > currentDate } ?? false
+        if !hasActiveSharedCooldown {
+            state.authFailureCount = 0
+            state.rateLimitWithoutHintCount = 0
+            state.rateLimitEscalationExpiresAt = nil
+            state.sharedCooldownUntil = nil
+            state.sharedFailureClass = nil
+            clearPersistedEntry(for: PersistedEntryKey(identityHash: attempt.identityHash, lane: nil))
         }
-        state.failureCount = 0
-        state.rateLimitWithoutHintCount = 0
-        state.cooldownUntil = nil
-        state.failureClass = nil
         states[attempt.identityHash] = state
-        clearPersistedEntry(for: attempt.identityHash)
-        resumeAvailabilityWaiters(for: attempt.identityHash)
+        if hasActiveSharedCooldown {
+            resumeAvailabilityWaiters(for: attempt.laneKey)
+        } else {
+            resumeAllAvailabilityWaiters(for: attempt.identityHash)
+        }
         return value
     }
 
     private func finishFailure(_ error: Error, attempt: Attempt) -> Error {
-        var state = states[attempt.identityHash, default: State()]
-        guard state.activeAttemptID == attempt.id else {
+        var state = states[attempt.identityHash, default: IdentityState()]
+        var laneState = state.lanes[attempt.lane, default: LaneState()]
+        guard laneState.activeAttemptID == attempt.id else {
             return ProviderRequestGateError.staleGeneration
         }
-        state.activeAttemptID = nil
+        laneState.activeAttemptID = nil
         removeActiveAttemptIfMatching(attempt)
-        let timedOut = state.timedOutAttemptID == attempt.id
-        state.timedOutAttemptID = nil
+        let timedOut = laneState.timedOutAttemptID == attempt.id
+        laneState.timedOutAttemptID = nil
+        state.lanes[attempt.lane] = laneState
         if state.generation != attempt.generation {
             states[attempt.identityHash] = state
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
             return ProviderRequestGateError.staleGeneration
         }
         if timedOut {
             states[attempt.identityHash] = state
-            persist(state, for: attempt.identityHash)
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            persist(state, for: attempt.identityHash, lane: attempt.lane)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
             return TimeoutError()
         }
         if Task.isCancelled || Self.isCancellation(error) || Self.isStale(error) {
             states[attempt.identityHash] = state
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
             return error
         }
         if error is ProviderRequestBudgetError {
             states[attempt.identityHash] = state
-            resumeAvailabilityWaiters(for: attempt.identityHash)
+            resumeAvailabilityWaiters(for: attempt.laneKey)
             return error
         }
         let failureClass = Self.classify(error)
-        Self.applyFailure(
+        let currentDate = now()
+        let updatedCooldown = Self.applyFailure(
             to: &state,
+            lane: attempt.lane,
             failureClass: failureClass,
             retryAfter: (error as? ProviderRateLimitError)?.retryAfterSeconds,
-            now: now()
+            now: currentDate
         )
         states[attempt.identityHash] = state
-        persist(state, for: attempt.identityHash)
-        resumeAvailabilityWaiters(for: attempt.identityHash)
+        if failureClass == .invalidOutput {
+            emitInvalidOutputDiagnostic(
+                identityHash: attempt.identityHash,
+                generation: state.generation,
+                lane: attempt.lane,
+                count: state.invalidOutputCount
+            )
+        }
+        if updatedCooldown {
+            persist(state, for: attempt.identityHash, lane: attempt.lane)
+        }
+        resumeAvailabilityWaiters(for: attempt.laneKey)
         return error
-    }
-
-    public func recordLocalCommitFailure(providerIdentity: String, generation: UInt64) {
-        recordFailure(
-            providerIdentity: providerIdentity,
-            generation: generation,
-            failure: NSError(domain: "KnowType.ProviderRequestGate", code: 1),
-            forcedClass: .localCommit
-        )
     }
 
     public func recordFailure(
         providerIdentity: String,
         generation: UInt64,
+        lane: ProviderRequestLane = .interactive,
         failure: Error,
         forcedClass: ProviderRequestFailureClass? = nil
     ) {
@@ -883,90 +853,177 @@ public actor ProviderRequestGate {
             return
         }
         let key = Self.identityHash(providerIdentity)
-        guard ensurePersistenceAvailable(
-            forceRecovery: generation > states[key, default: State()].generation,
-            identityHash: key,
-            generation: generation
-        ) else { return }
+        loadPersistenceIfNeeded(identityHash: key, generation: generation)
         var state = state(for: key)
-        guard isPersistenceAvailable else { return }
         adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         guard state.generation <= generation else { return }
         if generation > state.generation {
-            state.generation = generation
-            state.failureCount = 0
-            state.rateLimitWithoutHintCount = 0
-            state.cooldownUntil = nil
-            state.failureClass = nil
-            state.timedOutAttemptID = nil
+            Self.resetForGenerationChange(&state, newGeneration: generation)
             states[key] = state
-            clearPersistedEntry(for: key)
-            guard isPersistenceAvailable else { return }
+            clearAllPersistedEntries(for: key)
+            resumeAllAvailabilityWaiters(for: key)
         }
         let failureClass = forcedClass ?? Self.classify(failure)
-        Self.applyFailure(
+        let updatedCooldown = Self.applyFailure(
             to: &state,
+            lane: lane,
             failureClass: failureClass,
             retryAfter: (failure as? ProviderRateLimitError)?.retryAfterSeconds,
             now: now()
         )
         states[key] = state
-        persist(state, for: key)
-        resumeAvailabilityWaiters(for: key)
-    }
-
-    private static func cooldownSeconds(
-        failureClass: ProviderRequestFailureClass,
-        failureCount: Int,
-        retryAfter: TimeInterval?,
-        rateLimitWithoutHintCount: Int
-    ) -> TimeInterval {
-        if failureClass == .rateLimit {
-            if let retryAfter, retryAfter.isFinite, retryAfter >= 0 {
-                return min(maximumCooldownInterval, max(15, retryAfter))
-            }
-            let index = min(
-                rateLimitWithoutHintBackoff.count - 1,
-                max(0, rateLimitWithoutHintCount - 1)
+        if failureClass == .invalidOutput {
+            emitInvalidOutputDiagnostic(
+                identityHash: key,
+                generation: state.generation,
+                lane: lane,
+                count: state.invalidOutputCount
             )
-            return rateLimitWithoutHintBackoff[index]
         }
-        let exponent = min(4, max(0, failureCount - 1))
-        return min(15 * 60, 60 * pow(2, Double(exponent)))
+        if updatedCooldown {
+            persist(state, for: key, lane: lane)
+        }
+        resumeAvailabilityWaiters(for: LaneKey(identityHash: key, lane: lane))
     }
 
+    private static func resetForGenerationChange(
+        _ state: inout IdentityState,
+        newGeneration: UInt64
+    ) {
+        state.generation = newGeneration
+        state.authFailureCount = 0
+        state.invalidOutputCount = 0
+        state.rateLimitWithoutHintCount = 0
+        state.rateLimitEscalationExpiresAt = nil
+        state.sharedCooldownUntil = nil
+        state.sharedFailureClass = nil
+        for lane in ProviderRequestLane.allCases {
+            if var laneState = state.lanes[lane] {
+                laneState.timedOutAttemptID = nil
+                laneState.consecutiveRetryableFailures = 0
+                laneState.cooldownUntil = nil
+                laneState.failureClass = nil
+                state.lanes[lane] = laneState
+            }
+        }
+    }
+
+    private static func activeCooldown(
+        in state: IdentityState,
+        lane: ProviderRequestLane,
+        at now: Date
+    ) -> (deadline: Date, failureClass: ProviderRequestFailureClass)? {
+        let shared: (deadline: Date, failureClass: ProviderRequestFailureClass)?
+        if let deadline = state.sharedCooldownUntil, deadline > now {
+            shared = (deadline, state.sharedFailureClass ?? .rateLimit)
+        } else {
+            shared = nil
+        }
+
+        let laneCooldown: (deadline: Date, failureClass: ProviderRequestFailureClass)?
+        if let laneState = state.lanes[lane],
+           let deadline = laneState.cooldownUntil,
+           deadline > now {
+            laneCooldown = (deadline, laneState.failureClass ?? .transport)
+        } else {
+            laneCooldown = nil
+        }
+
+        switch (shared, laneCooldown) {
+        case (nil, nil):
+            return nil
+        case (let shared?, nil):
+            return shared
+        case (nil, let laneCooldown?):
+            return laneCooldown
+        case (let shared?, let laneCooldown?):
+            return shared.deadline >= laneCooldown.deadline ? shared : laneCooldown
+        }
+    }
+
+    @discardableResult
     private static func applyFailure(
-        to state: inout State,
+        to state: inout IdentityState,
+        lane: ProviderRequestLane,
         failureClass: ProviderRequestFailureClass,
         retryAfter: TimeInterval?,
         now: Date
-    ) {
-        state.failureCount = min(16, state.failureCount + 1)
-        let hasValidRateLimitHint: Bool
-        if let retryAfter {
-            hasValidRateLimitHint = failureClass == .rateLimit
-                && retryAfter.isFinite
-                && retryAfter >= 0
-        } else {
-            hasValidRateLimitHint = false
-        }
-        if failureClass == .rateLimit, !hasValidRateLimitHint {
-            state.rateLimitWithoutHintCount = min(
-                rateLimitWithoutHintBackoff.count,
-                state.rateLimitWithoutHintCount + 1
-            )
-        } else {
+    ) -> Bool {
+        if let escalationExpiresAt = state.rateLimitEscalationExpiresAt,
+           now >= escalationExpiresAt {
             state.rateLimitWithoutHintCount = 0
+            state.rateLimitEscalationExpiresAt = nil
         }
-        state.failureClass = failureClass
-        state.cooldownUntil = now.addingTimeInterval(
-            cooldownSeconds(
-                failureClass: failureClass,
-                failureCount: state.failureCount,
-                retryAfter: retryAfter,
-                rateLimitWithoutHintCount: state.rateLimitWithoutHintCount
+
+        switch failureClass {
+        case .invalidOutput:
+            state.invalidOutputCount = min(1_000, state.invalidOutputCount + 1)
+            return false
+
+        case .localCommit:
+            return false
+
+        case .rateLimit:
+            state.authFailureCount = 0
+            let hasValidRateLimitHint = retryAfter.map { $0.isFinite && $0 >= 0 } ?? false
+            let delay: TimeInterval
+            if hasValidRateLimitHint, let retryAfter {
+                state.rateLimitWithoutHintCount = 0
+                state.rateLimitEscalationExpiresAt = nil
+                delay = min(maximumCooldownInterval, max(minimumRateLimitHintInterval, retryAfter))
+            } else {
+                state.rateLimitWithoutHintCount = min(
+                    rateLimitWithoutHintBackoff.count,
+                    state.rateLimitWithoutHintCount + 1
+                )
+                let index = min(
+                    rateLimitWithoutHintBackoff.count - 1,
+                    max(0, state.rateLimitWithoutHintCount - 1)
+                )
+                delay = rateLimitWithoutHintBackoff[index]
+            }
+            let deadline = now.addingTimeInterval(delay)
+            state.sharedFailureClass = .rateLimit
+            state.sharedCooldownUntil = deadline
+            if !hasValidRateLimitHint {
+                state.rateLimitEscalationExpiresAt = deadline.addingTimeInterval(
+                    rateLimitWithoutHintDecayWindow
+                )
+            }
+            return true
+
+        case .auth:
+            state.rateLimitWithoutHintCount = 0
+            state.rateLimitEscalationExpiresAt = nil
+            state.authFailureCount = min(16, state.authFailureCount + 1)
+            guard state.authFailureCount >= authFailureThreshold else {
+                return false
+            }
+            let deadline = now.addingTimeInterval(authCooldownInterval)
+            if state.sharedCooldownUntil == nil || (state.sharedCooldownUntil ?? .distantPast) <= deadline {
+                state.sharedFailureClass = .auth
+                state.sharedCooldownUntil = deadline
+            }
+            return true
+
+        case .timeout, .server5xx, .transport:
+            state.rateLimitWithoutHintCount = 0
+            state.rateLimitEscalationExpiresAt = nil
+            var laneState = state.lanes[lane, default: LaneState()]
+            laneState.consecutiveRetryableFailures = min(16, laneState.consecutiveRetryableFailures + 1)
+            guard laneState.consecutiveRetryableFailures >= retryableFailureThreshold else {
+                state.lanes[lane] = laneState
+                return false
+            }
+            let index = min(
+                retryableBackoff.count - 1,
+                laneState.consecutiveRetryableFailures - retryableFailureThreshold
             )
-        )
+            laneState.failureClass = failureClass
+            laneState.cooldownUntil = now.addingTimeInterval(retryableBackoff[index])
+            state.lanes[lane] = laneState
+            return true
+        }
     }
 
     private static func classify(_ error: Error) -> ProviderRequestFailureClass {
@@ -1003,190 +1060,149 @@ public actor ProviderRequestGate {
         AIUserDirectory.defaultDirectory().rootURL.appendingPathComponent("provider-request-gate.json")
     }
 
+    private func hasAnyPersistedEntry(for identityHash: String) -> Bool {
+        if persistedEntries[PersistedEntryKey(identityHash: identityHash, lane: nil)] != nil {
+            return true
+        }
+        return ProviderRequestLane.allCases.contains { lane in
+            persistedEntries[PersistedEntryKey(identityHash: identityHash, lane: lane)] != nil
+        }
+    }
+
     private func adoptPersistedGenerationIfNeeded(
         for key: String,
-        state: inout State,
+        state: inout IdentityState,
         generation: UInt64
     ) {
-        if states[key] == nil, persistedEntries[key] != nil {
+        if states[key] == nil, hasAnyPersistedEntry(for: key) {
             state.generation = generation
             states[key] = state
         }
     }
 
-    private func state(for key: String) -> State {
-        var state = states[key, default: State()]
+    private func state(for key: String) -> IdentityState {
+        var state = states[key, default: IdentityState()]
         let currentDate = now()
-        if let deadline = state.cooldownUntil,
-           let boundedDeadline = Self.boundedCooldownDeadline(
-               deadline,
-               relativeTo: currentDate
-           ), boundedDeadline != deadline {
-            state.cooldownUntil = boundedDeadline
-            states[key] = state
-        }
-        if state.cooldownUntil == nil, let persisted = persistedEntries[key] {
-            let rateLimitWithoutHintCount = persisted.rateLimitWithoutHintCount ?? 0
-            state.rateLimitWithoutHintCount = rateLimitWithoutHintCount
-            if let boundedDeadline = Self.boundedCooldownDeadline(
-                persisted.deadline,
-                relativeTo: currentDate
-            ), persisted.failureCount >= 1, persisted.failureCount <= 16 {
-                state.failureCount = persisted.failureCount
-                state.cooldownUntil = boundedDeadline
-                state.failureClass = persisted.failureClass
-            } else if rateLimitWithoutHintCount == 0 {
-                clearPersistedEntry(for: key)
+        var mutated = false
+
+        if let deadline = state.sharedCooldownUntil {
+            if let bounded = Self.boundedCooldownDeadline(deadline, relativeTo: currentDate) {
+                if bounded != deadline {
+                    state.sharedCooldownUntil = bounded
+                    mutated = true
+                }
+            } else {
+                state.sharedCooldownUntil = nil
+                state.sharedFailureClass = nil
+                mutated = true
+                clearPersistedEntry(for: PersistedEntryKey(identityHash: key, lane: nil))
             }
+        }
+        if let escalationExpiresAt = state.rateLimitEscalationExpiresAt,
+           currentDate >= escalationExpiresAt {
+            state.rateLimitWithoutHintCount = 0
+            state.rateLimitEscalationExpiresAt = nil
+            mutated = true
+        }
+        for lane in ProviderRequestLane.allCases {
+            guard var laneState = state.lanes[lane], let deadline = laneState.cooldownUntil else {
+                continue
+            }
+            if let bounded = Self.boundedCooldownDeadline(deadline, relativeTo: currentDate) {
+                if bounded != deadline {
+                    laneState.cooldownUntil = bounded
+                    state.lanes[lane] = laneState
+                    mutated = true
+                }
+            } else {
+                laneState.cooldownUntil = nil
+                laneState.failureClass = nil
+                state.lanes[lane] = laneState
+                mutated = true
+                clearPersistedEntry(for: PersistedEntryKey(identityHash: key, lane: lane))
+            }
+        }
+
+        let sharedKey = PersistedEntryKey(identityHash: key, lane: nil)
+        if state.sharedCooldownUntil == nil, let persisted = persistedEntries[sharedKey] {
+            if let bounded = Self.boundedCooldownDeadline(persisted.deadline, relativeTo: currentDate) {
+                state.sharedCooldownUntil = bounded
+                state.sharedFailureClass = persisted.failureClass
+                if persisted.failureClass == .rateLimit {
+                    let count = persisted.rateLimitWithoutHintCount ?? 0
+                    state.rateLimitWithoutHintCount = count
+                    if count > 0 {
+                        state.rateLimitEscalationExpiresAt = bounded.addingTimeInterval(
+                            Self.rateLimitWithoutHintDecayWindow
+                        )
+                    }
+                } else if persisted.failureClass == .auth {
+                    state.authFailureCount = max(state.authFailureCount, persisted.failureCount)
+                }
+            } else {
+                clearPersistedEntry(for: sharedKey)
+            }
+        }
+
+        for lane in ProviderRequestLane.allCases {
+            let lanePersistedKey = PersistedEntryKey(identityHash: key, lane: lane)
+            if state.lanes[lane]?.cooldownUntil == nil,
+               let persisted = persistedEntries[lanePersistedKey] {
+                if let bounded = Self.boundedCooldownDeadline(persisted.deadline, relativeTo: currentDate) {
+                    var laneState = state.lanes[lane, default: LaneState()]
+                    laneState.cooldownUntil = bounded
+                    laneState.failureClass = persisted.failureClass
+                    laneState.consecutiveRetryableFailures = max(
+                        laneState.consecutiveRetryableFailures,
+                        persisted.failureCount
+                    )
+                    state.lanes[lane] = laneState
+                } else {
+                    clearPersistedEntry(for: lanePersistedKey)
+                }
+            }
+        }
+
+        if mutated {
+            states[key] = state
         }
         return state
     }
 
-    private var isPersistenceAvailable: Bool {
-        if case .available = persistenceState { return true }
-        return false
-    }
-
-    private var persistenceRetryAt: Date {
-        if case .blocked(let retryAt, _, _) = persistenceState {
-            return retryAt
-        }
-        return now().addingTimeInterval(Self.persistenceRecoveryInitialDelay)
-    }
-
-    private func ensurePersistenceAvailable(
-        forceRecovery: Bool = false,
+    private func loadPersistenceIfNeeded(
         identityHash: String? = nil,
         generation: UInt64? = nil
-    ) -> Bool {
-        switch persistenceState {
-        case .uninitialized:
-            guard persistenceURL != nil else {
-                persistenceState = .available
-                return true
-            }
-            do {
-                try reloadPersistedState()
-                persistenceState = .available
-                return true
-            } catch let failure as PersistenceOperationFailure {
-                if forceRecovery {
-                    lastForcedPersistenceRecoveryGeneration = generation
-                }
-                blockPersistence(
-                    operation: failure.operation,
-                    previousFailureCount: 0,
+    ) {
+        guard !persistenceLoaded else { return }
+        persistenceLoaded = true
+        guard let persistenceURL else { return }
+
+        do {
+            let loaded = try readPersistedState(at: persistenceURL)
+            persistedEntries = loaded.entries
+            if loaded.needsRewrite {
+                writePersistedStateBestEffort(
                     identityHash: identityHash,
                     generation: generation
                 )
-                return false
-            } catch {
-                if forceRecovery {
-                    lastForcedPersistenceRecoveryGeneration = generation
-                }
-                blockPersistence(
-                    operation: .reload,
-                    previousFailureCount: 0,
-                    identityHash: identityHash,
-                    generation: generation
-                )
-                return false
             }
-        case .available:
-            return true
-        case .probing:
-            return false
-        case .blocked(let retryAt, let failureCount, let operation):
-            let forcedGenerationIsNew = forceRecovery
-                && generation != lastForcedPersistenceRecoveryGeneration
-            guard forcedGenerationIsNew || now() >= retryAt else { return false }
-            if forcedGenerationIsNew {
-                lastForcedPersistenceRecoveryGeneration = generation
-            }
-            persistenceState = .probing(
-                failureCount: failureCount,
-                operation: operation
-            )
-            testProbe?.recordPersistenceRecoveryProbe()
-            emitPersistenceDiagnostic(
-                stage: "provider_gate_persistence_probing",
-                operation: operation,
-                failureCount: failureCount,
-                retryAt: nil,
+        } catch {
+            persistedEntries = [:]
+            bestEffortRemoveCorruptPersistenceFile(at: persistenceURL)
+            testProbe?.recordPersistenceReset()
+            emitPersistenceResetDiagnostic(
+                reason: "load_failed",
                 identityHash: identityHash,
                 generation: generation
             )
-            do {
-                switch operation {
-                case .reload:
-                    try reloadPersistedState()
-                case .rewrite:
-                    try writePersistedState()
-                }
-                persistenceState = .available
-                testProbe?.recordPersistenceRecovery()
-                emitPersistenceDiagnostic(
-                    stage: "provider_gate_persistence_recovered",
-                    operation: operation,
-                    failureCount: failureCount,
-                    retryAt: nil,
-                    identityHash: identityHash,
-                    generation: generation
-                )
-                resumeAllAvailabilityWaiters()
-                return true
-            } catch let failure as PersistenceOperationFailure {
-                blockPersistence(
-                    operation: failure.operation,
-                    previousFailureCount: failureCount,
-                    identityHash: identityHash,
-                    generation: generation
-                )
-                return false
-            } catch {
-                blockPersistence(
-                    operation: operation,
-                    previousFailureCount: failureCount,
-                    identityHash: identityHash,
-                    generation: generation
-                )
-                return false
-            }
         }
     }
 
-    private func reloadPersistedState() throws {
-        let loaded: LoadedPersistedState
-        do {
-            loaded = try readPersistedState()
-        } catch {
-            throw PersistenceOperationFailure(operation: .reload)
-        }
-        persistedEntries = loaded.entries
-        let clearedEntryCount = pendingPersistedEntryClears.reduce(into: 0) { count, key in
-            if persistedEntries.removeValue(forKey: key) != nil {
-                count += 1
-            }
-        }
-        guard loaded.needsRewrite || clearedEntryCount > 0 else {
-            pendingPersistedEntryClears.removeAll()
-            return
-        }
-        do {
-            try writePersistedState()
-        } catch {
-            throw PersistenceOperationFailure(operation: .rewrite)
-        }
-    }
-
-    private func readPersistedState() throws -> LoadedPersistedState {
-        guard let persistenceURL else {
-            return LoadedPersistedState(entries: [:], needsRewrite: false)
-        }
+    private func readPersistedState(at persistenceURL: URL) throws -> LoadedPersistedState {
         do {
             let attributes = try fileManager.attributesOfItem(atPath: persistenceURL.path)
             guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
-                throw ProviderRequestGatePersistenceError.blocked
+                throw CocoaError(.fileReadCorruptFile)
             }
         } catch {
             if Self.isExplicitMissingFileError(error) {
@@ -1194,15 +1210,16 @@ public actor ProviderRequestGate {
             }
             throw error
         }
-        try setSecurePermissions(of: persistenceURL)
+
         let data = try boundedData(
             at: persistenceURL,
             limit: Self.maximumPersistenceByteCount
         )
         let decoded = try JSONDecoder().decode(PersistedState.self, from: data)
         let currentDate = now()
-        var validEntries: [String: PersistedEntry] = [:]
+        var validEntries: [PersistedEntryKey: PersistedEntry] = [:]
         var needsRewrite = false
+
         for rawEntry in decoded.entries {
             var entry = rawEntry
             let rateLimitWithoutHintCount = entry.rateLimitWithoutHintCount ?? 0
@@ -1212,20 +1229,48 @@ public actor ProviderRequestGate {
                   entry.failureCount <= 16,
                   rateLimitWithoutHintCount >= 0,
                   rateLimitWithoutHintCount <= Self.rateLimitWithoutHintBackoff.count,
-                  rateLimitWithoutHintCount == 0 || entry.failureClass == .rateLimit,
-                  validEntries[entry.identityHash] == nil else {
-                throw ProviderRequestGatePersistenceError.blocked
+                  rateLimitWithoutHintCount == 0 || entry.failureClass == .rateLimit else {
+                throw CocoaError(.fileReadCorruptFile)
             }
             let interval = entry.deadline.timeIntervalSince(currentDate)
             guard interval.isFinite else {
-                throw ProviderRequestGatePersistenceError.blocked
+                throw CocoaError(.fileReadCorruptFile)
             }
-            guard interval > 0 else {
-                guard rateLimitWithoutHintCount > 0 else { continue }
-                entry.deadline = currentDate
-                validEntries[entry.identityHash] = entry
+
+            // Never honor non-cooldown classes from older caches.
+            if entry.failureClass == .invalidOutput || entry.failureClass == .localCommit {
+                needsRewrite = true
                 continue
             }
+
+            // Drop expired cooldowns cleanly so stale backoffs never linger across restarts.
+            guard interval > 0 else {
+                needsRewrite = true
+                continue
+            }
+
+            let normalizedLane: ProviderRequestLane?
+            switch entry.failureClass {
+            case .rateLimit, .auth:
+                normalizedLane = nil
+            case .timeout, .server5xx, .transport:
+                normalizedLane = entry.lane ?? .interactive
+            case .invalidOutput, .localCommit:
+                continue
+            }
+            if entry.lane != normalizedLane {
+                entry.lane = normalizedLane
+                needsRewrite = true
+            }
+
+            let entryKey = PersistedEntryKey(
+                identityHash: entry.identityHash,
+                lane: normalizedLane
+            )
+            guard validEntries[entryKey] == nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+
             let boundedDeadline = currentDate.addingTimeInterval(
                 min(interval, Self.maximumCooldownInterval)
             )
@@ -1233,8 +1278,9 @@ public actor ProviderRequestGate {
                 entry.deadline = boundedDeadline
                 needsRewrite = true
             }
-            validEntries[entry.identityHash] = entry
+            validEntries[entryKey] = entry
         }
+
         return LoadedPersistedState(
             entries: validEntries,
             needsRewrite: needsRewrite
@@ -1244,93 +1290,110 @@ public actor ProviderRequestGate {
         )
     }
 
-    private func persist(_ state: State, for key: String) {
+    private func persist(
+        _ state: IdentityState,
+        for key: String,
+        lane: ProviderRequestLane
+    ) {
         let currentDate = now()
-        let boundedDeadline = state.cooldownUntil.flatMap {
-            Self.boundedCooldownDeadline($0, relativeTo: currentDate)
+
+        let sharedKey = PersistedEntryKey(identityHash: key, lane: nil)
+        if let sharedClass = state.sharedFailureClass,
+           (sharedClass == .rateLimit || sharedClass == .auth),
+           let sharedDeadline = state.sharedCooldownUntil.flatMap({
+               Self.boundedCooldownDeadline($0, relativeTo: currentDate)
+           }) {
+            let count = sharedClass == .auth
+                ? max(1, state.authFailureCount)
+                : max(1, state.rateLimitWithoutHintCount)
+            persistedEntries[sharedKey] = PersistedEntry(
+                identityHash: key,
+                lane: nil,
+                deadline: sharedDeadline,
+                failureClass: sharedClass,
+                failureCount: min(16, count),
+                rateLimitWithoutHintCount: sharedClass == .rateLimit && state.rateLimitWithoutHintCount > 0
+                    ? state.rateLimitWithoutHintCount
+                    : nil
+            )
+        } else {
+            persistedEntries.removeValue(forKey: sharedKey)
         }
-        guard let failureClass = state.failureClass,
-              state.failureCount >= 1,
-              state.failureCount <= 16,
-              boundedDeadline != nil || state.rateLimitWithoutHintCount > 0 else {
-            clearPersistedEntry(for: key)
-            return
+
+        let laneKey = PersistedEntryKey(identityHash: key, lane: lane)
+        if let laneState = state.lanes[lane],
+           let laneClass = laneState.failureClass,
+           (laneClass == .timeout || laneClass == .server5xx || laneClass == .transport),
+           let laneDeadline = laneState.cooldownUntil.flatMap({
+               Self.boundedCooldownDeadline($0, relativeTo: currentDate)
+           }) {
+            persistedEntries[laneKey] = PersistedEntry(
+                identityHash: key,
+                lane: lane,
+                deadline: laneDeadline,
+                failureClass: laneClass,
+                failureCount: min(16, max(1, laneState.consecutiveRetryableFailures)),
+                rateLimitWithoutHintCount: nil
+            )
+        } else {
+            persistedEntries.removeValue(forKey: laneKey)
         }
-        pendingPersistedEntryClears.remove(key)
-        persistedEntries[key] = PersistedEntry(
-            identityHash: key,
-            deadline: boundedDeadline ?? currentDate,
-            failureClass: failureClass,
-            failureCount: state.failureCount,
-            rateLimitWithoutHintCount: state.rateLimitWithoutHintCount > 0
-                ? state.rateLimitWithoutHintCount
-                : nil
+
+        writePersistedStateBestEffort(identityHash: key, generation: state.generation)
+    }
+
+    private func clearPersistedEntry(for entryKey: PersistedEntryKey) {
+        guard persistedEntries.removeValue(forKey: entryKey) != nil else { return }
+        writePersistedStateBestEffort(
+            identityHash: entryKey.identityHash,
+            generation: states[entryKey.identityHash]?.generation
         )
-        guard !deferPersistenceRewriteIfNeeded() else { return }
+    }
+
+    private func clearAllPersistedEntries(for identityHash: String) {
+        var removedAny = persistedEntries.removeValue(
+            forKey: PersistedEntryKey(identityHash: identityHash, lane: nil)
+        ) != nil
+        for lane in ProviderRequestLane.allCases {
+            if persistedEntries.removeValue(
+                forKey: PersistedEntryKey(identityHash: identityHash, lane: lane)
+            ) != nil {
+                removedAny = true
+            }
+        }
+        guard removedAny else { return }
+        writePersistedStateBestEffort(
+            identityHash: identityHash,
+            generation: states[identityHash]?.generation
+        )
+    }
+
+    private func writePersistedStateBestEffort(
+        identityHash: String?,
+        generation: UInt64?
+    ) {
+        guard let persistenceURL else { return }
         do {
-            try writePersistedState()
+            try writePersistedState(to: persistenceURL)
         } catch {
-            blockPersistence(
-                operation: .rewrite,
-                identityHash: key,
-                generation: state.generation
+            testProbe?.recordPersistenceWriteFailure()
+            emitPersistenceResetDiagnostic(
+                reason: "write_failed",
+                identityHash: identityHash,
+                generation: generation
             )
         }
     }
 
-    private func deferPersistenceRewriteIfNeeded() -> Bool {
-        switch persistenceState {
-        case .blocked(let retryAt, let failureCount, _):
-            persistenceState = .blocked(
-                retryAt: retryAt,
-                failureCount: failureCount,
-                operation: .rewrite
-            )
-            return true
-        case .probing(let failureCount, _):
-            persistenceState = .probing(
-                failureCount: failureCount,
-                operation: .rewrite
-            )
-            return true
-        case .uninitialized, .available:
-            return false
-        }
-    }
-
-    private func clearPersistedEntry(for key: String) {
-        pendingPersistedEntryClears.insert(key)
-        let removedEntry = persistedEntries.removeValue(forKey: key) != nil
-        guard isPersistenceAvailable else { return }
-        guard removedEntry else {
-            pendingPersistedEntryClears.remove(key)
-            return
-        }
-        do {
-            try writePersistedState()
-        } catch {
-            blockPersistence(
-                operation: .rewrite,
-                identityHash: key,
-                generation: states[key]?.generation
-            )
-        }
-    }
-
-    private func writePersistedState() throws {
-        guard let persistenceURL else {
-            pendingPersistedEntryClears.removeAll()
-            return
-        }
+    private func writePersistedState(to persistenceURL: URL) throws {
         let currentDate = now()
         var entries = persistedEntries.values
             .compactMap { entry -> PersistedEntry? in
                 let rateLimitWithoutHintCount = entry.rateLimitWithoutHintCount ?? 0
-                let boundedDeadline = Self.boundedCooldownDeadline(
+                guard let boundedDeadline = Self.boundedCooldownDeadline(
                     entry.deadline,
                     relativeTo: currentDate
-                )
-                guard (boundedDeadline != nil || rateLimitWithoutHintCount > 0),
+                ),
                       entry.identityHash.count == 64,
                       entry.identityHash.allSatisfy(\.isHexDigit),
                       entry.failureCount >= 1,
@@ -1340,14 +1403,16 @@ public actor ProviderRequestGate {
                       rateLimitWithoutHintCount == 0 || entry.failureClass == .rateLimit else {
                     return nil
                 }
-                var entry = entry
-                entry.deadline = boundedDeadline ?? currentDate
-                return entry
+                var normalized = entry
+                normalized.deadline = boundedDeadline
+                return normalized
             }
             .sorted {
                 if $0.deadline != $1.deadline { return $0.deadline > $1.deadline }
-                return $0.identityHash < $1.identityHash
+                if $0.identityHash != $1.identityHash { return $0.identityHash < $1.identityHash }
+                return ($0.lane?.rawValue ?? "") < ($1.lane?.rawValue ?? "")
             }
+
         if entries.count > Self.maximumPersistedEntryCount {
             entries.removeLast(entries.count - Self.maximumPersistedEntryCount)
         }
@@ -1359,18 +1424,21 @@ public actor ProviderRequestGate {
             entries.removeLast()
             data = try encoder.encode(PersistedState(entries: entries))
         }
-        persistedEntries = Dictionary(uniqueKeysWithValues: entries.map { ($0.identityHash, $0) })
+        persistedEntries = Dictionary(
+            uniqueKeysWithValues: entries.map {
+                (PersistedEntryKey(identityHash: $0.identityHash, lane: $0.lane), $0)
+            }
+        )
         if entries.isEmpty {
             do {
                 let attributes = try fileManager.attributesOfItem(atPath: persistenceURL.path)
                 guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
-                    throw ProviderRequestGatePersistenceError.blocked
+                    throw CocoaError(.fileWriteUnknown)
                 }
                 try fileManager.removeItem(at: persistenceURL)
             } catch {
                 guard Self.isExplicitMissingFileError(error) else { throw error }
             }
-            pendingPersistedEntryClears.removeAll()
             return
         }
         guard data.count <= Self.maximumPersistenceByteCount else {
@@ -1394,88 +1462,41 @@ public actor ProviderRequestGate {
                 do {
                     let attributes = try self.fileManager.attributesOfItem(atPath: persistenceURL.path)
                     guard (attributes[.type] as? FileAttributeType) == .typeRegular else {
-                        throw ProviderRequestGatePersistenceError.blocked
+                        throw CocoaError(.fileWriteUnknown)
                     }
                 } catch {
                     guard Self.isExplicitMissingFileError(error) else { throw error }
                 }
             }
         )
-        pendingPersistedEntryClears.removeAll()
     }
 
-    private func setSecurePermissions(of url: URL) throws {
-        if testProbe?.shouldFailPermissionChange() == true {
-            throw CocoaError(.fileWriteNoPermission)
-        }
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    private func bestEffortRemoveCorruptPersistenceFile(at url: URL) {
+        // unlink(2) safely removes regular files and symlinks without recursing into directories.
+        _ = url.path.withCString { Darwin.unlink($0) }
     }
 
-    private func blockPersistence(
-        operation: PersistenceRecoveryOperation,
-        previousFailureCount: Int? = nil,
-        identityHash: String? = nil,
-        generation: UInt64? = nil
-    ) {
-        guard persistenceURL != nil else { return }
-        let currentFailureCount: Int
-        if let previousFailureCount {
-            currentFailureCount = previousFailureCount
-        } else {
-            switch persistenceState {
-            case .blocked(_, let failureCount, _),
-                 .probing(let failureCount, _):
-                currentFailureCount = failureCount
-            case .uninitialized, .available:
-                currentFailureCount = 0
-            }
-        }
-        let failureCount = min(16, currentFailureCount + 1)
-        let delay = Self.persistenceRecoveryDelay(failureCount: failureCount)
-        let retryAt = now().addingTimeInterval(delay)
-        persistenceState = .blocked(
-            retryAt: retryAt,
-            failureCount: failureCount,
-            operation: operation
-        )
-        testProbe?.recordPersistenceBlock()
-        emitPersistenceDiagnostic(
-            stage: "provider_gate_persistence_blocked",
-            operation: operation,
-            failureCount: failureCount,
-            retryAt: retryAt,
-            identityHash: identityHash,
-            generation: generation
-        )
-        resumeAllAvailabilityWaiters()
-    }
-
-    private static func persistenceRecoveryDelay(failureCount: Int) -> TimeInterval {
-        let exponent = min(4, max(0, failureCount - 1))
-        return min(
-            persistenceRecoveryMaximumDelay,
-            persistenceRecoveryInitialDelay * pow(2, Double(exponent))
-        )
-    }
-
-    private func emitPersistenceDiagnostic(
-        stage: String,
-        operation: PersistenceRecoveryOperation,
-        failureCount: Int,
-        retryAt: Date?,
+    private func emitPersistenceResetDiagnostic(
+        reason: String,
         identityHash: String?,
         generation: UInt64?
     ) {
         let fingerprint = identityHash.map { String($0.prefix(12)) } ?? "-"
-        let retrySeconds = retryAt.map { max(0, Int(ceil($0.timeIntervalSince(now())))) } ?? 0
         Self.logger.notice(
-            "stage=\(stage, privacy: .public) providerGeneration=\(generation ?? 0, privacy: .public) providerFingerprint=\(fingerprint, privacy: .public) reason=\(operation.rawValue, privacy: .public) failureCount=\(failureCount, privacy: .public) cooldownRemainingSeconds=\(retrySeconds, privacy: .public)"
+            "stage=provider_gate_persistence_reset providerGeneration=\(generation ?? 0, privacy: .public) providerFingerprint=\(fingerprint, privacy: .public) reason=\(reason, privacy: .public)"
         )
     }
 
-    private func resumeAllAvailabilityWaiters() {
-        let keys = Array(availabilityWaiters.keys)
-        keys.forEach { resumeAvailabilityWaiters(for: $0) }
+    private func emitInvalidOutputDiagnostic(
+        identityHash: String,
+        generation: UInt64,
+        lane: ProviderRequestLane,
+        count: Int
+    ) {
+        let fingerprint = String(identityHash.prefix(12))
+        Self.logger.notice(
+            "stage=provider_gate_invalid_output providerGeneration=\(generation, privacy: .public) providerFingerprint=\(fingerprint, privacy: .public) lane=\(lane.rawValue, privacy: .public) invalidOutputCount=\(count, privacy: .public)"
+        )
     }
 
     private static func isExplicitMissingFileError(_ error: Error) -> Bool {
@@ -1533,7 +1554,7 @@ public actor ProviderRequestGate {
 
     private func registerAvailabilityWaiter(
         _ continuation: CheckedContinuation<Void, Never>,
-        for key: String,
+        for laneKey: LaneKey,
         id: UUID,
         generation: UInt64
     ) {
@@ -1541,30 +1562,33 @@ public actor ProviderRequestGate {
             continuation.resume()
             return
         }
-        var state = state(for: key)
-        adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
+        var state = state(for: laneKey.identityHash)
+        adoptPersistedGenerationIfNeeded(for: laneKey.identityHash, state: &state, generation: generation)
         if generation < state.generation {
             continuation.resume()
             return
         }
+        let laneInFlight = state.lanes[laneKey.lane]?.inFlight == true
         if generation > state.generation {
-            if !state.inFlight {
+            if !laneInFlight {
                 continuation.resume()
                 return
             }
-            availabilityWaiters[key, default: [:]][id] = AvailabilityWaiter(
+            availabilityWaiters[laneKey, default: [:]][id] = AvailabilityWaiter(
                 continuation: continuation,
                 deadlineTask: nil
             )
             return
         }
-        if !state.inFlight && (state.cooldownUntil == nil || state.cooldownUntil ?? .distantPast <= now()) {
+        let currentDate = now()
+        let activeCooldown = Self.activeCooldown(in: state, lane: laneKey.lane, at: currentDate)
+        if !laneInFlight && activeCooldown == nil {
             continuation.resume()
             return
         }
         let deadlineTask: Task<Void, Never>?
-        if !state.inFlight, let deadline = state.cooldownUntil, deadline > now() {
-            let delay = Self.nanoseconds(until: deadline, now: now())
+        if !laneInFlight, let deadline = activeCooldown?.deadline, deadline > currentDate {
+            let delay = Self.nanoseconds(until: deadline, now: currentDate)
             deadlineTask = Task { [weak self] in
                 do {
                     try await Task.sleep(nanoseconds: delay)
@@ -1572,36 +1596,39 @@ public actor ProviderRequestGate {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                await self?.resumeAvailabilityWaiter(for: key, id: id)
+                await self?.resumeAvailabilityWaiter(for: laneKey, id: id)
             }
         } else {
             deadlineTask = nil
         }
-        availabilityWaiters[key, default: [:]][id] = AvailabilityWaiter(
+        availabilityWaiters[laneKey, default: [:]][id] = AvailabilityWaiter(
             continuation: continuation,
             deadlineTask: deadlineTask
         )
     }
 
-    private func resumeAvailabilityWaiters(for key: String) {
-        guard let waiterMap = availabilityWaiters.removeValue(forKey: key) else { return }
+    private func resumeAllAvailabilityWaiters(for identityHash: String) {
+        for lane in ProviderRequestLane.allCases {
+            resumeAvailabilityWaiters(for: LaneKey(identityHash: identityHash, lane: lane))
+        }
+    }
+
+    private func resumeAvailabilityWaiters(for laneKey: LaneKey) {
+        guard let waiterMap = availabilityWaiters.removeValue(forKey: laneKey) else { return }
         waiterMap.values.forEach {
             $0.deadlineTask?.cancel()
             $0.continuation.resume()
         }
     }
 
-    private func resumeAvailabilityWaiter(for key: String, id: UUID) {
-        guard let waiter = availabilityWaiters[key]?.removeValue(forKey: id) else { return }
-        if availabilityWaiters[key]?.isEmpty == true { availabilityWaiters[key] = nil }
+    private func resumeAvailabilityWaiter(for laneKey: LaneKey, id: UUID) {
+        guard let waiter = availabilityWaiters[laneKey]?.removeValue(forKey: id) else { return }
+        if availabilityWaiters[laneKey]?.isEmpty == true { availabilityWaiters[laneKey] = nil }
         waiter.deadlineTask?.cancel()
         waiter.continuation.resume()
     }
 
-    private func cancelAvailabilityWaiter(for key: String, id: UUID) {
-        guard let waiter = availabilityWaiters[key]?.removeValue(forKey: id) else { return }
-        if availabilityWaiters[key]?.isEmpty == true { availabilityWaiters[key] = nil }
-        waiter.deadlineTask?.cancel()
-        waiter.continuation.resume()
+    private func cancelAvailabilityWaiter(for laneKey: LaneKey, id: UUID) {
+        resumeAvailabilityWaiter(for: laneKey, id: id)
     }
 }

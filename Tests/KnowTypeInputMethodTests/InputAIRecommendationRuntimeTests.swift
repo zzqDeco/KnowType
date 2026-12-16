@@ -852,6 +852,7 @@ final class InputAIRecommendationRuntimeTests: XCTestCase {
             correctionStore: CorrectionInstructionStore(fileURL: tempDir.appendingPathComponent("CORRECTION.md")),
             debounceMilliseconds: 0,
             hardTimeoutMilliseconds: 10_000,
+            cancellingDrainGraceMilliseconds: 500,
             diagnosticSink: NoopAIRecommendationDiagnosticSink(),
             requestGate: ProviderRequestGate()
         )

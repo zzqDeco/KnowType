@@ -2,6 +2,12 @@ import CryptoKit
 import Foundation
 import KnowTypeCore
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 public struct ProviderRuntimeLoadResult: Sendable {
     public var revision: UInt64
     public var fingerprint: String
@@ -15,6 +21,142 @@ public struct ProviderRuntimeLoadResult: Sendable {
         self.revision = revision
         self.fingerprint = fingerprint
         self.provider = provider
+    }
+}
+
+final class StatCachedProviderRevisionReader: @unchecked Sendable {
+    private struct FileSignature: Equatable {
+        var exists: Bool
+        var device: UInt64
+        var inode: UInt64
+        var size: Int64
+        var mtimeSeconds: Int
+        var mtimeNanoseconds: Int
+        var ctimeSeconds: Int
+        var ctimeNanoseconds: Int
+
+        static let missing = FileSignature(
+            exists: false,
+            device: 0,
+            inode: 0,
+            size: 0,
+            mtimeSeconds: 0,
+            mtimeNanoseconds: 0,
+            ctimeSeconds: 0,
+            ctimeNanoseconds: 0
+        )
+    }
+
+    private struct CombinedSignature: Equatable {
+        var canonical: FileSignature
+        var legacy: FileSignature
+    }
+
+    private let lock = NSLock()
+    private let storeProvider: @Sendable () throws -> FileProviderProfileStore
+    private var resolvedStore: FileProviderProfileStore?
+    private var cachedSignature: CombinedSignature?
+    private var cachedRevision: UInt64?
+    private var hasCachedValue = false
+    private var fullLoads = 0
+
+    init(store: FileProviderProfileStore) {
+        self.storeProvider = { store }
+        self.resolvedStore = store
+    }
+
+    init(storeProvider: @escaping @Sendable () throws -> FileProviderProfileStore) {
+        self.storeProvider = storeProvider
+        self.resolvedStore = nil
+    }
+
+    var fullLoadCountForTesting: Int {
+        lock.withLock { fullLoads }
+    }
+
+    func readRevision() -> UInt64? {
+        guard let store = resolveStore() else {
+            return nil
+        }
+        let preSignature = Self.combinedSignature(for: store)
+        let hit: (matched: Bool, value: UInt64?) = lock.withLock {
+            guard hasCachedValue, cachedSignature == preSignature else {
+                return (false, nil)
+            }
+            return (true, cachedRevision)
+        }
+        if hit.matched {
+            return hit.value
+        }
+
+        let revision = try? store.loadProfiles().revision
+        let postSignature = Self.combinedSignature(for: store)
+        lock.withLock {
+            fullLoads += 1
+            if postSignature == preSignature {
+                cachedSignature = preSignature
+                cachedRevision = revision
+                hasCachedValue = true
+            } else {
+                cachedSignature = nil
+                cachedRevision = nil
+                hasCachedValue = false
+            }
+        }
+        return revision
+    }
+
+    private func resolveStore() -> FileProviderProfileStore? {
+        if let existing = lock.withLock({ resolvedStore }) {
+            return existing
+        }
+        guard let store = try? storeProvider() else {
+            return nil
+        }
+        lock.withLock {
+            if resolvedStore == nil {
+                resolvedStore = store
+            }
+        }
+        return store
+    }
+
+    private static func combinedSignature(for store: FileProviderProfileStore) -> CombinedSignature {
+        CombinedSignature(
+            canonical: fileSignature(at: store.fileURL),
+            legacy: store.legacyFileURL.map(fileSignature(at:)) ?? .missing
+        )
+    }
+
+    private static func fileSignature(at url: URL) -> FileSignature {
+        var metadata = stat()
+        let result = url.path.withCString { cPath in
+            stat(cPath, &metadata)
+        }
+        guard result == 0 else {
+            return .missing
+        }
+        #if canImport(Darwin)
+        let mtimeSec = metadata.st_mtimespec.tv_sec
+        let mtimeNsec = metadata.st_mtimespec.tv_nsec
+        let ctimeSec = metadata.st_ctimespec.tv_sec
+        let ctimeNsec = metadata.st_ctimespec.tv_nsec
+        #else
+        let mtimeSec = metadata.st_mtim.tv_sec
+        let mtimeNsec = metadata.st_mtim.tv_nsec
+        let ctimeSec = metadata.st_ctim.tv_sec
+        let ctimeNsec = metadata.st_ctim.tv_nsec
+        #endif
+        return FileSignature(
+            exists: true,
+            device: UInt64(bitPattern: Int64(metadata.st_dev)),
+            inode: UInt64(metadata.st_ino),
+            size: Int64(metadata.st_size),
+            mtimeSeconds: mtimeSec,
+            mtimeNanoseconds: mtimeNsec,
+            ctimeSeconds: ctimeSec,
+            ctimeNanoseconds: ctimeNsec
+        )
     }
 }
 
@@ -50,7 +192,7 @@ public struct ProviderRuntimeLoader: Sendable {
 
     public func loadDefaultProviderRuntime() -> ProviderRuntimeLoadResult? {
         do {
-            let profilesFile = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(
+            let profilesFile = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(
                 from: profileStore
             )
             let usingSeededDefaults = profilesFile.profiles.isEmpty && loadDefaultsWhenEmpty
@@ -111,6 +253,22 @@ public struct ProviderRuntimeLoader: Sendable {
         } catch {
             return nil
         }
+    }
+
+    public static func makeDefaultRevisionLoader(
+        createProfileDirectory: Bool = false
+    ) -> @Sendable () -> UInt64? {
+        let reader = StatCachedProviderRevisionReader {
+            try FileProviderProfileStore.defaultStore(createDirectory: createProfileDirectory)
+        }
+        return { reader.readRevision() }
+    }
+
+    public static func makeStatCachedRevisionLoader(
+        for store: FileProviderProfileStore
+    ) -> @Sendable () -> UInt64? {
+        let reader = StatCachedProviderRevisionReader(store: store)
+        return { reader.readRevision() }
     }
 
     private static func defaultLoader(profileStore: any ProviderProfileStore) -> ProviderRuntimeLoader {

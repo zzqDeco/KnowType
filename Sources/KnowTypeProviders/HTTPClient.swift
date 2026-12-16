@@ -5,20 +5,102 @@ public protocol HTTPClient: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
-private final class RedirectBlockingSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+final class SameOriginRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static func isSameOriginRedirect(
+        from sourceURL: URL,
+        to targetURL: URL
+    ) -> Bool {
+        guard let sourceComponents = URLComponents(url: sourceURL, resolvingAgainstBaseURL: true),
+              let targetComponents = URLComponents(url: targetURL, resolvingAgainstBaseURL: true),
+              targetComponents.user == nil,
+              targetComponents.password == nil,
+              let sourceScheme = sourceComponents.scheme?.lowercased(),
+              let targetScheme = targetComponents.scheme?.lowercased(),
+              (sourceScheme == "http" || sourceScheme == "https"),
+              (targetScheme == "http" || targetScheme == "https"),
+              let sourceHost = sourceComponents.host?.lowercased(),
+              let targetHost = targetComponents.host?.lowercased(),
+              !sourceHost.isEmpty,
+              sourceHost == targetHost else {
+            return false
+        }
+
+        let sourcePort = sourceComponents.port ?? (sourceScheme == "https" ? 443 : 80)
+        let targetPort = targetComponents.port ?? (targetScheme == "https" ? 443 : 80)
+
+        if sourceScheme == targetScheme {
+            return sourcePort == targetPort
+        }
+        // Allow http -> https upgrade on the same host (default 80 -> 443 or same explicit port).
+        if sourceScheme == "http" && targetScheme == "https" {
+            return (sourcePort == 80 && targetPort == 443) || sourcePort == targetPort
+        }
+        return false
+    }
+
+    private struct RedirectState {
+        weak var task: URLSessionTask?
+        var count: Int
+    }
+
+    static let maximumRedirectCount = 2
+    private let lock = NSLock()
+    private var redirectStates: [Int: RedirectState] = [:]
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
-        nil
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let targetURL = request.url,
+              let responseURL = response.url else {
+            completionHandler(nil)
+            return
+        }
+        guard Self.isSameOriginRedirect(from: responseURL, to: targetURL) else {
+            completionHandler(nil)
+            return
+        }
+        if let originalURL = task.originalRequest?.url,
+           !Self.isSameOriginRedirect(from: originalURL, to: targetURL) {
+            completionHandler(nil)
+            return
+        }
+        let taskID = task.taskIdentifier
+        let allowed: Bool = lock.withLock {
+            // Reap finished tasks so redirect state never leaks even when URLSession.data(for:)
+            // does not deliver didCompleteWithError to the session delegate.
+            redirectStates = redirectStates.filter { $0.value.task != nil }
+            let current: Int
+            if let existing = redirectStates[taskID], existing.task === task {
+                current = existing.count
+            } else {
+                current = 0
+            }
+            guard current < Self.maximumRedirectCount else {
+                return false
+            }
+            redirectStates[taskID] = RedirectState(task: task, count: current + 1)
+            return true
+        }
+        completionHandler(allowed ? request : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: (any Error)?
+    ) {
+        _ = lock.withLock {
+            redirectStates.removeValue(forKey: task.taskIdentifier)
+        }
     }
 }
 
 public struct URLSessionHTTPClient: HTTPClient {
     static let resourceTimeoutSeconds: TimeInterval = 120
-    private static let redirectBlockingDelegate = RedirectBlockingSessionDelegate()
     static let sharedSession: URLSession = makeSession()
 
     private static let embeddedURLRegex = try! NSRegularExpression(
@@ -48,7 +130,7 @@ public struct URLSessionHTTPClient: HTTPClient {
         configuration.timeoutIntervalForResource = resourceTimeoutSeconds
         return URLSession(
             configuration: configuration,
-            delegate: redirectBlockingDelegate,
+            delegate: SameOriginRedirectSessionDelegate(),
             delegateQueue: nil
         )
     }
@@ -318,7 +400,7 @@ func retryAfterSeconds(
 
 private func normalizedRetryAfterHeaderSeconds(_ value: TimeInterval?) -> TimeInterval? {
     guard let value, value.isFinite, value >= 0 else { return nil }
-    return min(max(value, 15), 7 * 24 * 60 * 60)
+    return min(max(value, 1), 30 * 60)
 }
 
 private func retryAfterSeconds(

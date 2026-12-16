@@ -20,6 +20,10 @@ construction, cache interaction, health reporting, and the final
   `sanitizeContinuationDetailed`; rejected candidates do not reach ready state.
 - The original locked prefix is retained as `prefixText`. The sanitized suffix
   becomes `continuationText`, and their join becomes `displayText`.
+  `join(prefix:continuation:)` inserts a space only when `prefix` ends with a
+  Han character (`\p{Han}$`) and `continuation` starts with `[A-Za-z0-9]`,
+  avoiding spurious spaces between adjacent ASCII alphanumeric tokens (such as
+  `"KnowType" + "s"`).
 - Repaired suffix punctuation from `PrefixContinuationEngine` is preserved in
   final display text, including Chinese and English comma, period, semicolon,
   and colon. A single exact duplicate at the prefix boundary stays removed.
@@ -29,13 +33,17 @@ construction, cache interaction, health reporting, and the final
   request passes provider-dispatch eligibility. It caches one recommendation
   runtime per provider generation, so cache and health state do not cross a
   configuration change.
-- The runtime validates UTF-8 budgets before dispatch: raw input and locked
+- The runtime validates UTF-8 budgets before dispatch using `AIRequestBudget`
+  (forwarding to `ProviderRequestBudget`): raw input and locked
   prefix are each at most 4 KiB, the recommendation logical payload is at most
   32 KiB, and the adapter HTTP body is at most 64 KiB. Local budget rejection is
   not a provider failure.
-- Cache keys use the actual budgeted request payload fingerprint. The shared
-  `ProviderRequestGate` enforces one in-flight request per hashed provider
-  identity and applies generation fencing and bounded cooldowns.
+- Cache keys use the actual budgeted request payload fingerprint (with
+  `contextVersion` folding in `feedbackContext?.sha256` alongside ENV,
+  correction, and lexical hashes). The shared `ProviderRequestGate` runs
+  recommendations on `ProviderRequestLane.interactive` so background digests
+  never block live typing, and enforces failure thresholds, generation fencing,
+  and bounded cooldowns without a duplicate `AIHealthMonitor`.
 - `Defaults.debounceMilliseconds` is `0` so the provider runtime does not add a
   second 350 ms sleep after `InputAIRecommendationRuntime`'s 450 ms input-method
   debounce; callers that want standalone provider-layer debounce can still pass
@@ -43,15 +51,13 @@ construction, cache interaction, health reporting, and the final
 - When an individual waiter for an in-flight payload fingerprint is cancelled,
   that caller unblocks immediately with `.idle` while any surviving waiter keeps
   the shared attempt alive; when all waiters are cancelled, the shared attempt
-  task is cancelled immediately and tracked per `(requestGate, providerIdentity)`
-  until its `ProviderRequestGate` lease unwinds, preventing a cancelled
-  composition session from holding the same provider's gate busy until hard
-  timeout without delaying other providers sharing the gate.
-- The shared payload task owns provider-health observation for its physical
-  attempt: it records one successful result or one qualifying failure. Awaiting
-  callers only consume that result and do not repeat health observation or
-  create another gate attempt; local budget, cancellation, gate admission, and
-  persistence branches remain non-health outcomes.
+  task is cancelled immediately and tracked per `(requestGate, providerIdentity)`.
+  Subsequent misses wait at most `Defaults.cancellingDrainGraceMilliseconds`
+  (100 ms by default, instead of stalling up to 10 s for a slow-unwinding HTTP
+  call), relying on generation/requestID fencing to drop late results.
+- `withTimeout` (`TimeoutRace`) uses a 3-state lock machine so its
+  `CheckedContinuation` is guaranteed to resume exactly once under any race of
+  timeout, cancellation, or error.
 - Registry generation changes fence the old runtime operation. A provider that
   ignores cancellation can finish, but its result is `.stale` and is dropped
   before candidate UI publication.

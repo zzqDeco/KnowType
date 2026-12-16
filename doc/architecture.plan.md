@@ -135,28 +135,25 @@ MVP docs warn users not to place bearer tokens directly in headers.
 
 `ProviderRuntimeRegistry` observes that signal and owns process-level leases with
 revision, generation, opaque configuration fingerprint, and provider. A missed
-signal is recovered by checking the file revision before eligible AI work and
-again before accepting provider completion or guarded persistence; ordinary key
-handling never polls provider storage. Generation changes invalidate old results
-and gate generations while started transports remain tracked until their actual
-completion. A caller-visible hard timeout returns immediately but does not
-release a shared-gate lease held by cancellation-resistant transport. Generation
-changes clear provider-dependent recommendation cache, health, and
-structured-output capability state without resetting digest success timing.
+signal is recovered by a lightweight `stat()`-cached file revision check before
+eligible AI work and again before accepting provider completion or guarded
+persistence; ordinary key handling never polls provider storage. Generation
+changes cancel active tracked operations, invalidate old results and gate
+generations, and clear provider-dependent recommendation cache and
+structured-output capability state without resetting digest success timing;
+cancellation-resistant transports remain tracked on their lane until their
+actual completion. A caller-visible hard timeout returns immediately while
+cancellation-resistant transport retains its lane lease until real completion.
 Each real gate attempt records at most one failure: the single-flight owner
 records a hard timeout against a gate-issued attempt id before the timeout is
 visible to its caller, while cancellation-marked late transport errors only
 release that same attempt's lease. Failure counts clamp at 16 in memory and
 persisted state.
-Unreadable, undecodable, or unwritable persistent gate state blocks new provider
-attempts until the state is verifiably repaired; generation invalidation never
-turns that persistence failure into an empty cooldown state. A value-only gate
-preflight exposes that state before recommendation context projection or digest
-snapshot decoding. The shared gate retries a reload or rewrite on an actor-owned
-5-to-60-second backoff, leaves the filesystem untouched between deadlines, and
-allows the first new Provider generation to force one immediate revalidation.
-Recovery preserves valid cooldowns and started-transport ownership; callers do
-not keep process-lifetime persistence-blocked latches.
+Persisted gate state (`provider-request-gate.json`) is a fail-open best-effort
+ephemeral cache: unreadable, undecodable, oversized, or corrupt cache state
+emits `provider_gate_persistence_reset`, removes the corrupt file best-effort,
+resets in-memory persisted entries, and lets new provider attempts proceed
+normally without locking out AI.
 
 The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317/v1`, with a blank model for `/v1/models` discovery and no embedded API key. Existing saved provider profiles override seeded defaults. Local OpenAI-compatible runtimes may leave the model blank for discovery. Remote OpenAI-compatible profiles require an explicit model ID.
 
@@ -171,20 +168,14 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   serialized so later appends remain pending and stale provider generations
   cannot persist results; registry-backed claim creation starts inside the same
   final current-lease guard as ENV and archive persistence. Registry-backed
-  recording, including the gate-persistence-blocked append-only fallback,
-  requires a usable provider lease before appending, so events entered while a
-  provider is missing or disabled are not retained for a later provider. A
-  usable fallback lease applies the current generation semantics but starts no
-  network request, and applying that lease preserves the gate-persistence retry
-  deadline already scheduled by the blocked preflight. After the asynchronous
-  lease lookup, recovery is revalidated: a new claim backoff drops the event,
-  completed recovery returns to normal append and scheduling, and only a still
-  blocked episode uses the append-only fallback. A path-shared inventory makes
-  ordinary append and scheduling decisions constant-cost after the first scan and keeps
-  the oldest retained event timestamp as the pending-age anchor. Pending
-  data is capped at 500 events/1 MiB, digest claims at 50 events/48 KiB, and a
-  same-generation failure cooldown or shared gate-persistence backoff returns
-  before digest snapshot decoding. Production digest eligibility requires either
+  recording requires a usable provider lease before appending, so events entered
+  while a provider is missing or disabled are not retained for a later provider.
+  A path-shared inventory makes ordinary append and scheduling decisions
+  constant-cost after the first scan and keeps the oldest retained event
+  timestamp as the pending-age anchor. Pending data is capped at 500 events/1
+  MiB, digest claims at 50 events/48 KiB, and a same-generation background
+  cooldown returns before digest snapshot decoding. Local `ENV.md` or file
+  commit failures never pollute provider gate cooldowns. Production digest eligibility requires either
   50 pending events or a 24-hour pending age, at least 6 hours since the last
   successful digest, and fewer than four successful digests in the preceding
   rolling 24 hours. Successful timestamps and the next deadline are stored in
@@ -216,7 +207,8 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   successful prefix with a pending tail waits for the next 6-hour window instead
   of starting a catch-up request. A single actor-owned deadline
   task sleeps to the real batch-age, cadence, provider-cooldown, or
-  shared-gate-availability deadline, including a multi-day 429 recovery hint.
+  shared-gate-availability deadline (clamped to the gate's 30-minute maximum
+  429 cooldown).
   The first below-batch pending event receives its own forced deadline. While the actor is
   waiting for a busy gate, new records append only and return before another
   digest snapshot decode; malformed or oversized local prefixes rearm the same
@@ -294,13 +286,17 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   and existing-file access. AI correction/recommendation prompts read
   instructions from this file, while the traditional engine remains
   deterministic.
-- `AIHealthMonitor` counts provider timeouts, 429/5xx errors, and malformed responses. After repeated failures it enters cooldown so the input method can show an unavailable AI slot without sending more requests.
-- The shared provider gate honors valid 429 recovery hints from 15 seconds
-  through 7 days. `Retry-After` takes precedence over bounded structured JSON
-  body hints. A 429 without a hint uses a dedicated 15-minute-through-24-hour
-  sequence; non-429 backoff is unchanged. The digest rolling budget does not
-  apply to realtime recommendation, while both paths still share gate health,
-  generation fencing, cooldown, and one in-flight request per provider identity.
+- `ProviderRequestGate` is the single provider failure/cooldown coordinator
+  (replacing the redundant `AIHealthMonitor`). Single-flight concurrency and
+  retryable cooldowns are isolated per `(identityHash, lane)` (`.interactive`
+  for live typing recommendations vs `.background` for context digests), while
+  rate-limit (429) and auth (401/403) cooldowns are shared per identity. Valid
+  429 hints are clamped to `1s...30m` (`Retry-After` takes precedence over
+  bounded structured JSON hints); 429 without a hint uses `[15s, 30s, 60s,
+  180s, 300s]` and resets after expiry. Retryable errors require 3 consecutive
+  failures before `[15s, 30s, 60s, 180s]` per-lane cooldown; invalid output is
+  diagnostic-only; auth errors require 2 consecutive failures for a 60s shared
+  cooldown. The digest rolling budget does not apply to realtime recommendation.
 - `AIRecommendationDiagnosticSink` records privacy-preserving AI substates to macOS unified logging so provider latency, empty responses, prefix-lock filtering, stale drops, and cooldown can be diagnosed without logging raw input.
 - Provider prompts are task-specific: real-time continuation uses suffix-only text when a locked prefix exists and full commit-ready text when only raw input and context are available, while correction and context digest keep separate instructions.
 

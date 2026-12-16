@@ -220,10 +220,11 @@ Profile 文件使用带 revision 的事务格式，多个设置窗口不会静�
 所需的 query，但不能包含 userinfo 或 fragment；诊断输出会移除 userinfo、
 query 和 fragment。
 运行中的输入法 host 会观察已提交的 profile revision。下一次满足条件的推荐或
-context digest 会直接使用新 provider，无需重启 host。旧结果会被 generation
-fence 丢弃。caller-visible hard timeout 会立即返回，但若已经开始的 transport
-拒绝取消，同一 identity 的共享 provider gate lease 会保留到 transport 实际结束；
-普通按键热路径不会轮询 provider 文件。
+context digest 会直接使用新 provider，无需重启 host。配置变更会主动取消旧的
+in-flight 任务并用 generation fence 丢弃过期结果；若已经开始的 transport 拒绝取消，
+会在对应 lane 上保持租约直到其实际结束。caller-visible hard timeout 会立即返回；
+普通按键热路径不会轮询 provider 文件。运行时 profile 加载严格保持只读（退役默认
+model 迁移仅在内存中生效，持久迁移留给显式设置保存）。
 
 ```text
 ~/Library/Application Support/KnowType/providers.v2.json
@@ -309,18 +310,20 @@ User Notes；非法 digest candidate 会在写入或 claim 前拒绝。成功 cl
 `events/processed/`；该目录的保留目标为 7 天、100 个文件和 10 MiB。每次成功的本地
 归档后都会执行 best-effort 清理，包括 provider digest claim 后的归档和 provider
 digest 前的本地归档。清理会排除当前归档，删除失败时目录可暂时超出这些目标；启动和
-安装时不会清理或写入历史数据。Recommendation 与 digest
-使用各自的逻辑/HTTP 预算，但共享 privacy-safe provider identity gate，每个
-identity 最多一个 in-flight 请求，并共享 429 冷却。有效的标准 `Retry-After`
-header 优先于受限结构化 JSON 错误体中的数字恢复字段，提示会按 15 秒到 7 天完整
-遵守；无提示 429 从 15 分钟逐级退避到 24 小时上限。原始错误体不会进入日志或诊断。
-Digest 成功预算不限制 realtime recommendation，但共享 gate 仍会同时约束两条链路的
-provider health 和 cooldown。如果本地 gate 状态暂时无法读取
-或写入，请求会继续 fail-closed，但运行中的输入法会按 5 到 60 秒的有界退避或在
-Provider generation 变化后重新验证；状态被可靠修复后无需重启。有效冷却和已经开始的
-请求仍会保留。恢复期间候选窗显示“AI 状态异常，正在重试”。Context 和 gate 诊断
-仅包含计数、时长和缩短后的哈希，不包含输入原文、notes、candidate、provider 输出、
-配置或 Key。
+安装时不会清理或写入历史数据。Recommendation 与 digest 使用各自的逻辑/HTTP 预算，并在共享的 privacy-safe
+provider identity gate 上按 `.interactive` / `.background` 分 lane 隔离 single-flight
+与普通重试冷却，后台长上下文 digest 不会以 busy 阻塞实时打字推荐；429 限流与
+401/403 鉴权冷却仍在同一 provider identity 上跨 lane 共享。有效的标准 `Retry-After`
+header 优先于受限结构化 JSON 错误体中的数字恢复字段，提示范围统一收敛在 1 秒到
+30 分钟；无提示 429 按 15s、30s、60s、180s、300s（5 分钟上限）退避，并在冷却自然过期后
+重置。超时/5xx/传输类可重试错误需连续失败 3 次才触发 15s 到 180s 的分 lane 冷却；
+模型输出解析失败仅记录诊断、永不触发全局冷却；鉴权错误连续失败 2 次后触发 60s 共享冷却
+并在配置变更时立即清除。原始错误体不会进入日志或诊断。Digest 成功预算不限制
+realtime recommendation。本地 gate 缓存文件（`provider-request-gate.json`）采用
+best-effort fail-open 策略：文件损坏或不可读时仅输出隐私安全的重置诊断
+（`provider_gate_persistence_reset`）并清理损坏缓存后继续正常工作，不再永久锁死 AI。
+Context 和 gate 诊断仅包含计数、时长和缩短后的哈希，不包含输入原文、notes、candidate、
+provider 输出、配置或 Key。
 实时 AI 推荐使用任务专属的后缀生成 prompt，runtime 超时为 10 秒；可用时
 优先使用 provider 级结构化 JSON Schema 输出，并通过 macOS unified logging
 输出不含原文的子状态诊断。Rime 正在 composition 时，当前页候选不会发送给

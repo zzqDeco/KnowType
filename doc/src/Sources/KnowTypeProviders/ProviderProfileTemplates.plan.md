@@ -19,13 +19,14 @@ the input-method runtime.
   install behaves consistently.
 - New Anthropic and Gemini templates use `claude-haiku-4-5-20251001` and
   `gemini-3.5-flash`.
-- Exact retired template IDs migrate through an expected-revision transaction
-  only for the matching provider kind and official HTTPS endpoint. Anthropic
-  accepts root and `/v1` base paths; Gemini remains root-only. Proxy hosts,
-  custom paths, queries, userinfo, fragments, nonstandard ports, and non-exact
-  IDs are never rewritten.
-- A revision conflict reloads current profiles once before retrying so unrelated
-  concurrent edits are preserved.
+- Exact retired template IDs migrate only for the matching provider kind and
+  official HTTPS endpoint. Anthropic accepts root and `/v1` base paths; Gemini
+  remains root-only. Proxy hosts, custom paths, queries, userinfo, fragments,
+  nonstandard ports, and non-exact IDs are never rewritten.
+- `loadProfilesApplyingRetiredModelMigrationsInMemory(from:)` applies this
+  migration strictly in memory for read-only runtime loading, whereas explicit
+  settings/storage paths use `loadProfilesApplyingRetiredModelMigrations(from:)`
+  (an expected-revision transaction that reloads once on conflict).
 
 ## Tests
 

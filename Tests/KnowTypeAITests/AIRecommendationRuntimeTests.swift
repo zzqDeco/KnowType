@@ -709,7 +709,6 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             provider: provider,
             environmentStore: documents.environment,
             correctionStore: documents.correction,
-            healthMonitor: AIHealthMonitor(failureThreshold: 1, cooldownSeconds: 60),
             debounceMilliseconds: 0,
             diagnosticSink: diagnosticSink,
             requestGate: ProviderRequestGate()
@@ -738,7 +737,6 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             provider: provider,
             environmentStore: documents.environment,
             correctionStore: documents.correction,
-            healthMonitor: AIHealthMonitor(failureThreshold: 1, cooldownSeconds: 60),
             debounceMilliseconds: 0,
             diagnosticSink: diagnosticSink,
             requestGate: ProviderRequestGate()
@@ -1047,7 +1045,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             )
         )
 
-        _ = await runtime.recommendation(
+        let firstState = await runtime.recommendation(
             for: AIRecommendationRequest(
                 rawInput: "nihao",
                 traditionalCandidate: candidate,
@@ -1063,7 +1061,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
                 feedbackContext: firstFeedback
             )
         )
-        _ = await runtime.recommendation(
+        let secondState = await runtime.recommendation(
             for: AIRecommendationRequest(
                 rawInput: "nihao",
                 traditionalCandidate: candidate,
@@ -1079,6 +1077,13 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertTrue(firstRequest.contextDocuments["AI_FEEDBACK.md"]?.contains("冗长表达") == true)
         XCTAssertTrue(secondRequest.contextDocuments["AI_FEEDBACK.md"]?.contains("机械复述") == true)
         XCTAssertNotEqual(firstFeedback.sha256, secondFeedback.sha256)
+        guard case .ready(let firstCandidate) = firstState,
+              case .ready(let secondCandidate) = secondState else {
+            return XCTFail("expected both feedback recommendations to be ready")
+        }
+        XCTAssertTrue(firstCandidate.contextVersion.contains(String(firstFeedback.sha256.prefix(12))))
+        XCTAssertTrue(secondCandidate.contextVersion.contains(String(secondFeedback.sha256.prefix(12))))
+        XCTAssertNotEqual(firstCandidate.contextVersion, secondCandidate.contextVersion)
     }
 
     func testLexicalProfileRetainsTechnicalTokensWhileIgnoringRimeCandidatesAndProtectedInputs() throws {
@@ -1141,14 +1146,13 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         })
     }
 
-    func testRepeatedProviderFailuresEnterCooldown() async {
+    func testRepeatedProviderFailuresEnterCooldownAfterThreshold() async {
         let provider = FailingLLMProvider(error: ProviderError.httpStatus(503, "unavailable"))
         let documents = temporaryRecommendationDocumentStores()
         let runtime = AIRecommendationRuntime(
             provider: provider,
             environmentStore: documents.environment,
             correctionStore: documents.correction,
-            healthMonitor: AIHealthMonitor(failureThreshold: 1, cooldownSeconds: 60),
             debounceMilliseconds: 0,
             requestGate: ProviderRequestGate()
         )
@@ -1163,22 +1167,28 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             compositionID: 1
         )
 
+        // First 3 consecutive 5xx failures reach the retryable threshold and enter 15s cooldown.
         let first = await runtime.recommendation(for: request)
         let second = await runtime.recommendation(for: request)
+        let third = await runtime.recommendation(for: request)
+        // Fourth call is short-circuited by gate cooldown without invoking provider.
+        let fourth = await runtime.recommendation(for: request)
         let requestCount = await provider.requestCount
 
         XCTAssertEqual(first, .unavailable(reason: "AI 暂不可用"))
         XCTAssertEqual(second, .unavailable(reason: "AI 暂不可用"))
-        XCTAssertEqual(requestCount, 1)
+        XCTAssertEqual(third, .unavailable(reason: "AI 暂不可用"))
+        XCTAssertEqual(fourth, .unavailable(reason: "AI 暂不可用"))
+        XCTAssertEqual(requestCount, 3)
     }
 
-    func testSharedProviderFailureHealthIsRecordedOnceAcrossThreeConcurrentCallers() async {
+    func testSharedProviderFailureIsRecordedOnceAcrossThreeConcurrentCallers() async throws {
         let clock = RecommendationGateClock()
         let provider = BlockingFailureLLMProvider(failures: [
             ProviderError.httpStatus(503, "first failure"),
-            ProviderError.httpStatus(500, "second failure")
+            ProviderError.httpStatus(500, "second failure"),
+            ProviderError.httpStatus(502, "third failure")
         ])
-        let healthMonitor = AIHealthMonitor(failureThreshold: 2, cooldownSeconds: 60)
         let diagnosticSink = AwaitableRecommendationDiagnosticSink()
         let gate = ProviderRequestGate(now: clock.now)
         let documents = temporaryRecommendationDocumentStores()
@@ -1186,7 +1196,6 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             provider: provider,
             environmentStore: documents.environment,
             correctionStore: documents.correction,
-            healthMonitor: healthMonitor,
             debounceMilliseconds: 0,
             diagnosticSink: diagnosticSink,
             requestGate: gate
@@ -1212,28 +1221,42 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         )
         let firstAttemptRequestCount = await provider.requestCount
         XCTAssertEqual(firstAttemptRequestCount, 1)
-        let firstHealthReason = await healthMonitor.unavailableReason(now: .distantPast)
-        XCTAssertNil(firstHealthReason)
+        // 3 concurrent coalesced callers count as 1 physical failure, below threshold 3 -> no cooldown yet!
+        let deadlineAfterFirst = await gate.cooldownDeadline(
+            providerIdentity: provider.providerName,
+            generation: 0
+        )
+        XCTAssertNil(deadlineAfterFirst)
 
-        clock.advance(by: 61)
-        let second = await runtime.recommendation(
+        // Two more sequential failures reach threshold 3 and enter 15s cooldown.
+        _ = await runtime.recommendation(
             for: AIRecommendationRequest(rawInput: "nihaomore", compositionID: 2)
         )
+        let deadlineAfterSecond = await gate.cooldownDeadline(
+            providerIdentity: provider.providerName,
+            generation: 0
+        )
+        XCTAssertNil(deadlineAfterSecond)
 
-        XCTAssertEqual(second, .unavailable(reason: "AI 暂不可用"))
+        _ = await runtime.recommendation(
+            for: AIRecommendationRequest(rawInput: "nihaothird", compositionID: 3)
+        )
         let finalRequestCount = await provider.requestCount
-        XCTAssertEqual(finalRequestCount, 2)
-        let finalHealthReason = await healthMonitor.unavailableReason(now: .distantPast)
-        XCTAssertEqual(finalHealthReason, "AI 暂不可用")
+        XCTAssertEqual(finalRequestCount, 3)
+        let deadlineAfterThird = await gate.cooldownDeadline(
+            providerIdentity: provider.providerName,
+            generation: 0
+        )
+        let unwrappedDeadlineAfterThird = try XCTUnwrap(deadlineAfterThird)
+        XCTAssertEqual(unwrappedDeadlineAfterThird.timeIntervalSince(clock.now()), 15, accuracy: 0.001)
     }
 
-    func testSharedRateLimitFailureKeepsShortGateRetryAfterWithoutHealthCooldown() async throws {
+    func testSharedRateLimitFailureKeepsShortGateRetryAfter() async throws {
         let clock = RecommendationGateClock()
         let initialNow = clock.date
         let provider = BlockingFailureLLMProvider(failures: [
             ProviderRateLimitError(retryAfterSeconds: 1, bodyByteCount: 1)
         ])
-        let healthMonitor = AIHealthMonitor(failureThreshold: 2, cooldownSeconds: 60)
         let diagnosticSink = AwaitableRecommendationDiagnosticSink()
         let gate = ProviderRequestGate(now: clock.now)
         let documents = temporaryRecommendationDocumentStores()
@@ -1241,7 +1264,6 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             provider: provider,
             environmentStore: documents.environment,
             correctionStore: documents.correction,
-            healthMonitor: healthMonitor,
             debounceMilliseconds: 0,
             diagnosticSink: diagnosticSink,
             requestGate: gate
@@ -1264,14 +1286,12 @@ final class AIRecommendationRuntimeTests: XCTestCase {
 
         let requestCount = await provider.requestCount
         XCTAssertEqual(requestCount, 1)
-        let healthReason = await healthMonitor.unavailableReason(now: .distantPast)
-        XCTAssertNil(healthReason)
         let deadline = await gate.cooldownDeadline(
             providerIdentity: provider.providerName,
             generation: 0
         )
         let gateDeadline = try XCTUnwrap(deadline)
-        XCTAssertEqual(gateDeadline.timeIntervalSince(initialNow), 15, accuracy: 0.001)
+        XCTAssertEqual(gateDeadline.timeIntervalSince(initialNow), 1, accuracy: 0.001)
     }
 
     func testEmptyRecommendationDoesNotEnterCooldown() async {
@@ -1284,7 +1304,6 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         ])
         let runtime = AIRecommendationRuntime(
             provider: provider,
-            healthMonitor: AIHealthMonitor(failureThreshold: 1, cooldownSeconds: 60),
             debounceMilliseconds: 0,
             diagnosticSink: diagnosticSink,
             requestGate: ProviderRequestGate()
@@ -1320,6 +1339,14 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         let diagnosticSink = RecordingDiagnosticSink()
         let provider = SlowCancellationResistantLLMProvider()
         let gate = ProviderRequestGate()
+        // Seed 2 prior timeouts so this 3rd timeout reaches threshold 3 and triggers cooldown.
+        for _ in 0..<2 {
+            await gate.recordFailure(
+                providerIdentity: provider.providerName,
+                generation: 0,
+                failure: TimeoutError()
+            )
+        }
         let documents = temporaryRecommendationDocumentStores()
         let runtime = AIRecommendationRuntime(
             provider: provider,
@@ -1390,6 +1417,14 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         let fixedNow = Date()
         let provider = SlowCancellationResistantLLMProvider()
         let gate = ProviderRequestGate(now: { fixedNow })
+        // Seed 2 prior timeouts so the single-flight attempt reaches threshold 3 -> 15s (not 30s).
+        for _ in 0..<2 {
+            await gate.recordFailure(
+                providerIdentity: provider.providerName,
+                generation: 0,
+                failure: TimeoutError()
+            )
+        }
         let documents = temporaryRecommendationDocumentStores()
         let runtime = AIRecommendationRuntime(
             provider: provider,
@@ -1431,7 +1466,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             generation: 0
         )
         let cooldownDeadline = try XCTUnwrap(deadline)
-        XCTAssertEqual(cooldownDeadline.timeIntervalSince(fixedNow), 60, accuracy: 0.001)
+        XCTAssertEqual(cooldownDeadline.timeIntervalSince(fixedNow), 15, accuracy: 0.001)
 
         let finishDeadline = Date().addingTimeInterval(2)
         while !(await provider.isFinished), Date() < finishDeadline {
@@ -1727,7 +1762,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertEqual(diskContent, polluted)
     }
 
-    func testPersistenceBlockedGateRecoversWithoutRebuildingRecommendationRuntime() async throws {
+    func testCorruptGatePersistenceFailsOpenResetsCacheAndServesRecommendationImmediately() async throws {
         let directory = temporaryDirectory()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let gateStateURL = directory.appendingPathComponent("gate.json")
@@ -1757,52 +1792,176 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             diagnosticSink: diagnostics,
             requestGate: gate
         )
-        let sensitiveInput = "blocked-recommendation-private-input"
+        let sensitiveInput = "failopen-recommendation-private-input"
         let request = AIRecommendationRequest(rawInput: sensitiveInput, compositionID: 42)
 
-        var states: [AIRecommendationState] = []
-        for _ in 0..<10 {
-            states.append(await runtime.recommendation(for: request))
-        }
+        let state = await runtime.recommendation(for: request)
 
-        for state in states {
-            guard state == .unavailable(reason: "AI 状态异常，正在重试") else {
-                return XCTFail("persistence-blocked recommendation must be unavailable")
-            }
-        }
-        let providerRequests = await provider.requests
-        XCTAssertTrue(providerRequests.isEmpty)
-        XCTAssertEqual(gateProbe.preflightCheckCount, 10)
-        XCTAssertEqual(gateProbe.admittedAttemptCount, 0)
-        XCTAssertEqual(gateProbe.persistenceRecoveryProbeCount, 0)
-        XCTAssertEqual(environmentProbe.environmentDocumentReadCount, 0)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: environmentURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: correctionURL.path))
-        XCTAssertTrue(diagnostics.events.allSatisfy { $0.reason == "gate_persistence_blocked" })
-        XCTAssertFalse(String(describing: diagnostics.events).contains(sensitiveInput))
-
-        try Data(#"{"entries":[]}"#.utf8).write(to: gateStateURL, options: .atomic)
-        clock.advance(by: 5)
-        let recoveredState = await runtime.recommendation(for: request)
-
-        guard case .ready(let candidate) = recoveredState else {
-            return XCTFail("same recommendation runtime must recover after bounded gate retry")
+        guard case .ready(let candidate) = state else {
+            return XCTFail("corrupt gate cache must fail open and serve recommendation immediately, got \(state)")
         }
         XCTAssertEqual(candidate.displayText, "恢复成功")
-        let recoveredProviderRequests = await provider.requests
-        XCTAssertEqual(recoveredProviderRequests.count, 1)
+        let providerRequests = await provider.requests
+        XCTAssertEqual(providerRequests.count, 1)
+        XCTAssertEqual(gateProbe.persistenceResetCount, 1)
         XCTAssertEqual(gateProbe.admittedAttemptCount, 1)
-        XCTAssertEqual(gateProbe.persistenceRecoveryProbeCount, 1)
-        XCTAssertEqual(gateProbe.persistenceRecoveryCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gateStateURL.path))
         XCTAssertGreaterThan(environmentProbe.environmentDocumentReadCount, 0)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: environmentURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: correctionURL.path))
         XCTAssertFalse(String(describing: diagnostics.events).contains(sensitiveInput))
+    }
+
+    func testJoinOnlyInsertsSpaceBetweenHanAndASCIIAlphanumeric() {
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "你好", continuation: "API"), "你好 API")
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "测试", continuation: "123"), "测试 123")
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "KnowType", continuation: "s"), "KnowTypes")
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "hello", continuation: "world"), "helloworld")
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "v1", continuation: "alpha"), "v1alpha")
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "KnowType ", continuation: "API"), "KnowType API")
+        XCTAssertEqual(AIRecommendationRuntime.join(prefix: "你好", continuation: "世界"), "你好世界")
+    }
+
+    func testAIRequestBudgetMatchesProviderRequestBudgetSingleSourceOfTruth() {
+        XCTAssertEqual(AIRequestBudget.recommendationLogicalPayload, ProviderRequestBudget.recommendationLogicalPayload)
+        XCTAssertEqual(AIRequestBudget.recommendationHTTPBody, ProviderRequestBudget.recommendationHTTPBody)
+        XCTAssertEqual(AIRequestBudget.digestEvents, ProviderRequestBudget.digestEvents)
+        XCTAssertEqual(AIRequestBudget.digestEnvironmentProjection, ProviderRequestBudget.digestEnvironmentProjection)
+        XCTAssertEqual(AIRequestBudget.digestLogicalPayload, ProviderRequestBudget.digestLogicalPayload)
+        XCTAssertEqual(AIRequestBudget.digestHTTPBody, ProviderRequestBudget.digestHTTPBody)
+        XCTAssertEqual(AIRequestBudget.generated, ProviderRequestBudget.generated)
+        XCTAssertEqual(AIRequestBudget.userNotes, ProviderRequestBudget.userNotes)
+        XCTAssertEqual(AIRequestBudget.correction, ProviderRequestBudget.correction)
+        XCTAssertEqual(AIRequestBudget.lexical, ProviderRequestBudget.lexical)
+        XCTAssertEqual(AIRequestBudget.feedback, ProviderRequestBudget.feedback)
+        XCTAssertEqual(AIRequestBudget.rawInput, ProviderRequestBudget.rawInput)
+        XCTAssertEqual(AIRequestBudget.lockedPrefix, ProviderRequestBudget.lockedPrefix)
+    }
+
+    func testWithTimeoutAlwaysResumesContinuationOnceAcrossRaces() async throws {
+        // 1. onTimeout claims timeout and returns false -> operation completion must still resume continuation.
+        let valueWhenClaimedFalse = try await withTimeout(
+            nanoseconds: 5_000_000,
+            onTimeout: { claim in
+                XCTAssertTrue(claim())
+                return false
+            },
+            operation: {
+                try await Task.sleep(nanoseconds: 25_000_000)
+                return 42
+            }
+        )
+        XCTAssertEqual(valueWhenClaimedFalse, 42)
+
+        // 2. onTimeout claims timeout and throws custom error -> error must resume continuation.
+        struct ProbeTimeoutCallbackError: Error, Equatable {}
+        do {
+            _ = try await withTimeout(
+                nanoseconds: 5_000_000,
+                onTimeout: { claim in
+                    XCTAssertTrue(claim())
+                    throw ProbeTimeoutCallbackError()
+                },
+                operation: {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                    return 1
+                }
+            )
+            XCTFail("expected ProbeTimeoutCallbackError")
+        } catch is ProbeTimeoutCallbackError {
+            // Expected.
+        }
+
+        // 3. onTimeout claims timeout and throws CancellationError -> operation completion still resolves.
+        let valueAfterCallbackCancel = try await withTimeout(
+            nanoseconds: 5_000_000,
+            onTimeout: { claim in
+                XCTAssertTrue(claim())
+                throw CancellationError()
+            },
+            operation: {
+                try await Task.sleep(nanoseconds: 25_000_000)
+                return 99
+            }
+        )
+        XCTAssertEqual(valueAfterCallbackCancel, 99)
+
+        // 4. Stress race: concurrent completion, timeout, and parent task cancellation.
+        for iteration in 0..<40 {
+            let task = Task<Int, Error> {
+                try await withTimeout(
+                    nanoseconds: UInt64((iteration % 5) + 1) * 1_000_000,
+                    onTimeout: { claim in
+                        guard claim() else { return false }
+                        if iteration % 3 == 0 {
+                            try? await Task.sleep(nanoseconds: 1_000_000)
+                            return false
+                        }
+                        return true
+                    },
+                    operation: {
+                        try await Task.sleep(nanoseconds: UInt64((iteration % 4) + 1) * 1_000_000)
+                        return iteration
+                    }
+                )
+            }
+            if iteration % 2 == 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                task.cancel()
+            }
+            _ = try? await task.value
+        }
+    }
+
+    func testSlowUnwindingCancelledAttemptDoesNotStallNewRequestForHardTimeout() async {
+        let provider = CancellationAwareBlockedFirstLLMProvider(
+            providerName: "slow-unwind-bounded-drain-\(UUID().uuidString)",
+            cancellationUnwindDelayNanoseconds: 2_000_000_000
+        )
+        let documents = temporaryRecommendationDocumentStores()
+        let runtime = AIRecommendationRuntime(
+            provider: provider,
+            environmentStore: documents.environment,
+            correctionStore: documents.correction,
+            debounceMilliseconds: 0,
+            hardTimeoutMilliseconds: 10_000,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+        let firstRequest = AIRecommendationRequest(rawInput: "firstslow", compositionID: 1)
+        let secondRequest = AIRecommendationRequest(rawInput: "secondfast", compositionID: 2)
+        let firstStarts = await provider.firstRequestStartStream()
+        let firstCompletions = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+        let firstTask = Task {
+            let state = await runtime.recommendation(for: firstRequest)
+            firstCompletions.continuation.yield(())
+            firstCompletions.continuation.finish()
+            return state
+        }
+        let startResult = await waitForLegacyProviderStart(
+            providerStarts: firstStarts,
+            firstTaskCompletions: firstCompletions.stream,
+            timeoutNanoseconds: 5_000_000_000
+        )
+        guard case .started = startResult else {
+            firstTask.cancel()
+            _ = await firstTask.value
+            return XCTFail("first request did not enter provider: \(startResult)")
+        }
+
+        firstTask.cancel()
+        let startedSecond = Date()
+        _ = await runtime.recommendation(for: secondRequest)
+        let elapsed = Date().timeIntervalSince(startedSecond)
+
+        // Bounded ~100ms drainage grace must not stall for 2s unwind or 10s hard timeout.
+        XCTAssertLessThan(elapsed, 0.8)
+        _ = await firstTask.value
     }
 
     func testCancellingInFlightRecommendationTaskReleasesRequestGateForImmediateNextSession() async {
         let provider = CancellationAwareBlockedFirstLLMProvider(
-            providerName: "cancelled-inflight-gate-\(UUID().uuidString)"
+            providerName: "cancelled-inflight-gate-\(UUID().uuidString)",
+            cancellationUnwindDelayNanoseconds: 40_000_000
         )
         let documents = temporaryRecommendationDocumentStores()
         let requestGate = ProviderRequestGate()

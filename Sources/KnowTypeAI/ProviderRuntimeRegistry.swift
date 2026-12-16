@@ -132,9 +132,9 @@ public actor ProviderRuntimeRegistry {
     }
 
     public init(
-        revisionLoader: @escaping RevisionLoader = {
-            ProviderRuntimeLoader.loadDefaultProviderRevision(createProfileDirectory: false)
-        },
+        revisionLoader: @escaping RevisionLoader = ProviderRuntimeLoader.makeDefaultRevisionLoader(
+            createProfileDirectory: false
+        ),
         runtimeLoader: @escaping RuntimeLoader = {
             ProviderRuntimeLoader.loadDefaultProviderRuntime(createProfileDirectory: false)
         },
@@ -175,7 +175,6 @@ public actor ProviderRuntimeRegistry {
             if let currentLease,
                currentLease.generation == generation,
                !leasePublicationPending,
-               currentLease.provider != nil,
                currentLease.revision >= expectedRevision {
                 return currentLease
             }
@@ -200,7 +199,7 @@ public actor ProviderRuntimeRegistry {
                         providerConfigured: false
                     )
                     guard isStable(transition) else { continue }
-                    continue
+                    return installUnavailableLease(revision: unavailableRevision)
                 }
                 return installUnavailableLease(revision: unavailableRevision)
             }
@@ -224,8 +223,12 @@ public actor ProviderRuntimeRegistry {
                             fingerprint: loaded.fingerprint,
                             providerConfigured: loaded.provider != nil
                         )
-                        guard isStable(transition) else { continue }
-                        continue
+                        guard isStable(transition),
+                              transition?.revision == loadedRevision,
+                              self.currentLease?.fingerprint == loaded.fingerprint else {
+                            continue
+                        }
+                        return publishLoadedLease(loaded)
                     }
                     guard loadedRevision == currentLease.revision else {
                         return currentLease
@@ -242,8 +245,12 @@ public actor ProviderRuntimeRegistry {
                             fingerprint: loaded.fingerprint,
                             providerConfigured: loaded.provider != nil
                         )
-                        guard isStable(transition) else { continue }
-                        continue
+                        guard isStable(transition),
+                              transition?.revision == loadedRevision,
+                              self.currentLease?.fingerprint == loaded.fingerprint else {
+                            continue
+                        }
+                        return publishLoadedLease(loaded)
                     }
                     return publishLoadedLease(loaded)
                 }
@@ -260,7 +267,12 @@ public actor ProviderRuntimeRegistry {
                 fingerprint: loaded.fingerprint,
                 providerConfigured: loaded.provider != nil
             )
-            guard isStable(transition) else { continue }
+            guard isStable(transition),
+                  transition?.revision == loadedRevision,
+                  self.currentLease?.fingerprint == loaded.fingerprint else {
+                continue
+            }
+            return publishLoadedLease(loaded)
         }
     }
 
@@ -421,6 +433,7 @@ public actor ProviderRuntimeRegistry {
         while true {
             guard let activeTransition = generationTransition,
                   activeTransition.id == transitionID else { return nil }
+            cancelActiveOperations()
             if let currentLease {
                 await requestGate.invalidate(
                     providerIdentity: currentLease.fingerprint,
@@ -541,6 +554,12 @@ public actor ProviderRuntimeRegistry {
         transition.waiters.forEach { $0.resume() }
     }
 
+    private func cancelActiveOperations() {
+        let cancellations = Array(activeOperations.values)
+        activeOperations.removeAll()
+        cancellations.forEach { $0() }
+    }
+
     private func installUnavailableLease(revision: UInt64) -> ProviderRuntimeLease {
         if generation == 0 {
             generation = 1
@@ -550,6 +569,7 @@ public actor ProviderRuntimeRegistry {
            currentLease.generation == generation,
            currentLease.provider == nil,
            currentLease.revision >= acceptedRevision {
+            leasePublicationPending = true
             return currentLease
         }
         let lease = ProviderRuntimeLease(
@@ -559,7 +579,7 @@ public actor ProviderRuntimeRegistry {
             provider: nil
         )
         currentLease = lease
-        leasePublicationPending = false
+        leasePublicationPending = true
         rememberRevision(lease.revision)
         return lease
     }

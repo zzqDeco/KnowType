@@ -15,8 +15,12 @@ revisioned runtime source used by the input method.
 ## Behavior Notes
 
 - Missing or empty profile storage falls back to `ProviderProfileTemplates`.
-- Existing profiles pass through the revision-aware retired-template migration
-  before the default provider is resolved.
+- `loadDefaultProviderRuntime()` stays strictly read-only: existing profiles
+  apply retired-template migration in memory via
+  `ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(from:)`
+  without calling `transactProfiles(...)`, writing `providers.v2.json`, or
+  emitting revision notifications. Persistent transactional migration stays on
+  explicit settings/storage save paths.
 - `secretName` values resolve through `SecretStore`.
 - IMK cold-start paths use `loadDefaultProvider(createProfileDirectory: false)`
   through lazy AI runtimes. This reads an existing profile when present but does
@@ -30,8 +34,12 @@ revisioned runtime source used by the input method.
   random template UUID to `"seeded-default"` so consecutive failures keep a
   stable fingerprint, and non-finite `timeoutSeconds` values encode canonically
   so they never collide with `"provider:none"`.
-- `loadProviderRevision()` is the lightweight missed-notification fallback used
-  by `ProviderRuntimeRegistry` only before eligible AI dispatch.
+- `loadProviderRevision()` and `makeDefaultRevisionLoader` /
+  `makeStatCachedRevisionLoader` (`StatCachedProviderRevisionReader`) provide
+  the lightweight missed-notification fallback used by
+  `ProviderRuntimeRegistry` before eligible AI dispatch, caching the last
+  observed file revision against `stat()` (`mtime`/`inode`/`size`) metadata so
+  unchanged files avoid repeated `flock(LOCK_SH)` and JSON decode.
 
 ## Tests
 

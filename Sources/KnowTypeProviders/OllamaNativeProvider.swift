@@ -18,6 +18,7 @@ public struct OllamaNativeProvider: LLMProvider {
         urlRequest.httpBody = try jsonData([
             "model": configuration.model,
             "stream": false,
+            "format": "json",
             "messages": [
                 ["role": "system", "content": PromptBuilder.systemPrompt(for: request.task)],
                 ["role": "user", "content": PromptBuilder.userPayload(for: request)]
