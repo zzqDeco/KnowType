@@ -275,9 +275,6 @@ public final class CorrectionEngine: Sendable {
                 if $1.correctionLevel == .strongAlternative, $0.correctionLevel != .strongAlternative {
                     return true
                 }
-                if $0.correctionLevel == $1.correctionLevel {
-                    return $0.confidence > $1.confidence
-                }
                 return $0.confidence > $1.confidence
             }
     }
@@ -359,15 +356,18 @@ private func isEnglishLikeAllInitialWord(_ rawInput: String) -> Bool {
     return matchesEntire(lower, #"^[\#(medialYOnsets)]{1,2}y\#(medialYRimes)$"#)
 }
 
+private let standaloneProtectedTokenReasons: Set<String> = [
+    "acronym", "camelCase", "snake_case", "technical_term"
+]
+
 private func isStandaloneProtectedToken(_ rawInput: String) -> Bool {
     let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
         return false
     }
-    let fullLength = trimmed.utf16.count
-    let protectedReasons: Set<String> = ["acronym", "camelCase", "snake_case", "technical_term"]
+    let fullLength = trimmed.count
     return TextProtection.detectProtectedRanges(in: trimmed).contains { range in
-        range.start == 0 && range.length == fullLength && protectedReasons.contains(range.reason)
+        range.start == 0 && range.length == fullLength && standaloneProtectedTokenReasons.contains(range.reason)
     }
 }
 

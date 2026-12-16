@@ -23,7 +23,8 @@ insertion.
 
 - Accepted AI learning records are written only when the accepted AI candidate's
   display text exactly matches the committed text.
-- Protected app contexts skip accepted learning and accepted-feedback tracking.
+- Protected app contexts (`TextProtection.isProtectedAppBundleID`) skip
+  accepted learning and accepted-feedback tracking.
 - Secret-like committed text or raw input suppresses typing-context events and
   the lexical-commit effect that is later consumed by
   `InputLexicalCommitRuntime`.

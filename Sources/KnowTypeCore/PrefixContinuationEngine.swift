@@ -75,8 +75,12 @@ public final class PrefixContinuationEngine: Sendable {
         _ text: String,
         lockedPrefix: String
     ) -> ContinuationSanitizationResult {
-        var candidate = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedText = trimLeadingBlankLinesAndTrailingWhitespace(text)
+        var candidate = trimmedText.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = lockedPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lockedPrefixEndsWithWhitespace = lockedPrefix.last?.isWhitespace ?? false
+        var shouldPreserveLeadingSpace = !lockedPrefixEndsWithWhitespace
+            && (trimmedText.first.map { $0.isWhitespace && !$0.isNewline } ?? false)
 
         guard !candidate.isEmpty else {
             return ContinuationSanitizationResult(text: nil, reason: .empty)
@@ -90,32 +94,53 @@ public final class PrefixContinuationEngine: Sendable {
 
         var repaired = false
         if candidate.hasPrefix(prefix) {
-            candidate.removeFirst(prefix.count)
-            candidate = trimLeadingProtocolJoiners(candidate)
+            let afterPrefix = String(candidate.dropFirst(prefix.count))
+            candidate = trimLeadingProtocolJoiners(afterPrefix)
+            let beforeDuplicatePunctuation = candidate
             candidate = removingDuplicateBoundaryPunctuation(candidate, lockedPrefix: prefix)
+            let removedDuplicatePunctuation = candidate != beforeDuplicatePunctuation
+            let beforeProtocolStrip = candidate
             candidate = stripLeadingProtocolSeparatorIfPresent(candidate)
+            let strippedProtocolAfterDuplicate = candidate != beforeProtocolStrip
+
+            if removedDuplicatePunctuation {
+                shouldPreserveLeadingSpace = !strippedProtocolAfterDuplicate
+                    && !lockedPrefixEndsWithWhitespace
+                    && (candidate.first.map { $0.isWhitespace && !$0.isNewline } ?? false)
+            } else {
+                shouldPreserveLeadingSpace = false
+            }
             repaired = true
         }
 
-        if candidate.isEmpty {
+        if candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ContinuationSanitizationResult(text: nil, reason: .noUsableSuffix)
         }
-        if candidate == prefix {
+
+        let beforeLeadingProtocolStrip = candidate
+        candidate = stripLeadingProtocolSeparatorIfPresent(candidate)
+        if candidate != beforeLeadingProtocolStrip {
+            shouldPreserveLeadingSpace = false
+        }
+
+        let normalizedCandidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedCandidate.isEmpty else {
+            return ContinuationSanitizationResult(text: nil, reason: .noUsableSuffix)
+        }
+
+        if normalizedCandidate == prefix, !(repaired && prefix.count <= 2) {
             return ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
         }
 
-        candidate = stripLeadingProtocolSeparatorIfPresent(candidate)
-
-        guard !candidate.isEmpty else {
-            return ContinuationSanitizationResult(text: nil, reason: .noUsableSuffix)
-        }
-        if candidate.hasPrefix(prefix)
-            || repeatsLockedPrefixAfterBoundary(candidate, lockedPrefix: prefix) {
+        let enforcesEchoCheck = meetsRepeatedPrefixEchoThreshold(prefix)
+        if (enforcesEchoCheck && normalizedCandidate.hasPrefix(prefix))
+            || repeatsLockedPrefixAfterBoundary(normalizedCandidate, lockedPrefix: prefix) {
             return ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
         }
 
+        let finalText = shouldPreserveLeadingSpace ? " " + normalizedCandidate : normalizedCandidate
         return ContinuationSanitizationResult(
-            text: candidate,
+            text: finalText,
             reason: repaired ? .repeatedPrefixRepaired : .accepted
         )
     }
@@ -262,6 +287,49 @@ private let protocolSeparatorCharacters: Set<Character> = ["|", "｜"]
 private let suffixBoundaryPunctuation: Set<Character> = [
     "，", ",", "。", ".", "；", ";", "：", ":", "！", "!", "？", "?", "、"
 ]
+private let continuationHanRegex = try! NSRegularExpression(pattern: #"\p{Han}"#, options: [])
+
+private func containsHanCharacters(_ value: String) -> Bool {
+    let range = NSRange(value.startIndex..<value.endIndex, in: value)
+    return continuationHanRegex.firstMatch(in: value, options: [], range: range) != nil
+}
+
+private func meetsRepeatedPrefixEchoThreshold(_ lockedPrefix: String) -> Bool {
+    if containsHanCharacters(lockedPrefix) {
+        let visibleCount = lockedPrefix.reduce(into: 0) { count, character in
+            if !character.isWhitespace && !character.isNewline {
+                count += 1
+            }
+        }
+        return visibleCount >= 4
+    }
+    let words = lockedPrefix.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+    return lockedPrefix.count >= 8 && words.count >= 2
+}
+
+private func trimLeadingBlankLinesAndTrailingWhitespace(_ value: String) -> String {
+    let withoutTrailing = trimTrailingWhitespaceAndNewlines(value)
+    var index = withoutTrailing.startIndex
+    while index < withoutTrailing.endIndex {
+        var scan = index
+        while scan < withoutTrailing.endIndex {
+            let character = withoutTrailing[scan]
+            if character.isNewline {
+                index = withoutTrailing.index(after: scan)
+                break
+            }
+            if character.isWhitespace {
+                scan = withoutTrailing.index(after: scan)
+                continue
+            }
+            return String(withoutTrailing[index...])
+        }
+        if scan == withoutTrailing.endIndex {
+            return ""
+        }
+    }
+    return String(withoutTrailing[index...])
+}
 
 private func trimTrailingWhitespaceAndNewlines(_ value: String) -> String {
     var end = value.endIndex
@@ -307,6 +375,9 @@ private func removingDuplicateBoundaryPunctuation(_ value: String, lockedPrefix:
 }
 
 private func repeatsLockedPrefixAfterBoundary(_ value: String, lockedPrefix: String) -> Bool {
+    guard meetsRepeatedPrefixEchoThreshold(lockedPrefix) else {
+        return false
+    }
     let suffixWithoutBoundary = value.drop(while: { character in
         character.isWhitespace
             || protocolSeparatorCharacters.contains(character)

@@ -549,6 +549,78 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertTrue(pendingEvents.isEmpty)
     }
 
+    func testOrdinaryProseInXcodeAndTerminalIsNotBlankedWhileCommandsAndSecretsStayRedacted() async throws {
+        let directory = makeTemporaryDirectory()
+        let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events"))
+        let runtime = AIContextMemoryRuntime(
+            provider: nil,
+            eventStore: eventStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md")),
+            batchSize: 10,
+            minimumInterval: 600,
+            requestGate: ProviderRequestGate()
+        )
+
+        await runtime.record(
+            AITypingEvent(
+                appBundleID: "com.apple.dt.Xcode",
+                appName: "Xcode",
+                rawInput: "jintian tianqi bucuo",
+                committedText: "今天天气不错",
+                commitKind: .traditional,
+                candidateSource: "traditional"
+            )
+        )
+        await runtime.record(
+            AITypingEvent(
+                appBundleID: "com.apple.Terminal",
+                appName: "Terminal",
+                rawInput: "wo jue de zhege fangan",
+                committedText: "我觉得这个方案可行",
+                commitKind: .traditional,
+                candidateSource: "traditional"
+            )
+        )
+        await runtime.record(
+            AITypingEvent(
+                appBundleID: "com.apple.Terminal",
+                appName: "Terminal",
+                rawInput: "git status",
+                committedText: "git status",
+                commitKind: .raw,
+                candidateSource: "raw"
+            )
+        )
+        await runtime.record(
+            AITypingEvent(
+                appBundleID: "com.apple.Terminal",
+                appName: "Terminal",
+                rawInput: "OPENAI_API_KEY=abcd1234",
+                committedText: "OPENAI_API_KEY=abcd1234",
+                commitKind: .raw,
+                candidateSource: "raw"
+            )
+        )
+
+        let pendingEvents = try await eventStore.pendingEvents()
+        XCTAssertEqual(pendingEvents.count, 4)
+        XCTAssertEqual(pendingEvents[0].rawInput, "jintian tianqi bucuo")
+        XCTAssertEqual(pendingEvents[0].committedText, "今天天气不错")
+        XCTAssertEqual(pendingEvents[0].candidateSource, "traditional")
+
+        XCTAssertEqual(pendingEvents[1].rawInput, "wo jue de zhege fangan")
+        XCTAssertEqual(pendingEvents[1].committedText, "我觉得这个方案可行")
+        XCTAssertEqual(pendingEvents[1].candidateSource, "traditional")
+
+        XCTAssertEqual(pendingEvents[2].rawInput, "protected:command")
+        XCTAssertEqual(pendingEvents[2].committedText, "protected:command")
+        XCTAssertEqual(pendingEvents[2].candidateSource, "protected")
+
+        XCTAssertEqual(pendingEvents[3].rawInput, "protected:secret")
+        XCTAssertEqual(pendingEvents[3].committedText, "protected:secret")
+        XCTAssertEqual(pendingEvents[3].candidateSource, "protected")
+    }
+
     func testDigestFailureIsThrottledUntilMinimumInterval() async throws {
         let directory = makeTemporaryDirectory()
         let eventStore = TypingEventStore(

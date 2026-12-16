@@ -20,9 +20,13 @@
   batches to a provider. `sanitized(_:)` evaluates both original `rawInput` and
   `committedText`: secret-like content on either side symmetrically labels both
   fields `"protected:secret"` (taking precedence over URL/path/email/command),
-  and any Level 0 or protected-app match symmetrically replaces both fields with
-  the same `"protected:*"` label so `TypingEventStore.isProtectedOnlyEvent`
-  archives the event locally without invoking cloud digest.
+  protected-app external deletes use `TextProtection.isProtectedAppBundleID`
+  to label `"protected:delete"`, and content-based Level 0 matches (URLs,
+  paths, emails, commands, code-like text) symmetrically replace both fields
+  with the same `"protected:*"` label so `TypingEventStore.isProtectedOnlyEvent`
+  archives the event locally without invoking cloud digest — without blanking
+  ordinary Chinese/English prose typed in Xcode or Terminal to
+  `"protected:command"`.
 - `TypingEventStore` keeps the JSONL persistence and atomic prefix-claim
   boundary. Its process-local inventory is shared by normalized path and is
   rebuilt only when file metadata no longer matches.

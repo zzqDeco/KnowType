@@ -466,7 +466,18 @@ final class CorrectionEngineTests: XCTestCase {
             #"{"api_key":"sk-abcdefghijklmnopqrstuvwxyz"}"#,
             #"{"token":"abcd1234"}"#,
             "password=hunter2",
-            "https://example.com/callback?token=abcdef123456"
+            "password=mySecret123",
+            #"DB_PASSWORD="my pass 123""#,
+            "api_key=abcdef1234",
+            "access_token=abcdef123456",
+            "client_secret=mySecretValue123",
+            "private_key=abc123def456",
+            "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            "https://example.com/callback?token=abcdef123456",
+            "https://example.com/callback?api_key=abcd1234efgh",
+            "https://example.com/callback?token=secret123456",
+            "max_token=2000;api_key=abcdef1234",
+            "密码是 password=hunter2，请保密"
         ]
 
         for input in protectedInputs {
@@ -635,6 +646,32 @@ final class CorrectionEngineTests: XCTestCase {
             "ssh://git@github.com/zzqDeco/KnowType",
             "https://example.com/users/alice@example.com",
             "https://example.com/items?sort_key=ascending",
+            "https://example.com/search?key=knowtype",
+            "https://example.com/items?key=title",
+            "https://example.com/docs?key=value",
+            "?key=knowtype",
+            "?key=title",
+            "?key=value",
+            "?token=expired",
+            "?token=数量太多",
+            "?password=reset",
+            "?max_token=4096",
+            "max_token: 4096",
+            "input_token=2000",
+            "output_token: 512",
+            "prompt_token: 1000",
+            "total_token: 4096",
+            "cached_token: 128",
+            "reasoning_token: 0",
+            "reasoning_token: 2048",
+            "token: expired",
+            "token: 数量太多",
+            "password: required",
+            "password: string",
+            "password: 至少八位",
+            "password: reset",
+            "secret: Santa",
+            "secret: 秘密通道",
             "password=true",
             "password=false",
             "token=null",
@@ -661,7 +698,18 @@ final class CorrectionEngineTests: XCTestCase {
             "main.cc",
             "self.info",
             "config.local",
-            "foo.test"
+            "foo.test",
+            "user.io",
+            "data.ai",
+            "config.dev",
+            "item.to",
+            "this.dev",
+            "super.ai",
+            "Mr.Smith",
+            "Dr.Zhang",
+            "ok.thanks",
+            "v1.beta",
+            "account.id"
         ]
         for input in nonURLs {
             XCTAssertFalse(
@@ -681,8 +729,11 @@ final class CorrectionEngineTests: XCTestCase {
             "api.local:8080",
             "printer.local",
             "self.com",
-            "this.dev",
-            "super.ai",
+            "github.com",
+            "openai.com",
+            "ark.cn-beijing.volces.com",
+            "https://this.dev",
+            "super.ai/app",
             "nic.bar"
         ]
         for input in urls {

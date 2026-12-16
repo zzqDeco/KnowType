@@ -5,6 +5,11 @@ final class KnowTypeCoreTests: XCTestCase {
     func testRecognizedBareDomainURLsMatchURLReasonAndRequireNoCorrection() {
         let bareURLs = [
             "example.com",
+            "github.com",
+            "openai.com",
+            "ark.cn-beijing.volces.com",
+            "www.example.com",
+            "example.com/path",
             "openai.com/v1/chat",
             "api.deepseek.com:443",
             "knowtype.ai",
@@ -15,12 +20,7 @@ final class KnowTypeCoreTests: XCTestCase {
             "dev.localhost:3000",
             "localhost",
             "example.eu",
-            "example.name",
-            "Example.name",
-            "Example.academy",
             "self.com",
-            "this.dev",
-            "super.ai",
             "example.aero",
             "example.xn--p1ai",
             "nic.bar",
@@ -30,7 +30,12 @@ final class KnowTypeCoreTests: XCTestCase {
             "drinks-menu.bar",
             "nic.bar:443",
             "nic.bar/registry?lang=en",
-            "cocktail.bar/menu?lang=en"
+            "cocktail.bar/menu?lang=en",
+            "https://example.name",
+            "example.name/profile",
+            "https://this.dev",
+            "this.dev/docs",
+            "https://super.ai"
         ]
 
         for bareURL in bareURLs {
@@ -114,6 +119,19 @@ final class KnowTypeCoreTests: XCTestCase {
 
     func testDottedCodeIdentifiersAndProseMistakesDoNotMatchURLOrTriggerLevelZeroProtection() {
         let nonURLDottedTokens = [
+            "Mr.Smith",
+            "Dr.Zhang",
+            "ok.thanks",
+            "v1.beta",
+            "account.id",
+            "user.io",
+            "data.ai",
+            "config.dev",
+            "item.to",
+            "this.dev",
+            "super.ai",
+            "example.name",
+            "Example.academy",
             "foo.bar",
             "self.bar",
             "user.bar",
@@ -207,5 +225,90 @@ final class KnowTypeCoreTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testSemicolonProseDoesNotTriggerCodeProtectionWhileCodeStatementsDo() {
+        let proseInputs = [
+            "I agree; however, we should wait",
+            "The result; however, needs review",
+            "Option A is fast; Option B is safer.",
+            "We tested it; it worked well"
+        ]
+        for input in proseInputs {
+            XCTAssertFalse(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) should remain editable prose"
+            )
+        }
+
+        let codeInputs = [
+            "return 0;",
+            "int x = 1;",
+            "const a = 1; const b = 2",
+            "foo(); bar();",
+            "a;b",
+            "x++;",
+            "self.value;"
+        ]
+        for input in codeInputs {
+            XCTAssertTrue(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) should remain code-like Level 0"
+            )
+        }
+    }
+
+    func testSlashCommandsDoNotMatchFilePathWhileRealPathsStillDo() {
+        let slashCommands = [
+            "/help",
+            "/今天",
+            "/todo",
+            "use /help to see options",
+            "输入 /今天 插入日期",
+            "Try /help.",
+            "/"
+        ]
+        for input in slashCommands {
+            XCTAssertFalse(
+                TextProtection.detectProtectedRanges(in: input).contains { $0.reason == "file_path" },
+                "\(input) should not match file_path"
+            )
+            XCTAssertFalse(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) should not trigger Level 0"
+            )
+        }
+
+        let realPaths = [
+            "/usr/bin",
+            "/Users/zq/project/KnowType",
+            "~/Library",
+            "~/Library/Input Methods",
+            "./foo",
+            "../bar",
+            "/README.md",
+            "/.env",
+            #"C:\Users\zq\file.txt"#
+        ]
+        for input in realPaths {
+            XCTAssertTrue(
+                TextProtection.detectProtectedRanges(in: input).contains { $0.reason == "file_path" },
+                "\(input) should match file_path"
+            )
+            XCTAssertTrue(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) should trigger Level 0"
+            )
+        }
+    }
+
+    func testPublicProtectedAppBundleIDCheck() {
+        XCTAssertTrue(TextProtection.isProtectedAppBundleID("com.apple.Terminal"))
+        XCTAssertTrue(TextProtection.isProtectedAppBundleID("com.apple.dt.Xcode"))
+        XCTAssertTrue(TextProtection.isProtectedAppBundleID("com.googlecode.iterm2"))
+        XCTAssertTrue(TextProtection.isProtectedAppBundleID("com.googlecode.iterm2.beta"))
+        XCTAssertFalse(TextProtection.isProtectedAppBundleID("com.apple.TextEdit"))
+        XCTAssertFalse(TextProtection.isProtectedAppBundleID("com.apple.Notes"))
+        XCTAssertFalse(TextProtection.isProtectedAppBundleID(nil))
     }
 }

@@ -140,6 +140,14 @@ Privacy rules:
 
 - skip the whole accepted-learning record when raw input, locked prefix, or
   accepted text contains secret-like content
+- gate `AIAcceptedTermExtractor.extractTerms`, `buildSummary`, and
+  `boundedCommit` on `TextProtection.containsSecretLikeContent` (rather than
+  `requiresNoCorrection`) so developer sentences containing technical
+  identifiers (`snake_case`, `camelCase`, `FastAPI`, `Swift`, `JSON`), code
+  expressions, or embedded paths still contribute extracted technical terms and
+  recent commits; `extractTerms` masks `url`/`email`/`file_path` spans before
+  token extraction and `boundedCommit` still omits standalone URL/email/path
+  entries
 - do not log accepted text or raw input
 - allow ordinary technical text such as `JSON`, `API`, and `snake_case`
 - never write Rime userdb or call `sync_user_data`

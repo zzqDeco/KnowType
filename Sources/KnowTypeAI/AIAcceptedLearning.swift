@@ -297,6 +297,24 @@ public extension AIAcceptedLearningSnapshotProviding {
 }
 
 public struct AIAcceptedTermExtractor: Sendable {
+    private static let technicalTokenRegex = try! NSRegularExpression(
+        pattern: #"\b[A-Za-z][A-Za-z0-9_+.-]{1,}\b"#,
+        options: []
+    )
+    private static let hanRunRegex = try! NSRegularExpression(
+        pattern: #"\p{Han}+"#,
+        options: []
+    )
+    private static let uppercaseOrUnderscoreRegex = try! NSRegularExpression(
+        pattern: #"[A-Z_]"#,
+        options: []
+    )
+    private static let maskedRangeReasons: Set<String> = ["url", "email", "file_path"]
+    private static let stopHanTerms: Set<String> = [
+        "这个", "那个", "就是", "然后", "所以", "但是", "可以", "需要", "觉得",
+        "我们", "你们", "他们", "一个", "一下", "这里", "那里"
+    ]
+
     public var maxTerms: Int
 
     public init(maxTerms: Int = 24) {
@@ -306,14 +324,14 @@ public struct AIAcceptedTermExtractor: Sendable {
     public func extractTerms(from text: String) -> [LexicalContextTerm] {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty,
-              !TextProtection.containsSecretLikeContent(clean),
-              !TextProtection.requiresNoCorrection(clean) else {
+              !TextProtection.containsSecretLikeContent(clean) else {
             return []
         }
 
+        let extractable = Self.maskLevelZeroProtectedSpans(in: clean)
         var counts: [String: Int] = [:]
-        addTechnicalTerms(from: clean, to: &counts)
-        addHanTerms(from: clean, to: &counts)
+        addTechnicalTerms(from: extractable, to: &counts)
+        addHanTerms(from: extractable, to: &counts)
 
         return counts
             .map { term, count in
@@ -334,7 +352,7 @@ public struct AIAcceptedTermExtractor: Sendable {
     }
 
     private func addTechnicalTerms(from text: String, to counts: inout [String: Int]) {
-        let tokens = matches(#"\b[A-Za-z][A-Za-z0-9_+.-]{1,}\b"#, in: text)
+        let tokens = matches(Self.technicalTokenRegex, in: text)
             .map { token -> String in
                 TextProtection.canonicalTechnicalToken(token) ?? token
             }
@@ -349,7 +367,7 @@ public struct AIAcceptedTermExtractor: Sendable {
         for index in tokens.indices.dropLast() {
             let phrase = "\(tokens[index]) \(tokens[index + 1])"
             guard phrase.count <= 40,
-                  phrase.range(of: #"[A-Z_]"#, options: .regularExpression) != nil else {
+                  Self.containsUppercaseOrUnderscore(phrase) else {
                 continue
             }
             counts[phrase, default: 0] += 1
@@ -357,7 +375,7 @@ public struct AIAcceptedTermExtractor: Sendable {
     }
 
     private func addHanTerms(from text: String, to counts: inout [String: Int]) {
-        for run in matches(#"\p{Han}+"#, in: text) {
+        for run in matches(Self.hanRunRegex, in: text) {
             let chars = Array(run)
             if (2...8).contains(chars.count) {
                 let term = String(chars)
@@ -390,23 +408,38 @@ public struct AIAcceptedTermExtractor: Sendable {
         if TextProtection.canonicalTechnicalToken(token) != nil {
             return true
         }
-        return token.range(of: #"[A-Z_]"#, options: .regularExpression) != nil
-            || token.count >= 3
+        return Self.containsUppercaseOrUnderscore(token) || token.count >= 3
     }
 
     private func isUsefulHanTerm(_ term: String) -> Bool {
-        let stopTerms: Set<String> = [
-            "这个", "那个", "就是", "然后", "所以", "但是", "可以", "需要", "觉得",
-            "我们", "你们", "他们", "一个", "一下", "这里", "那里"
-        ]
-        return !stopTerms.contains(term)
+        !Self.stopHanTerms.contains(term)
             && LexicalContextBuilder.sanitizedAcceptedProfileText(term) != nil
     }
 
-    private func matches(_ pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return []
+    private static func containsUppercaseOrUnderscore(_ text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return uppercaseOrUnderscoreRegex.firstMatch(in: text, options: [], range: range) != nil
+    }
+
+    static func maskLevelZeroProtectedSpans(in text: String) -> String {
+        let protectedSpans = TextProtection.detectProtectedRanges(in: text).filter {
+            maskedRangeReasons.contains($0.reason)
         }
+        guard !protectedSpans.isEmpty else {
+            return text
+        }
+        var characters = Array(text)
+        for span in protectedSpans {
+            let lower = max(0, min(span.start, characters.count))
+            let upper = max(lower, min(span.start + span.length, characters.count))
+            for index in lower..<upper {
+                characters[index] = " "
+            }
+        }
+        return String(characters)
+    }
+
+    private func matches(_ regex: NSRegularExpression, in text: String) -> [String] {
         let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.matches(in: text, range: nsRange).compactMap { match in
             guard let range = Range(match.range, in: text) else {
@@ -1397,7 +1430,7 @@ public final class AIAcceptedLearningStore:
 
         var termScores: [String: (score: Double, source: String)] = [:]
         for record in records {
-            guard !TextProtection.requiresNoCorrection(record.acceptedText) else {
+            guard !TextProtection.containsSecretLikeContent(record.acceptedText) else {
                 continue
             }
             for term in record.extractedTerms {
@@ -1507,7 +1540,9 @@ public final class AIAcceptedLearningStore:
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         guard !clean.isEmpty,
               !TextProtection.containsSecretLikeContent(clean),
-              !TextProtection.requiresNoCorrection(clean) else {
+              !AIAcceptedTermExtractor.maskLevelZeroProtectedSpans(in: clean)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty else {
             return nil
         }
         if clean.count <= 48 {

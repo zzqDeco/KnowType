@@ -72,7 +72,7 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
               candidate.displayText == context.text else {
             return nil
         }
-        guard !TextProtection.requiresNoCorrection("knowtype", appBundleID: context.appBundleID) else {
+        guard !TextProtection.isProtectedAppBundleID(context.appBundleID) else {
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
                     stage: .acceptedFeedbackTrackingCancelled,
@@ -104,7 +104,7 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
         let commitKind = commitKind(for: context)
         let candidateSource = candidateSource(for: context)
         if commitKind == .ai {
-            if TextProtection.requiresNoCorrection("knowtype", appBundleID: context.appBundleID) {
+            if TextProtection.isProtectedAppBundleID(context.appBundleID) {
                 diagnosticSink.record(
                     AIRecommendationDiagnosticEvent(
                         stage: .acceptedLearningSkippedSecret,

@@ -17,8 +17,11 @@ schedule policy says the request is eligible.
 
 ## Behavior Notes
 
-- Sanitization removes protected-looking fragments and keeps only bounded
-  profile text suitable for provider context.
+- Sanitization (`sanitizedProfileText` and `sanitizedAcceptedProfileText`)
+  filters secrets (`TextProtection.containsSecretLikeContent`), pure numbers,
+  emails, URLs/file paths, and protected prefixes while retaining valid English
+  words and technical tokens such as `Swift`, `FastAPI`, `macOS`, `KnowType`,
+  `JSON`, `API`, `camelCase`, and `snake_case`.
 - Repeated sanitization checks use cached regular expressions rather than
   compiling regexes on every key event.
 - Accepted-AI summary terms are canonical when the same text also appears in

@@ -26,6 +26,8 @@ continuation is considered.
   technical identifiers (such as `System.out`, `self.coordinator`) are preserved
   even when wrapped in outer punctuation, and `protectedRanges` are recomputed
   against normalized spellcheck output rather than stale raw offsets.
+- Standalone protected-token checks compare Swift `Character` counts against
+  `TextProtection.detectProtectedRanges` offsets rather than UTF-16 lengths.
 - Cloud correction candidates are trimmed, empty candidates are dropped, and
   non-finite or out-of-range confidences are normalized into `0...1`.
 

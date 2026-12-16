@@ -839,6 +839,59 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertFalse(lexical?.markdown.contains("example.com") ?? false)
     }
 
+    func testDeveloperSentencesWithTechnicalIdentifiersPathsOrCodeRetainExtractedTermsAndCommits() async throws {
+        let store = AIAcceptedLearningStore.inMemory()
+        let acceptedSentences = [
+            "snake_case",
+            "使用 camelCase 和 FastAPI 处理 JSON",
+            "检查 /usr/local/bin 里的 Swift 配置",
+            #"调用 console.log("x") 打印 KnowType 日志"#
+        ]
+
+        for (index, sentence) in acceptedSentences.enumerated() {
+            await store.recordAcceptedAI(
+                AIAcceptedLearningRecord(
+                    acceptedAt: Date(timeIntervalSince1970: TimeInterval(index + 1)),
+                    schemaID: "pinyin_simp",
+                    rawInput: "dev\(index)",
+                    acceptedText: sentence,
+                    provider: "ai-test",
+                    contextVersion: "test",
+                    candidateSource: "ai:ai-test"
+                )
+            )
+        }
+
+        // Secrets must still be strictly skipped.
+        await store.recordAcceptedAI(
+            AIAcceptedLearningRecord(
+                acceptedAt: Date(timeIntervalSince1970: 10),
+                schemaID: "pinyin_simp",
+                rawInput: "sec",
+                acceptedText: "password=mySecret123",
+                provider: "ai-test",
+                contextVersion: "test",
+                candidateSource: "ai:ai-test"
+            )
+        )
+
+        let summary = try XCTUnwrap(store.snapshot())
+        let extractedTermTexts = Set(summary.termProfile.map(\.text))
+
+        XCTAssertEqual(summary.acceptedCount, acceptedSentences.count)
+        XCTAssertTrue(extractedTermTexts.contains("snake_case"))
+        XCTAssertTrue(extractedTermTexts.contains("camelCase"))
+        XCTAssertTrue(extractedTermTexts.contains("FastAPI"))
+        XCTAssertTrue(extractedTermTexts.contains("JSON"))
+        XCTAssertTrue(extractedTermTexts.contains("Swift"))
+        XCTAssertTrue(extractedTermTexts.contains("KnowType"))
+        // Path segments from /usr/local/bin should not leak into extracted terms.
+        XCTAssertFalse(extractedTermTexts.contains("usr"))
+        XCTAssertFalse(extractedTermTexts.contains("local"))
+        XCTAssertFalse(extractedTermTexts.contains("bin"))
+        XCTAssertEqual(summary.recentAcceptedCommits, acceptedSentences)
+    }
+
     func testSnapshotCanFilterAcceptedSummaryBySchema() async throws {
         let store = AIAcceptedLearningStore.inMemory()
 
