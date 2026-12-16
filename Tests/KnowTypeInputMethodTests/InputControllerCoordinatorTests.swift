@@ -7811,6 +7811,10 @@ private struct PrewarmingNativeConversionEngine: KnowTypeConversionEngine {
     private var didActivateNative = false
     private var buffer = ""
 
+    init(spaceCommitText: String) {
+        self.spaceCommitText = spaceCommitText
+    }
+
     var isNativeActive: Bool {
         didActivateNative
     }
@@ -7851,6 +7855,10 @@ private struct PrewarmingNativeConversionEngine: KnowTypeConversionEngine {
 private struct NativeOnlySnapshotConversionEngine: KnowTypeConversionEngine {
     let recorder: RefactorRegressionConversionRecorder
     private var hasActiveSnapshot = true
+
+    init(recorder: RefactorRegressionConversionRecorder) {
+        self.recorder = recorder
+    }
 
     var isNativeActive: Bool { true }
 
