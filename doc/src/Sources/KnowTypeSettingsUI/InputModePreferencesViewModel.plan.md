@@ -15,7 +15,10 @@ default shown in Settings.
 ## Behavior Notes
 
 - `setGlobalSymbolWidth` writes through the shared
-  `com.knowtype.preferences` defaults domain.
+  `com.knowtype.preferences` defaults domain and updates published `preferences`
+  only after `store.savePreferences(_:)` succeeds.
+- `reload()` refreshes `preferences` on `UserDefaults.didChangeNotification`
+  and when `ProviderProfilesView` appears.
 - Reset restores half-width. The next input boundary applies an external width
   change to the shared process runtime without rewriting active text.
 - Settings explains the three shortcuts and the text/punctuation linkage but

@@ -6,17 +6,13 @@
 prefix-selection learning.
 
 It trims selected candidate text, applies `TextProtection` guards to the selected
-text and raw input, constructs the `candidateSelected` runtime event payload,
-keeps the in-process recent selection cache used by lexical profile refresh, and
-forwards accepted selections asynchronously to an optional
-`InputControllerUserSelectionHistoryPersisting` boundary when configured.
+text and raw input, constructs the `candidateSelected` runtime event payload, and
+keeps the in-process recent selection cache used by lexical profile refresh.
 `InputLexicalCommitRuntime` composes this runtime with lexical profile refresh
 and recent commit tracking.
 
 ## Boundaries
 
-- File format, directory creation, merge-with-disk behavior, and serial write
-  ordering stay in `UserSelectionHistoryStore` and `UserSelectionHistoryPersistence`.
 - Rime candidate selection, candidate-panel ordering, commit policy, and host
   marked-text writes stay in `InputControllerCoordinator` and adjacent input
   runtimes.
@@ -26,12 +22,10 @@ and recent commit tracking.
 ## Behavior Notes
 
 - The runtime tracks only in-process `recentSelectionHistory` for lexical
-  profile refreshes; it does not perform synchronous `loadHistory` disk reads on
-  initialization.
+  profile refreshes; the retired disk-backed `UserSelectionHistoryStore` and
+  `flush()` hook have been removed.
 - Protected selections and protected raw input are skipped before event
-  construction, recent-cache updates, or optional persistence writes.
-- `flush()` is a non-blocking no-op so controller deactivation and close hooks
-  never stall the main thread on disk I/O for unused selection logs.
+  construction or recent-cache updates.
 
 ## Tests
 

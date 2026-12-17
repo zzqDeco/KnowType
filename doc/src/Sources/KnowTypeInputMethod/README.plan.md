@@ -35,9 +35,9 @@ Current package-level implementation covers:
   writes while keeping raw user text out of write state
 - runtime loading of user-owned JSON/TSV lexicon directories into the local Chinese engine
 - runtime lexicon snapshot refresh at new-composition boundaries so local dictionary file changes can be picked up without reinterpreting active marked text
-- persisted prefix selection history used as a local-only ranking signal
+- in-memory prefix selection history used as a local-only ranking signal
 - input-method selection history runtime for protected-input filtering, recent
-  selection cache, runtime event construction, and persistence flush delegation
+  selection cache, and runtime event construction
 - lexical commit runtime for bounded recent commit tracking, selection-history
   orchestration, lexical profile refresh scheduling, and commit/selection event
   payloads
@@ -131,13 +131,10 @@ Candidate paging keeps 6 visible rows per page in adaptive horizontal mode so sh
 
 `InputLexicalCommitRuntime` records local lexical commits and delegates
 recently committed prefix candidate learning to `InputSelectionHistoryRuntime`.
-That selection runtime skips protected selected text and raw input, persists
-accepted selections through `UserSelectionHistoryPersistence`, and feeds only
-the in-process recent selection cache into lexical profile refresh.
-Persistence appends newly selected prefixes on a shared serial queue and
-controller shutdown waits for pending writes, so stale snapshots do not
-overwrite newer selections from another host app. The ranking signal stays
-local; AI requests receive only summarized lexical context, not the full
-selection log.
+That selection runtime skips protected selected text and raw input and feeds
+the in-process recent selection cache into lexical profile refresh (the retired
+disk-backed `UserSelectionHistoryStore` / `UserSelectionHistoryPersistence`
+layer has been removed). The ranking signal stays local; AI requests receive
+only summarized lexical context, not the full selection log.
 
 MVP manual acceptance still must verify candidate window behavior in host apps because IMK text input behavior varies across AppKit, browser, Electron, and terminal contexts.

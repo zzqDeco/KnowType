@@ -17,7 +17,8 @@ Current behavior:
   (querying client PID first, then matching bundle-identifier running app PIDs,
   before falling back to `frontmostApplication`), an otherwise valid deferred
   scoped cache, and safe screen fallback
-- converts Accessibility bounds with the menu-bar screen top before testing the converted rect against all screens
+- in `CandidateAnchorCoordinateConverter.appKitRect(fromAccessibilityRect:screens:)`, standardizes the incoming Accessibility rect and rejects `CGRect.zero` sentinel rects (plus null/infinite/non-finite rects) before Y-flipping against the menu-bar screen top, preventing `.zero` from snapping the panel to the top-left corner
+- sets a `0.05` s `AXUIElementSetMessagingTimeout` on both `appElement` and `focusedAXElement`, snapshots `screens` once per `resolve()` (computing `client.processIdentifier` lazily only when AX fallback is reached), caches `perfDebugEnabled` alongside `traceEnabled`, and evaluates `rejectionReason` once per candidate rect
 - clamps marked and selection endpoints to valid IMK inline-session indexes and
   does not perform per-character backtracking
 - scopes the last usable anchor to the same composition id, bundle id, screen id, and short age window

@@ -110,7 +110,6 @@ Settings UI, and CLI diagnostics.
 - [InputKeyCommandMapper](Sources/KnowTypeInputMethod/InputKeyCommandMapper.plan.md)
 - [InputMethodMenuBuilder](Sources/KnowTypeInputMethod/InputMethodMenuBuilder.plan.md)
 - [ProcessInputModeStateRuntime](Sources/KnowTypeInputMethod/ProcessInputModeStateRuntime.plan.md)
-- [InputMethodHost](Sources/KnowTypeInputMethod/InputMethodHost.plan.md)
 - [InputSymbolMode](Sources/KnowTypeInputMethod/InputSymbolMode.plan.md)
 - [InputTaskSupervisor](Sources/KnowTypeInputMethod/InputTaskSupervisor.plan.md)
 - [KnowTypePreferencesWindowController](Sources/KnowTypeInputMethod/KnowTypePreferencesWindowController.plan.md)
@@ -120,7 +119,6 @@ Settings UI, and CLI diagnostics.
 - [RimeMaintenanceService](Sources/KnowTypeInputMethod/RimeMaintenanceService.plan.md)
 - [SuggestionPublicationGuard](Sources/KnowTypeInputMethod/SuggestionPublicationGuard.plan.md)
 - [SuggestionRefreshPolicy](Sources/KnowTypeInputMethod/SuggestionRefreshPolicy.plan.md)
-- [UserSelectionHistoryStore](Sources/KnowTypeInputMethod/UserSelectionHistoryStore.plan.md)
 
 ## App And Tool Targets
 

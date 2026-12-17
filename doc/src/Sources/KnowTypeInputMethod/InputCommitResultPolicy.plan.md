@@ -18,6 +18,10 @@ candidates, legacy segment candidates, continuation candidates, and punctuation.
 - `Tab` commits ready AI recommendations, otherwise falls through to visible
   continuation commit policy. Pending AI placeholder rows are disabled status
   rows and must not consume `Tab`.
+- `Option + 2...9` with a highlighted non-first prefix candidate (`index != 0`)
+  does not commit the prefix candidate; it breaks out to
+  `InputCompositionController().handle(...)` like `index == 0` and returns
+  `.noAction` when no matching continuation exists.
 - Punctuation commits composition plus mapped punctuation or inserts directly
   when no composition exists.
 

@@ -36,7 +36,7 @@ SwiftUI state:
   connection tests. Updating the API key migrates the profile to
   `knowtype.provider.<profileID>.apiKey` and marks the superseded legacy
   reference for best-effort cleanup if unreferenced by other profiles.
-- `canReuseExistingSecret` permits retaining an existing saved secret across
+- `canReuseExistingSecret` requires `requiresSecret(profile) || acceptsOptionalSecret(profile)` (skipping `.ollamaNative`) and permits retaining an existing saved secret across
   host, port, path, and compatible OpenAI protocol changes (`openAIChat` ↔
   `openAIResponses`) when the draft API key box is left blank.
 - Switching to an incompatible protocol kind (for example OpenAI → Anthropic)
@@ -45,6 +45,11 @@ SwiftUI state:
   `clearAPIKey()`, `deleteProfile(id:)`, or post-update cleanup of a superseded
   legacy reference.
 - Local OpenAI-compatible and Custom HTTP secrets are optional.
+- `validate(_:)` enforces finite timeouts within `1...120` seconds, rejects
+  placeholder Custom HTTP base URLs (`example.com` and `*.example.com`)
+  uniformly, and validates custom HTTP headers (`validateHeaderRows` /
+  `validateHeaders`) to reject blank keys with non-empty values, exact or
+  case-insensitive duplicate keys, and CR/LF scalars in keys or values.
 - At least one provider must remain default when saving an edit. Save-plan
   construction keeps only the saved profile marked default when the draft is
   default.
