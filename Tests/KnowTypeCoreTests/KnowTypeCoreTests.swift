@@ -319,6 +319,11 @@ final class KnowTypeCoreTests: XCTestCase {
             "看\(awsKey)",
             "\(awsKey)用这个",
             "看https://user:pass@example.com/v1",
+            "看...https://user:pass@example.com/v1",
+            "-\(openAIKey)",
+            "-\(githubToken)",
+            "-\(awsKey)",
+            "-\(geminiKey)",
             "我的\(geminiKey)",
             "\(geminiKey)请保管"
         ]

@@ -275,27 +275,27 @@ public enum TextProtection {
             reason: "secret_authorization_header"
         ),
         TextProtectionRegexPattern(
-            #"(?i)(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]{1,}@[^\s/]+"#,
+            #"(?i)(?<![A-Za-z0-9_])[a-z][a-z0-9+.-]*://[^/\s:@]*:[^/\s@]{1,}@[^\s/]+"#,
             reason: "secret_url_userinfo"
         ),
         TextProtectionRegexPattern(
-            #"(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"#,
+            #"(?<![A-Za-z0-9_])sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_])"#,
             reason: "secret_openai_key"
         ),
         TextProtectionRegexPattern(
-            #"(?<![A-Za-z0-9_-])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_-])"#,
+            #"(?<![A-Za-z0-9_])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])"#,
             reason: "secret_github_token"
         ),
         TextProtectionRegexPattern(
-            #"(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_-])"#,
+            #"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])"#,
             reason: "secret_github_token"
         ),
         TextProtectionRegexPattern(
-            #"(?<![A-Za-z0-9_-])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_-])"#,
+            #"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])"#,
             reason: "secret_aws_key"
         ),
         TextProtectionRegexPattern(
-            #"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"#,
+            #"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])"#,
             reason: "secret_google_api_key"
         ),
         TextProtectionRegexPattern(
