@@ -12,7 +12,7 @@ import InputMethodKit
 final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCase {
     func testIdleSlashShowsSymbolCandidatesAndSpaceCommitsDunhao() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
 
@@ -34,7 +34,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testSymbolCandidateReturnClearsMarkedTextAndCommitsOnce() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.handle(commandSelectorName: "moveRight:", client: client))
@@ -52,7 +52,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testRepeatedSlashAdvancesSymbolSelectionWithoutCommitting() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.handleText("/", client: client))
@@ -67,7 +67,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let client = FakeInputControllerClient()
         client.firstRectValue = CGRect(x: 40, y: 500, width: 0, height: 18)
         client.lineHeightRectValue = client.firstRectValue
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertEqual(client.markedTextWrites.map(\.text), ["、"])
@@ -84,7 +84,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testDelayedSymbolReanchorRetainsEphemeralClientAdapterUntilCallbackRuns() {
         var client: FakeInputControllerClient? = FakeInputControllerClient()
         weak let retainedClient = client
-        let (coordinator, host, _) = makeCoordinator(client: client!)
+        let (coordinator, host) = makeCoordinator(client: client!)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         let panelStateCount = host.panelStates.count
@@ -100,7 +100,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testSymbolCandidateHoverAndMouseCommitUseSessionSelection() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         coordinator.hoverCandidatePanelSelection(.symbolCandidate(2))
@@ -119,7 +119,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let originatingClient = FakeInputControllerClient()
         let changedClient = FakeInputControllerClient()
         changedClient.selectedRangeValue = NSRange(location: 40, length: 0)
-        let (coordinator, host, _) = makeCoordinator(client: originatingClient)
+        let (coordinator, host) = makeCoordinator(client: originatingClient)
 
         XCTAssertTrue(coordinator.handleText("/", client: originatingClient))
         host.currentClientValue = changedClient
@@ -134,7 +134,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testSymbolCandidatePrintableFallthroughCommitsAndReplaysOnce() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.handleText("a", client: client))
@@ -149,7 +149,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testSymbolCandidateResponderArrowsAreConsumedWithoutChangingHostSelection() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 42, length: 3)
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         let markedWriteCount = client.markedTextWrites.count
@@ -178,7 +178,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testSymbolCandidateResponderArrowsStayConsumedAtListBoundaries() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 24, length: 0)
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
 
@@ -201,8 +201,8 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testResponderArrowMatchesKeyCodePathAndPassesThroughAfterSymbolCommit() {
         let keyClient = FakeInputControllerClient()
         let commandClient = FakeInputControllerClient()
-        let (keyCoordinator, keyHost, _) = makeCoordinator(client: keyClient)
-        let (commandCoordinator, commandHost, _) = makeCoordinator(client: commandClient)
+        let (keyCoordinator, keyHost) = makeCoordinator(client: keyClient)
+        let (commandCoordinator, commandHost) = makeCoordinator(client: commandClient)
 
         XCTAssertTrue(keyCoordinator.handleText("/", client: keyClient))
         XCTAssertTrue(commandCoordinator.handleText("/", client: commandClient))
@@ -234,7 +234,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testIdleSlashSymbolCandidateNumberTwoCommitsAsciiSlash() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "2", keyCode: 19), client: client))
@@ -245,7 +245,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testCommitOnlySymbolPreviewTracksSelectionAndCommitsOnce() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertEqual(client.markedTextWrites.map(\.text), ["\u{3000}"])
@@ -263,7 +263,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testSymbolCandidateDigitUsesVisiblePageShortcut() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             runtimePreferences: InputMethodRuntimePreferences(
                 candidatePageSize: 2,
@@ -297,7 +297,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testSymbolCandidateInvalidDigitFallsThroughAsIdleDigit() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(
@@ -313,7 +313,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testSymbolCandidateSymbolFallbackCommitsAndReplaysOnce() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.handleText(".", client: client))
@@ -324,7 +324,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testHidePalettesCommitsActiveSymbolWhenHostClientIsAvailable() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         coordinator.hidePalettes()
@@ -339,7 +339,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         originatingClient.selectedRangeValue = NSRange(location: 4, length: 0)
         let currentClient = FakeInputControllerClient()
         currentClient.selectedRangeValue = NSRange(location: 20, length: 0)
-        let (coordinator, host, _) = makeCoordinator(client: originatingClient)
+        let (coordinator, host) = makeCoordinator(client: originatingClient)
 
         XCTAssertTrue(coordinator.handleText("/", client: originatingClient))
         host.currentClientValue = currentClient
@@ -355,7 +355,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.google.Chrome"
         client.selectedRangeValue = NSRange(location: 4, length: 0)
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         // Simulate Chrome/Electron async selectedRange/markedRange drift on the same focused host.
@@ -377,11 +377,11 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let runtime = ProcessInputModeStateRuntime()
         let modeClient = FakeInputControllerClient()
         let symbolClient = FakeInputControllerClient()
-        let (modeCoordinator, _, _) = makeCoordinator(
+        let (modeCoordinator, _) = makeCoordinator(
             client: modeClient,
             inputModeStateRuntime: runtime
         )
-        let (symbolCoordinator, symbolHost, _) = makeCoordinator(
+        let (symbolCoordinator, symbolHost) = makeCoordinator(
             client: symbolClient,
             inputModeStateRuntime: runtime
         )
@@ -405,11 +405,11 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let runtime = ProcessInputModeStateRuntime()
         let modeClient = FakeInputControllerClient()
         let symbolClient = FakeInputControllerClient()
-        let (modeCoordinator, _, _) = makeCoordinator(
+        let (modeCoordinator, _) = makeCoordinator(
             client: modeClient,
             inputModeStateRuntime: runtime
         )
-        let (symbolCoordinator, symbolHost, _) = makeCoordinator(
+        let (symbolCoordinator, symbolHost) = makeCoordinator(
             client: symbolClient,
             inputModeStateRuntime: runtime
         )
@@ -431,7 +431,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testHostShortcutCancelsIdleSymbolSessionBeforeFollowingSpace() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertFalse(
@@ -450,7 +450,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testExplicitCancelCompositionClearsSymbolWithoutAffectingTextFallback() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.cancelComposition(client: client))
@@ -463,7 +463,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testInputControllerWillCloseCancelsSymbolAndClearsOwnedMarkedText() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
 
@@ -478,7 +478,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testIdleSymbolPresentationFailureDoesNotLeaveHiddenSession() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
         host.currentClientValue = nil
 
         XCTAssertFalse(coordinator.handleText("/", client: nil))
@@ -492,7 +492,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testTextToSymbolCommitsTextBeforeOpeningIndependentSymbolSession() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -516,7 +516,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testTextToSymbolDoesNotOpenSymbolSessionWhenCommitClientIsUnavailable() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -532,7 +532,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testTextToSymbolCreatesCommitOnlyPlaceholderWithSymbolPanelPreedit() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -553,7 +553,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let client = FakeInputControllerClient()
         let provider = RecordingContinuationProvider()
         let aiProvider = RecordingAIRecommendationProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -589,10 +589,8 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let client = FakeInputControllerClient()
         let conversionRecorder = ConversionReplayRecorder()
         let aiProvider = RecordingAIRecommendationProvider()
-        let persistence = FakeUserSelectionHistoryPersistence()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
-            persistence: persistence,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
             enablesAsyncSuggestionRefresh: true,
@@ -613,12 +611,12 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         XCTAssertEqual(client.insertTextWrites.map(\.text), ["/"])
         XCTAssertTrue(conversionRecorder.processedTexts.isEmpty)
         XCTAssertTrue(aiRequests.isEmpty)
-        XCTAssertTrue(persistence.recordedSelections.isEmpty)
+        XCTAssertTrue(coordinator.recentSelectionHistoryForTesting.isEmpty)
     }
 
     func testSymbolCandidateEscapeCancelsWithoutCommitting() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\u{1B}", keyCode: 53), client: client))
@@ -631,7 +629,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     func testSymbolCandidateBackspaceClearsOnlySymbolMarkedText() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 12, length: 0)
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertTrue(
@@ -650,7 +648,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testOptionPeriodShowsTransientModeStatusRow() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -667,7 +665,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testIdleEscapeClearsTransientModeStatusOverlay() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -685,7 +683,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testIdleDirectPunctuationCommitClearsTransientModeStatusOverlay() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -704,7 +702,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testCandidateNavigationClearsTransientModeStatusFromPublishedPanel() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(
@@ -729,7 +727,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
 
     func testNoOpOptionNumberClearsTransientModeStatusFromActivePanel() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(
@@ -757,7 +755,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         client.bundleIdentifier = "com.apple.Terminal"
         let inputModeStateRuntime = ProcessInputModeStateRuntime()
         _ = inputModeStateRuntime.transition(.toggleTextMode)
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             inputModeStateRuntime: inputModeStateRuntime
         )
@@ -776,7 +774,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
         let typingClient = FakeInputControllerClient()
         typingClient.firstRectValue = CGRect(x: 220, y: 500, width: 0, height: 18)
         typingClient.lineHeightRectValue = CGRect(x: 220, y: 500, width: 0, height: 18)
-        let (coordinator, host, _) = makeCoordinator(client: statusClient)
+        let (coordinator, host) = makeCoordinator(client: statusClient)
         host.currentClientValue = statusClient
 
         XCTAssertTrue(
@@ -804,7 +802,7 @@ final class InputControllerSymbolSessionTests: InputControllerCoordinatorTestCas
     @MainActor
     func testImmediateSymbolInputClearsModeStatusBeforePublishingCandidates() async {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(

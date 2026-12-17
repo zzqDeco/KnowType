@@ -19,40 +19,21 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     }
     public var candidateLayoutMode: CandidatePanelLayoutMode
     public var cloudContinuationEnabled: Bool
-    public var localContinuationEnabledWhenNoProvider: Bool
-    public var continuationLengthLevel: ContinuationLengthLevel
-    public var maxContinuationCandidates: Int {
-        didSet {
-            let clamped = Self.clampedContinuationCandidateCount(maxContinuationCandidates)
-            if maxContinuationCandidates != clamped {
-                maxContinuationCandidates = clamped
-            }
-        }
-    }
 
     private enum CodingKeys: String, CodingKey {
         case candidatePageSize
         case candidateLayoutMode
         case cloudContinuationEnabled
-        case localContinuationEnabledWhenNoProvider
-        case continuationLengthLevel
-        case maxContinuationCandidates
     }
 
     public init(
         candidatePageSize: Int = InputMethodRuntimePreferences.adaptiveCandidatePageSize,
         candidateLayoutMode: CandidatePanelLayoutMode = .adaptive,
-        cloudContinuationEnabled: Bool = true,
-        localContinuationEnabledWhenNoProvider: Bool = true,
-        continuationLengthLevel: ContinuationLengthLevel = .medium,
-        maxContinuationCandidates: Int = 6
+        cloudContinuationEnabled: Bool = true
     ) {
         self.candidatePageSize = Self.clampedCandidatePageSize(candidatePageSize)
         self.candidateLayoutMode = candidateLayoutMode
         self.cloudContinuationEnabled = cloudContinuationEnabled
-        self.localContinuationEnabledWhenNoProvider = localContinuationEnabledWhenNoProvider
-        self.continuationLengthLevel = continuationLengthLevel
-        self.maxContinuationCandidates = Self.clampedContinuationCandidateCount(maxContinuationCandidates)
     }
 
     public init(from decoder: any Decoder) throws {
@@ -64,19 +45,10 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
             ?? standard.candidateLayoutMode
         let cloudContinuationEnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudContinuationEnabled)
             ?? standard.cloudContinuationEnabled
-        let localContinuationEnabledWhenNoProvider = try container.decodeIfPresent(Bool.self, forKey: .localContinuationEnabledWhenNoProvider)
-            ?? standard.localContinuationEnabledWhenNoProvider
-        let continuationLengthLevel = try container.decodeIfPresent(ContinuationLengthLevel.self, forKey: .continuationLengthLevel)
-            ?? standard.continuationLengthLevel
-        let maxContinuationCandidates = try container.decodeIfPresent(Int.self, forKey: .maxContinuationCandidates)
-            ?? standard.maxContinuationCandidates
         self.init(
             candidatePageSize: candidatePageSize,
             candidateLayoutMode: candidateLayoutMode,
-            cloudContinuationEnabled: cloudContinuationEnabled,
-            localContinuationEnabledWhenNoProvider: localContinuationEnabledWhenNoProvider,
-            continuationLengthLevel: continuationLengthLevel,
-            maxContinuationCandidates: maxContinuationCandidates
+            cloudContinuationEnabled: cloudContinuationEnabled
         )
     }
 
@@ -94,10 +66,6 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     public static func clampedCandidatePageSize(_ value: Int) -> Int {
         min(max(value, 1), maximumCandidatePageSize)
     }
-
-    public static func clampedContinuationCandidateCount(_ value: Int) -> Int {
-        min(max(value, 1), 6)
-    }
 }
 
 public protocol InputMethodRuntimePreferenceStore: Sendable {
@@ -110,9 +78,6 @@ public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimeP
         static let candidatePageSize = "runtime.candidates.pageSize"
         static let candidateLayoutMode = "runtime.candidates.layoutMode"
         static let cloudContinuationEnabled = "runtime.ai.cloudContinuationEnabled"
-        static let localContinuationEnabledWhenNoProvider = "runtime.ai.localContinuationEnabledWhenNoProvider"
-        static let continuationLengthLevel = "runtime.ai.continuationLengthLevel"
-        static let maxContinuationCandidates = "runtime.ai.maxContinuationCandidates"
     }
 
     private let defaults: UserDefaults
@@ -132,10 +97,7 @@ public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimeP
         return InputMethodRuntimePreferences(
             candidatePageSize: intValue(forKey: Key.candidatePageSize) ?? standard.candidatePageSize,
             candidateLayoutMode: stringValue(forKey: Key.candidateLayoutMode).flatMap(CandidatePanelLayoutMode.init(rawValue:)) ?? standard.candidateLayoutMode,
-            cloudContinuationEnabled: boolValue(forKey: Key.cloudContinuationEnabled) ?? standard.cloudContinuationEnabled,
-            localContinuationEnabledWhenNoProvider: boolValue(forKey: Key.localContinuationEnabledWhenNoProvider) ?? standard.localContinuationEnabledWhenNoProvider,
-            continuationLengthLevel: stringValue(forKey: Key.continuationLengthLevel).flatMap(ContinuationLengthLevel.init(rawValue:)) ?? standard.continuationLengthLevel,
-            maxContinuationCandidates: intValue(forKey: Key.maxContinuationCandidates) ?? standard.maxContinuationCandidates
+            cloudContinuationEnabled: boolValue(forKey: Key.cloudContinuationEnabled) ?? standard.cloudContinuationEnabled
         )
     }
 
@@ -143,9 +105,6 @@ public struct UserDefaultsInputMethodRuntimePreferenceStore: InputMethodRuntimeP
         defaults.set(preferences.candidatePageSize, forKey: Key.candidatePageSize)
         defaults.set(preferences.candidateLayoutMode.rawValue, forKey: Key.candidateLayoutMode)
         defaults.set(preferences.cloudContinuationEnabled, forKey: Key.cloudContinuationEnabled)
-        defaults.set(preferences.localContinuationEnabledWhenNoProvider, forKey: Key.localContinuationEnabledWhenNoProvider)
-        defaults.set(preferences.continuationLengthLevel.rawValue, forKey: Key.continuationLengthLevel)
-        defaults.set(preferences.maxContinuationCandidates, forKey: Key.maxContinuationCandidates)
     }
 
     private func stringValue(forKey key: String) -> String? {

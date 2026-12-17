@@ -29,8 +29,12 @@ highlight/page/select keys for navigation.
 - Native prefix/full selections prefer encoded current-page native indexes.
   Duplicate surface text without a stable index is not treated as an implicit
   native selection.
-- Hover and keyboard highlight update Rime's current-page highlight and ask the
-  coordinator to refresh marked text and panel state; they never commit text.
+- Hover and keyboard highlight update Rime's current-page highlight (validating
+  and mapping by each candidate's stable native `candidate.index` rather than
+  raw array indices when empty candidates are skipped) and ask the coordinator
+  to refresh marked text and panel state; they never commit text directly, while
+  page and highlight-triggered page transitions forward non-empty
+  `conversionResult` (`commitText`) back to the coordinator when Rime emits one.
 - Arrow navigation moves within the current page first. Right/down at the end
   pages down then highlights row 1; left/up at the start pages up then
   highlights the previous page's last row.

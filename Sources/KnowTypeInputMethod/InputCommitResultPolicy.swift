@@ -94,8 +94,10 @@ public enum InputSessionCommitPolicy {
             }
             if index != 0 {
                 switch action {
-                case .space, .tab, .optionNumber:
+                case .space, .tab:
                     return .commit(suggestion.prefixCandidates[index].text)
+                case .optionNumber:
+                    break
                 case .toggleSymbolMode, .toggleTextMode, .toggleSymbolWidth:
                     return .noAction
                 case .commitRaw:

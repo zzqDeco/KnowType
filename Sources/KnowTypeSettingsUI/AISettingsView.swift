@@ -43,15 +43,6 @@ struct AISettingsView: View {
 
             Section(settingsString("settings.provider.section.continuation")) {
                 Toggle(settingsString("settings.provider.cloudContinuation"), isOn: cloudContinuationEnabledBinding)
-                Toggle(settingsString("settings.provider.localContinuation"), isOn: localContinuationEnabledBinding)
-                Picker(settingsString("settings.provider.length"), selection: continuationLengthLevelBinding) {
-                    Text(settingsString("settings.provider.length.short")).tag(ContinuationLengthLevel.short)
-                    Text(settingsString("settings.provider.length.medium")).tag(ContinuationLengthLevel.medium)
-                    Text(settingsString("settings.provider.length.long")).tag(ContinuationLengthLevel.long)
-                }
-                Stepper(value: maxContinuationCandidatesBinding, in: 1...6, step: 1) {
-                    Text(settingsFormat("settings.provider.maxCandidates", runtimePreferencesViewModel.preferences.maxContinuationCandidates))
-                }
                 if let message = runtimePreferencesViewModel.lastErrorMessage {
                     Text(message)
                         .foregroundStyle(.red)
@@ -59,7 +50,10 @@ struct AISettingsView: View {
             }
 
             Section(settingsString("settings.provider.section.service")) {
-                if viewModel.profiles.isEmpty {
+                if viewModel.isPersistenceBlocked {
+                    Text(settingsString("settings.overview.ai.loadFailed"))
+                        .foregroundStyle(.red)
+                } else if viewModel.profiles.isEmpty {
                     Text(settingsString("settings.provider.noProfiles.userFacing"))
                         .foregroundStyle(.secondary)
                 } else {
@@ -71,6 +65,7 @@ struct AISettingsView: View {
                                 .tag(Optional(item.id))
                         }
                     }
+                    .disabled(viewModel.isPersistenceBlocked)
                 }
 
                 LabeledContent(settingsString("settings.provider.serviceSummary"), value: currentServiceSummary)
@@ -102,6 +97,7 @@ struct AISettingsView: View {
                     } label: {
                         Label(settingsString("settings.provider.add"), systemImage: "plus")
                     }
+                    .disabled(viewModel.isPersistenceBlocked)
 
                     Spacer()
 
@@ -130,6 +126,7 @@ struct AISettingsView: View {
                                 .tag(Optional(item.id))
                         }
                     }
+                    .disabled(viewModel.isPersistenceBlocked)
                 }
 
                 TextField(draftPresentation.displayNameFieldLabel, text: $viewModel.draft.displayName)
@@ -178,7 +175,9 @@ struct AISettingsView: View {
 
                     ProviderHeadersEditor(
                         draftID: viewModel.draft.id,
-                        headers: $viewModel.draft.headers
+                        syncRevision: viewModel.draftSyncRevision,
+                        headers: $viewModel.draft.headers,
+                        validationErrors: $viewModel.draftHeaderValidationErrors
                     )
 
                     if draftPresentation.showsCustomHTTPFields {
@@ -277,6 +276,11 @@ struct AISettingsView: View {
     }
 
     private var deletingProfileDisplayName: String {
+        if let selectedID = viewModel.selectedProfileID,
+           let saved = viewModel.profiles.first(where: { $0.id == selectedID }) {
+            let trimmed = saved.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? saved.kind.rawValue : trimmed
+        }
         let trimmed = viewModel.draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? viewModel.draft.kind.rawValue : trimmed
     }
@@ -341,27 +345,6 @@ struct AISettingsView: View {
         )
     }
 
-    private var localContinuationEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { runtimePreferencesViewModel.preferences.localContinuationEnabledWhenNoProvider },
-            set: { runtimePreferencesViewModel.setLocalContinuationEnabledWhenNoProvider($0) }
-        )
-    }
-
-    private var continuationLengthLevelBinding: Binding<ContinuationLengthLevel> {
-        Binding(
-            get: { runtimePreferencesViewModel.preferences.continuationLengthLevel },
-            set: { runtimePreferencesViewModel.setContinuationLengthLevel($0) }
-        )
-    }
-
-    private var maxContinuationCandidatesBinding: Binding<Int> {
-        Binding(
-            get: { runtimePreferencesViewModel.preferences.maxContinuationCandidates },
-            set: { runtimePreferencesViewModel.setMaxContinuationCandidates($0) }
-        )
-    }
-
     @ViewBuilder
     private func connectionStatusMessage(_ message: ProviderStatusMessagePresentation) -> some View {
         switch message.tone {
@@ -375,21 +358,11 @@ struct AISettingsView: View {
     }
 }
 
-private struct ProviderHeaderRow: Identifiable, Equatable {
-    let id: UUID
-    var key: String
-    var value: String
-
-    init(id: UUID = UUID(), key: String, value: String) {
-        self.id = id
-        self.key = key
-        self.value = value
-    }
-}
-
 private struct ProviderHeadersEditor: View {
     let draftID: String
+    let syncRevision: UInt64
     @Binding var headers: [String: String]
+    @Binding var validationErrors: [String]
     @State private var rows: [ProviderHeaderRow] = []
 
     var body: some View {
@@ -432,6 +405,12 @@ private struct ProviderHeadersEditor: View {
                     }
                 }
             }
+
+            ForEach(validationErrors, id: \.self) { error in
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
         }
         .onAppear {
             loadRowsFromHeaders()
@@ -439,8 +418,12 @@ private struct ProviderHeadersEditor: View {
         .onChange(of: draftID) { _ in
             loadRowsFromHeaders()
         }
+        .onChange(of: syncRevision) { _ in
+            loadRowsFromHeaders()
+        }
         .onChange(of: headers) { newHeaders in
-            if normalizedDictionary(from: rows) != newHeaders {
+            if validationErrors.isEmpty,
+               ProviderProfileEditingPolicy.normalizedHeaders(from: rows) != newHeaders {
                 loadRowsFromHeaders()
             }
         }
@@ -450,24 +433,23 @@ private struct ProviderHeadersEditor: View {
         rows = headers.keys.sorted().map { key in
             ProviderHeaderRow(key: key, value: headers[key] ?? "")
         }
+        let rowErrors = ProviderProfileEditingPolicy.validateHeaderRows(rows)
+        if validationErrors != rowErrors {
+            validationErrors = rowErrors
+        }
     }
 
     private func syncRowsToHeaders() {
-        let updated = normalizedDictionary(from: rows)
+        let rowErrors = ProviderProfileEditingPolicy.validateHeaderRows(rows)
+        if validationErrors != rowErrors {
+            validationErrors = rowErrors
+        }
+        guard rowErrors.isEmpty else {
+            return
+        }
+        let updated = ProviderProfileEditingPolicy.normalizedHeaders(from: rows)
         if headers != updated {
             headers = updated
         }
-    }
-
-    private func normalizedDictionary(from rows: [ProviderHeaderRow]) -> [String: String] {
-        var result: [String: String] = [:]
-        for row in rows {
-            let trimmedKey = row.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedKey.isEmpty else {
-                continue
-            }
-            result[trimmedKey] = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return result
     }
 }

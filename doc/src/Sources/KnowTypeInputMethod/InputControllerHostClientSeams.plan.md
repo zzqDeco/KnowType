@@ -12,16 +12,16 @@ Current seams:
   input method: bundle id and optional client `processIdentifier` lookup (used
   to target client-PID Accessibility anchor queries before falling back to
   `frontmostApplication`), selected/marked ranges, geometry probes, marked text
-  writes, commit insertion, and an optional character-before-caret query.
+  writes, commit insertion, and an optional character-before-caret query (including `characterBeforeCaret(at:)` so callers can reuse an already-read `selectedRange`).
 - `InputControllerHost` covers operations owned by the IMK wrapper or AppKit host: current client lookup, fallback composition updates, ordered candidate-panel frame application, delayed main-queue candidate re-anchor scheduling, and immediate post-insert caret verification scheduling.
 - Candidate-panel visibility uses a single `applyCandidatePanelFrame(_:locale:)`
   seam. Visible, hidden, layout-impossible, and stale-update frames keep their
   presentation generation across the host/AppKit boundary so the window layer
   can drop old frames that arrive after a newer hide.
 - Candidate re-anchor and post-insert caret verification are intentionally separate host operations. Re-anchor may be delayed and stale-gated for panel placement; AI accepted-feedback verification must run on the next main-queue turn so a fast Delete after accepting AI text is not dropped as `delete_before_verified`.
-- `InputControllerUserSelectionHistoryPersisting` lets lifecycle tests assert flush behavior without depending on the file-backed persistence queue.
 - `IMKInputControllerClientAdapter` is the production adapter from
-  `IMKTextInput` to `InputControllerClient`; it forwards attributed marked
+  `IMKTextInput` to `InputControllerClient`; it caches `bundleIdentifier` lazily
+  per adapter instance under `NSLock`, forwards attributed marked
   payloads as attributed objects instead of flattening them to plain strings and
   validates `markedRange` via `NSRange.safeEndLocation`.
   For a collapsed known caret, `characterBeforeCaret()` keeps the single-call

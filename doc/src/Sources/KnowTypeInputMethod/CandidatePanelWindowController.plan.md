@@ -25,8 +25,9 @@ Current behavior:
 - consumes the rect chosen by `CandidateAnchorResolver`, including the safe screen fallback when host caret geometry is unavailable
 - treats hidden candidate rows as non-selectable so arrow keys and numeric shortcuts do not act on invisible candidates
 - clamps the panel to the visible frame of the caret's validated screen, compressing vertical row height and spacing on constrained screens without dropping selectable rows
-- resizes the panel before asking the content view to lay out fixed measured row constraints; row containers and labels opt into Auto Layout so candidate text remains visible in real windows
-- hides from composition reset, `hidePalettes`, input-controller close lifecycle, and layout-impossible states by calling `contentView.prepareForHide()` (stopping active `NSProgressIndicator` animations and clearing hover, mouse-down, and scroll-paging state) and clearing both AppKit visibility and cached presentation state; `update` also resets stale `mouseDownSelection` and invalid `hoverSelection`
+- positions and sizes the panel atomically via `setFrame(_:display: false)` (instead of separate `setContentSize` + `setFrameOrigin` calls) before asking the content view to lay out fixed measured row constraints; row containers and labels opt into Auto Layout so candidate text remains visible in real windows
+- resolves dynamic `NSColor`s (including `panelBorderColor()`'s `.withAlphaComponent`) and `.cgColor` strictly inside `effectiveAppearance.performAsCurrentDrawingAppearance` and refreshes border and selected-row layer colors in `viewDidChangeEffectiveAppearance()` and `viewDidMoveToWindow()`
+- hides from composition reset, `hidePalettes`, input-controller close lifecycle, and layout-impossible states by calling `contentView.prepareForHide()` (incrementing `accessibilityRenderGeneration`, stopping active `NSProgressIndicator` animations, removing `stackView.arrangedSubviews`, and clearing `rowContainers`, `rowHitTargets`, `accessibilityRows`, hover, mouse-down, and scroll-paging state) and clearing both AppKit visibility and cached presentation state; `update` also resets stale `mouseDownSelection` and invalid `hoverSelection`
 - receives candidate-panel changes as ordered `CandidatePanelFrame` values and records the latest applied presentation generation
 - drops stale frames whose presentation generation is older than the latest applied frame, so an old visible frame cannot be replayed after a newer hidden frame
 - emits privacy-safe panel diagnostics through `InputDebugDiagnostics`, including
@@ -41,13 +42,15 @@ Current behavior:
   the row disabled, non-selectable, and accessible as `AI 状态，AI 推荐中`
 - accumulates trackpad deltas and emits at most one PageUp/PageDown action from
   began through ended, ignores momentum, and applies a 120 ms cooldown to
-  phase-less mouse-wheel paging; non-precise line wheels page on any nonzero
+  phase-less mouse-wheel paging (guarding `elapsed >= 0 && elapsed < wheelCooldown`
+  so backward timestamp jumps do not suppress paging); non-precise line wheels page on any nonzero
   tick while precise phase-less deltas retain the jitter threshold
 - exposes each visible row as an accessibility element; enabled candidates
   retain their real selection and forward VoiceOver press through the same
   commit handler as mouse-up only while their render generation is current,
-  stale rows and disabled/status rows do not press, and selection changes post
-  focused-element and selected-children notifications
+  stale rows and disabled/status rows do not press, and selection notifications
+  are posted (via `didOrderFront()` and subsequent updates) only when the panel
+  is visible in a window and the selected row actually changed
 - avoids preview text, section headers, and raw-input rows once correction candidates are available
 
 Selection shortcuts:

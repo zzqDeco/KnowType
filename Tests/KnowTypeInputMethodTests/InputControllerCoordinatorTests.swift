@@ -13,7 +13,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testAppendWritesMarkedTextWithoutTrustingStaleHostMarkedRange() {
         let client = FakeInputControllerClient()
         client.markedRangeValue = NSRange(location: 4, length: 1)
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         let handled = coordinator.handle(
             stroke: InputKeyStroke(text: "n", keyCode: 45),
@@ -38,7 +38,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testSpotlightClientPrefersVisualAboveCandidatePanelPlacement() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Spotlight"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
 
@@ -48,7 +48,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNonSpotlightClientUsesAutomaticCandidatePanelPlacement() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.TextEdit"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
 
@@ -57,7 +57,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testTextOnlySpaceCommitIgnoresStaleHostMarkedRange() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -80,7 +80,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testIdleSpaceInsertsDirectPassthroughText() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
@@ -96,7 +96,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testIdleDigitsInsertDirectPassthroughTextWithoutComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         for number in [1, 2, 3] {
             XCTAssertTrue(coordinator.handleText("\(number)", client: client))
@@ -114,7 +114,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testIdleDigitKeyCodesInsertDirectPassthroughTextWithoutComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         for number in [0, 1, 2] {
             XCTAssertTrue(
@@ -134,7 +134,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testIdlePassthroughIgnoresStaleHostMarkedRange() {
         let client = FakeInputControllerClient()
         client.markedRangeValue = NSRange(location: 7, length: 2)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
@@ -148,7 +148,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testIdleDigitsIgnoreStaleHostMarkedRange() {
         let client = FakeInputControllerClient()
         client.markedRangeValue = NSRange(location: 7, length: 2)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("1", client: client))
         XCTAssertTrue(coordinator.handleText("2", client: client))
@@ -164,7 +164,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 12, length: 3)
         client.markedRangeValue = NSRange(location: 7, length: 2)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         let handled = coordinator.handle(
             stroke: InputKeyStroke(text: "\r", keyCode: 36),
@@ -179,7 +179,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testCompositionDisplaysRawPinyinUntilCandidateIsConfirmed() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -191,7 +191,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testReturnCommitsRawInputInsteadOfSelectedChineseCandidate() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -213,7 +213,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testFastSpaceThenReturnDoesNotDuplicateCommitOrReopenPanel() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -237,7 +237,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testFastSpaceThenSpaceDoesNotDuplicateCommitOrReopenPanel() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -255,7 +255,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testSingleLetterFastSpacePublishesOrderedHiddenFrameAfterVisibleFrame() throws {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("d", client: client))
         let visibleFrame = try XCTUnwrap(host.candidatePanelFrames.last)
@@ -274,7 +274,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncAppendPublishesMarkedTextAndImmediateIndexedCandidates() async {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -306,7 +306,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncPendingSpaceCommitsFirstNativeCandidateWithoutBlocking() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -325,7 +325,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncImmediateNumberSelectionCommitsCandidateWithoutAppendingDigit() throws {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -348,7 +348,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeHandledSpaceWithoutCommitConsumesInsteadOfFallingBack() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: NativeHandledNoCommitConversionEngine()
         )
@@ -363,7 +363,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeHandledNumberSelectionWithoutCommitConsumesInsteadOfFallingBack() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: NativeHandledNoCommitConversionEngine()
         )
@@ -385,7 +385,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testNativeHandledSpaceCancelsPendingAsyncSuggestionPublication() async {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true,
             conversionEngine: SpaceUpdatingNativeConversionEngine(),
@@ -405,7 +405,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testDeleteToEmptyResetsConversionEngineBeforeNextComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: BypassUntilResetConversionEngine()
         )
@@ -427,7 +427,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeDuplicateCandidateSelectionUsesStableNativeIndex() throws {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["重复", "重复", "其他"],
@@ -455,7 +455,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeCandidateSelectionFailureKeepsCompositionInsteadOfCommittingRaw() throws {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["候一", "候二"],
@@ -485,11 +485,9 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testRimeOnlyNativeSuggestionDoesNotAddSynchronousLocalFallbackContinuations() throws {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
-            runtimePreferences: InputMethodRuntimePreferences(
-                localContinuationEnabledWhenNoProvider: true
-            ),
+            runtimePreferences: .standard,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["你"],
                 recorder: recorder
@@ -507,7 +505,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeSpaceUsesRimeSpaceForDuplicateTextWithoutStableNativeIndex() {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["重复", "重复"],
@@ -539,7 +537,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeArrowSelectionUpdatesRimeHighlightBeforeSpace() throws {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["候一", "候二", "候三"],
@@ -571,7 +569,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncReadyLocalPrefixCommitsAfterCandidatePublication() async {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -596,7 +594,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testAsyncProviderPathShowsLocalPrefixesWithoutFallbackContinuations() async {
         let client = FakeInputControllerClient()
         let provider = RecordingContinuationProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             enablesAsyncSuggestionRefresh: true
@@ -618,7 +616,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncPendingPunctuationCommitsFirstNativeCandidateWithoutBlocking() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -637,7 +635,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncPendingTabKeepsCompositionWhenAIIsNotReady() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -659,7 +657,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     @MainActor
     func testAsyncRawShortcutCommitsRawInputAfterCandidatePanelPublication() async {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -688,7 +686,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testBackspaceClearingCompositionResetsDeleteCountForNextCommit() async {
         let client = FakeInputControllerClient()
         let recorder = RecordingAIContextEventRecorder()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiContextEventRecorder: recorder
@@ -718,7 +716,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testBackspaceClearingFinalTextCharacterClearsMarkBeforeCompositionIDChanges() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertEqual(client.markedTextWrites.map(\.text), ["n"])
@@ -737,7 +735,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testCancelClearsMarkedTextAndHidesCandidatePanel() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         client.markedRangeValue = NSRange(location: 12, length: 1)
@@ -762,7 +760,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         let client = FakeInputControllerClient()
         client.firstRectValue = .zero
         client.lineHeightRectValue = .zero
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
 
@@ -772,7 +770,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testTransientEmptyNativeSnapshotKeepsRawFallbackPanelVisible() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: TransientEmptySnapshotConversionEngine()
         )
@@ -787,7 +785,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testDelayedReanchorAppliesOnlyForCurrentComposition() {
         let client = FakeInputControllerClient()
         client.firstRectValue = CGRect(x: 40, y: 500, width: 0, height: 18)
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true
         )
@@ -820,11 +818,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testDeactivateCommitsRawHidesPanelAndGatesPendingReanchor() {
         let client = FakeInputControllerClient()
-        let persistence = FakeUserSelectionHistoryPersistence()
-        let (coordinator, host, persistenceSpy) = makeCoordinator(
-            client: client,
-            persistence: persistence
-        )
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         let updatesBeforeDeactivate = host.panelStates.count
@@ -833,7 +827,6 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         client.firstRectValue = CGRect(x: 200, y: 500, width: 0, height: 18)
         host.runScheduledOperations()
 
-        XCTAssertEqual(persistenceSpy.flushCalls.count, 0)
         XCTAssertEqual(client.insertTextWrites.last?.text, "n")
         XCTAssertEqual(coordinator.composedString() as? String, "")
         XCTAssertEqual(host.panelStates.count, updatesBeforeDeactivate)
@@ -841,25 +834,19 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
         coordinator.inputControllerWillClose()
 
-        XCTAssertEqual(persistenceSpy.flushCalls.count, 0)
         XCTAssertEqual(host.hideCandidatePanelCount, 2)
     }
 
     func testDeactivateWithoutAnyCurrentClientDoesNotCommitOrClearMarkedText() {
         let client = FakeInputControllerClient()
         client.markedRangeValue = NSRange(location: 10, length: 1)
-        let persistence = FakeUserSelectionHistoryPersistence()
-        let (coordinator, host, persistenceSpy) = makeCoordinator(
-            client: client,
-            persistence: persistence
-        )
+        let (coordinator, host) = makeCoordinator(client: client)
         host.currentClientValue = nil
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
 
         coordinator.deactivateServer(client: nil)
 
-        XCTAssertEqual(persistenceSpy.flushCalls.count, 0)
         XCTAssertEqual(client.insertTextWrites.count, 0)
         XCTAssertEqual(client.markedTextWrites.last?.text, "n")
         XCTAssertEqual(host.hideCandidatePanelCount, 1)
@@ -868,7 +855,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testIdleDeactivateHidePalettesAndCloseDoNotQueryHostCursorSnapshotOrCurrentClient() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
         client.resetReadCounts()
         host.resetReadCounts()
 
@@ -885,7 +872,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testTextCompositionDeactivateCommitsRawWithoutQueryingSymbolHostCursorSnapshot() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         client.resetReadCounts()
@@ -900,7 +887,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testKeyIntentForwardingIgnoresNonComposingEventsAndHandlesAppend() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertFalse(
             coordinator.handle(
@@ -1007,7 +994,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testAdaptiveRuntimePreferencesCapCandidatePanelPageSizeAtSix() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             runtimePreferences: InputMethodRuntimePreferences(
                 candidatePageSize: 9,
@@ -1023,7 +1010,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testVerticalRuntimePreferencesKeepConfiguredCandidatePanelPageSize() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             runtimePreferences: InputMethodRuntimePreferences(
                 candidatePageSize: 9,
@@ -1039,7 +1026,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativePageDownKeyRefreshesRimeCurrentPageSnapshot() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine()
         )
@@ -1066,7 +1053,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativePageKeysUpdateRimeSnapshotWhenPanelIsHidden() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine(),
             screenProvider: FixedInputControllerScreenProvider(screens: [])
@@ -1093,7 +1080,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeRightArrowPagesRimeSnapshotAtCurrentPageBoundary() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine()
         )
@@ -1143,7 +1130,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeArrowFallsBackToPanelSelectionWhenHighlightIsUnavailable() {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["候一", "候二"],
@@ -1173,7 +1160,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeNumberSelectionWorksWhenPanelIsHidden() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine(),
             screenProvider: FixedInputControllerScreenProvider(screens: [])
@@ -1194,11 +1181,9 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeNumberSelectionRecordsSelectionHistory() {
         let client = FakeInputControllerClient()
-        let persistence = FakeUserSelectionHistoryPersistence()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, _, persistenceSpy) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
-            persistence: persistence,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["你", "尼"],
                 recorder: recorder
@@ -1215,7 +1200,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
         XCTAssertEqual(recorder.selectedIndices, [1])
         XCTAssertEqual(client.insertTextWrites.last?.text, "尼")
-        XCTAssertEqual(persistenceSpy.recordedSelections, ["尼"])
+        XCTAssertEqual(coordinator.recentSelectionHistoryForTesting, ["尼"])
     }
 
     @MainActor
@@ -1223,7 +1208,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "AI 续写")
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1254,7 +1239,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeCandidateOnlySnapshotKeepsNumberSelectionActive() {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: CandidateOnlyNativeConversionEngine(
                 candidates: ["候一", "候二"],
@@ -1276,7 +1261,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeOutOfRangeNumberIsConsumedWithoutAppendingDigit() {
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["你"],
@@ -1299,11 +1284,9 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeSpaceCommitRecordsSelectionHistory() {
         let client = FakeInputControllerClient()
-        let persistence = FakeUserSelectionHistoryPersistence()
         let recorder = NativeSelectionRecorder()
-        let (coordinator, _, persistenceSpy) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
-            persistence: persistence,
             conversionEngine: RecordingNativeConversionEngine(
                 candidates: ["你"],
                 recorder: recorder,
@@ -1317,12 +1300,12 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         XCTAssertTrue(coordinator.handleText(" ", client: client))
 
         XCTAssertEqual(client.insertTextWrites.last?.text, "你")
-        XCTAssertEqual(persistenceSpy.recordedSelections, ["你"])
+        XCTAssertEqual(coordinator.recentSelectionHistoryForTesting, ["你"])
     }
 
     func testNativeCommitCompositionFallsBackToRawWhenUnhandled() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: CommitCompositionUnhandledNativeConversionEngine()
         )
@@ -1337,7 +1320,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativeHandledNoCommitWithEndedSnapshotFinishesComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: NativeEndedNoCommitConversionEngine()
         )
@@ -1359,7 +1342,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testNativePartialSpaceCommitKeepsRimePreeditAsMarkedText() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: PartialCommitNativeConversionEngine()
         )
@@ -1380,7 +1363,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testAmbiguousSymbolFullyCommitsPartialNativeCompositionBeforeOpeningSession() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: PartialCommitNativeConversionEngine()
         )
@@ -1401,7 +1384,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
     func testNativeSymbolKeyIsOfferedToRimeBeforeChinesePunctuationFallback() {
         let client = FakeInputControllerClient()
         let recorder = ConversionReplayRecorder()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: SymbolRecordingNativeConversionEngine(recorder: recorder)
         )
@@ -1416,7 +1399,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testRimeDefaultPagingSymbolsRefreshNativePageBeforePunctuationCommit() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine()
         )
@@ -1478,7 +1461,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testPagingSymbolFallsBackToPunctuationWhenRimeHasNoTargetPage() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine()
         )
@@ -1497,7 +1480,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
     func testCommaAndPeriodFallbackToChinesePunctuationAtNativePageBoundary() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: PagedNativeConversionEngine()
         )
@@ -1512,5 +1495,42 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: ".", keyCode: -1), client: client))
 
         XCTAssertEqual(client.insertTextWrites.last?.text, "第二页一。")
+    }
+
+    func testCommitCompositionPreemptsPendingNativePrewarm() {
+        let client = FakeInputControllerClient()
+        let (coordinator, _) = makeCoordinator(
+            client: client,
+            conversionEngine: PreemptiblePrewarmStubEngine()
+        )
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+        coordinator.commitComposition(client: client)
+        XCTAssertEqual(client.insertTextWrites.last?.text, "你")
+    }
+}
+
+private struct PreemptiblePrewarmStubEngine: KnowTypeConversionEngine {
+    var isNativeActive = false
+    var canPreemptPendingNativePrewarm = true
+    var raw = ""
+
+    var snapshot: ConversionEngineSnapshot {
+        ConversionEngineSnapshot(rawInput: raw, preedit: raw, engineName: "prewarm-stub")
+    }
+
+    mutating func reset() { raw = "" }
+
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        switch key {
+        case .text(let text):
+            raw += text
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        case .commitComposition:
+            raw = ""
+            isNativeActive = true
+            return ConversionEngineResult(handled: true, commitText: "你", snapshot: snapshot)
+        default:
+            return ConversionEngineResult(handled: false, snapshot: snapshot)
+        }
     }
 }

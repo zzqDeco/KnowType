@@ -4,7 +4,6 @@
 "settings.section.candidates" = "候选窗";
 "settings.section.ai" = "AI 续写";
 "settings.section.privacy" = "隐私";
-"settings.section.diagnostics" = "诊断";
 "settings.section.advanced" = "高级";
 "settings.action.restoreDefaults" = "恢复默认设置";
 "settings.action.testConnection" = "测试连接";
@@ -25,6 +24,7 @@
 "settings.overview.ai.enabled" = "已启用：%@";
 "settings.overview.ai.needsService" = "已启用，尚未配置服务";
 "settings.overview.ai.disabled" = "已关闭";
+"settings.overview.ai.loadFailed" = "配置加载失败";
 "settings.overview.privacy" = "隐私";
 "settings.overview.privacy.cloudEnabled" = "云端续写开启，受保护输入仍只走本地";
 "settings.overview.privacy.localOnly" = "云端续写已关闭";
@@ -33,7 +33,6 @@
 "settings.overview.action.openRimeUserFolder" = "打开 Rime 用户目录";
 "settings.overview.action.openLogs" = "打开日志";
 
-"settings.input.section.composition" = "组合输入";
 "settings.input.host" = "输入宿主";
 "settings.input.host.value" = "InputMethodKit";
 "settings.input.compositionMode" = "组合模式";
@@ -52,7 +51,6 @@
 "settings.input.punctuationShortcut" = "标点切换快捷键";
 "settings.input.textModeShortcut" = "中英模式切换快捷键";
 "settings.input.widthShortcut" = "全半角切换快捷键";
-"settings.input.section.prefixLock" = "前缀锁定";
 "settings.input.prefixLock.note" = "续写候选只会追加在已锁定前缀之后，不支持改写已锁定前缀。";
 "settings.input.section.behavior" = "工作方式";
 "settings.input.disclosure.workflow" = "查看输入与提交规则";
@@ -88,7 +86,7 @@
 "settings.provider.kind" = "Provider 类型";
 "settings.provider.baseURL" = "Base URL";
 "settings.provider.model" = "模型";
-"settings.provider.timeout" = "超时：%d 秒";
+"settings.provider.timeout" = "超时：%lld 秒";
 "settings.provider.default" = "设为默认 provider";
 "settings.provider.customHTTP" = "Custom HTTP";
 "settings.provider.responsePath" = "Response Path";
@@ -118,13 +116,17 @@
 "settings.provider.recovery.reset.confirm.message" = "现有损坏的配置文件会被备份为 .corrupt.<时间戳>.bak，然后写入默认服务模板。";
 "settings.provider.recovery.reset.confirm.action" = "备份并恢复";
 "settings.provider.connection" = "连接";
-"settings.provider.connection.success" = "已连接 %@，收到 %d 条候选。";
+"settings.provider.connection.success" = "已连接 %@，收到 %lld 条候选。";
 "settings.provider.connection.fixValidationBeforeTesting" = "请先修复校验错误再测试连接。";
 "settings.provider.validation" = "校验";
 "settings.provider.validation.displayNameRequired" = "显示名称不能为空。";
 "settings.provider.validation.baseURLHTTP" = "Base URL 必须是有效的 HTTP 或 HTTPS URL，且不能包含用户名、密码或 fragment。";
 "settings.provider.validation.modelRequired" = "模型不能为空。";
 "settings.provider.validation.timeoutPositive" = "超时时间必须大于 0。";
+"settings.provider.validation.timeoutRange" = "超时时间必须在 1 到 120 秒之间。";
+"settings.provider.validation.headerKeyRequired" = "自定义请求头的名称不能为空。";
+"settings.provider.validation.headerDuplicate" = "自定义请求头包含重复名称：%@（不区分大小写）。";
+"settings.provider.validation.headerNewline" = "自定义请求头的名称和值不能包含换行符。";
 "settings.provider.validation.customHTTPBodyRequired" = "Custom HTTP 请求体模板不能为空。";
 "settings.provider.validation.customHTTPResponsePathRequired" = "Custom HTTP 响应路径不能为空。";
 "settings.provider.validation.defaultProviderRequired" = "至少需要保留一个默认 provider。";
@@ -135,13 +137,6 @@
 "settings.provider.error.staleBaseline" = "Provider 配置已在另一个 KnowType 设置窗口中更新。当前草稿已保留，磁盘配置已刷新；请核对最新内容后重试。";
 "settings.provider.section.continuation" = "续写";
 "settings.provider.cloudContinuation" = "启用云端续写";
-"settings.provider.localContinuation" = "没有 provider 时显示本地续写";
-"settings.provider.length" = "长度";
-"settings.provider.length.short" = "短";
-"settings.provider.length.medium" = "中";
-"settings.provider.length.long" = "长";
-"settings.provider.maxCandidates" = "最多续写候选：%d";
-"settings.provider.noProfiles" = "尚未配置 provider。";
 "settings.provider.noProfiles.userFacing" = "尚未配置 AI 服务。可以在下方填写配置并保存，或点击添加 Provider 新建配置。";
 "settings.provider.currentProfile" = "当前服务";
 "settings.provider.editProfile" = "编辑配置";
@@ -162,18 +157,18 @@
 "settings.privacy.providerCalls" = "Provider 调用";
 "settings.privacy.providerCalls.enabled" = "续写时启用";
 "settings.privacy.providerCalls.disabled" = "已关闭";
-"settings.privacy.localFallback" = "本地 fallback";
-"settings.privacy.localFallback.enabled" = "没有 provider 时启用";
-"settings.privacy.localFallback.disabled" = "已关闭";
-"settings.privacy.section.level0" = "Level 0 本地路径";
-"settings.privacy.urlEmail" = "URL 与邮箱";
-"settings.privacy.pathCommand" = "路径与命令";
-"settings.privacy.codeInput" = "代码形态输入";
+"settings.privacy.section.cloudFiltering" = "云端请求拦截范围";
+"settings.privacy.secrets" = "高置信度密钥";
 "settings.privacy.localOnly" = "不调用 provider";
+"settings.privacy.ordinaryContext" = "普通 URL、邮箱、路径、代码与终端/IDE";
+"settings.privacy.allowedWhenEnabled" = "开启云端续写时可发送";
+"settings.privacy.cloudFiltering.note" = "实时云端续写仅拦截高置信度密钥（如 API Key、Token、私钥、URL 凭据），不会拦截普通 URL、邮箱、路径、代码，也不会按应用屏蔽 Terminal、iTerm 或 Xcode。";
 "settings.privacy.section.technicalTokens" = "技术 token";
 "settings.privacy.technicalTokens.note" = "API、JSON、macOS、InputMethodKit、snake_case 和 camelCase 会通过本地保护规则保留。";
 
 "settings.diagnostics.section.local" = "故障排查指引";
+"settings.diagnostics.section.failures" = "异常";
+"settings.diagnostics.section.warnings" = "警告";
 "settings.diagnostics.section.install" = "当前安装";
 "settings.diagnostics.section.runtime" = "Runtime";
 "settings.diagnostics.section.ai" = "AI 状态";
@@ -194,11 +189,11 @@
 "settings.diagnostics.install.source.localBuild" = "本地构建";
 "settings.diagnostics.install.source.releaseZip" = "Release Zip";
 "settings.diagnostics.runtime.bundle" = "KnowType.app";
+"settings.diagnostics.runtime.executable" = "主程序可执行文件";
 "settings.diagnostics.runtime.rimeDylib" = "Rime dylib";
 "settings.diagnostics.runtime.rimeData" = "Rime data";
 "settings.diagnostics.runtime.rimeUserData" = "Rime 用户目录";
 "settings.diagnostics.ai.cloud" = "云端续写";
-"settings.diagnostics.ai.localFallback" = "本地 fallback";
 "settings.diagnostics.ai.provider" = "默认 provider";
 "settings.diagnostics.ai.storage" = "配置存储";
 "settings.diagnostics.ai.storage.canonical" = "当前";

@@ -13,7 +13,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
     func testInlineHostCompositionKeepsMarkedPanelCommitAndResetOrder() throws {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.TextEdit"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -41,7 +41,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
         client.bundleIdentifier = "com.apple.Terminal"
         let inputModeStateRuntime = ProcessInputModeStateRuntime()
         _ = inputModeStateRuntime.transition(.toggleTextMode)
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             inputModeStateRuntime: inputModeStateRuntime
         )
@@ -82,7 +82,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
         let client = FakeInputControllerClient()
         let contextRecorder = RecordingAIContextEventRecorder()
         let conversionRecorder = RefactorRegressionConversionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiContextEventRecorder: contextRecorder,
@@ -113,7 +113,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
     func testCloseLifecycleClearsOwnedMarkedTextWithoutCommittingRawText() {
         let client = FakeInputControllerClient()
         let conversionRecorder = RefactorRegressionConversionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: ResetRecordingNativeConversionEngine(recorder: conversionRecorder)
         )
@@ -131,7 +131,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testNativeEndedLifecycleClearsOwnedMarkedTextWithoutPanelRevival() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: NativeEndedNoCommitConversionEngine()
         )
@@ -151,7 +151,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testDelayedReanchorDoesNotRevivePanelAfterCompositionCommit() throws {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertFalse(host.scheduledOperations.isEmpty)
@@ -174,7 +174,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
         client.simulatesAppKitTextBuffer = true
         client.selectedRangeValue = NSRange(location: 0, length: 0)
         client.characterBeforeCaretValue = nil // Simulates Chrome/Electron/Terminal where attributedSubstring is nil
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         // Opening quote at document start.
         XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\"", keyCode: 39, modifiers: [.shift]), client: client))
@@ -211,7 +211,6 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             runtimePreferenceStore: FixedInputMethodRuntimePreferenceStore(preferences: runtimePrefs),
             initialRuntimePreferences: runtimePrefs,
             initialAppBundleID: client.bundleIdentifier,
-            userSelectionHistoryPersistence: FakeUserSelectionHistoryPersistence(),
             aiRecommendationProvider: RecordingAIRecommendationProvider(continuation: "继续推进"),
             aiAcceptedFeedback: feedbackStore,
             aiRecommendationDispatchDebounceMilliseconds: 0,
@@ -268,7 +267,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
         let client = FakeInputControllerClient()
         let nineCandidates = ["一", "二", "三", "四", "五", "六", "七", "八", "九"]
         let engine = Batch3ScriptedNativeEngine(candidates: nineCandidates)
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             runtimePreferences: InputMethodRuntimePreferences(
                 candidatePageSize: 6,
@@ -287,7 +286,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
         // Out-of-range digit on a 2-candidate native page is silently consumed without committing or appending.
         let shortEngine = Batch3ScriptedNativeEngine(candidates: ["一", "二"])
-        let (shortCoordinator, _, _) = makeCoordinator(client: client, conversionEngine: shortEngine)
+        let (shortCoordinator, _) = makeCoordinator(client: client, conversionEngine: shortEngine)
         let insertsBefore = client.insertTextWrites.count
         XCTAssertTrue(shortCoordinator.handleText("y", client: client))
         XCTAssertTrue(shortCoordinator.handle(stroke: InputKeyStroke(text: "9", keyCode: 25), client: client))
@@ -302,7 +301,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             autoCommitOnText: ["z": "自动提交"],
             normalizedRawOnText: ["a": "normalized_a"]
         )
-        let (coordinator, _, _) = makeCoordinator(client: client, conversionEngine: engine)
+        let (coordinator, _) = makeCoordinator(client: client, conversionEngine: engine)
 
         XCTAssertTrue(coordinator.handleText("a", client: client))
         XCTAssertEqual(coordinator.composedString() as? String, "normalized_a")
@@ -318,7 +317,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             candidates: ["你好"],
             deleteBackwardBehaviors: [.keepRawSameUpdateCandidates(["你"]), .endComposition]
         )
-        let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
+        let (coordinator, host) = makeCoordinator(client: client, conversionEngine: engine)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -346,7 +345,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
                 (commitText: "们", remainingRaw: "", remainingCandidates: [])
             ]
         )
-        let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
+        let (coordinator, host) = makeCoordinator(client: client, conversionEngine: engine)
         withExtendedLifetime(host) {
             XCTAssertTrue(coordinator.handleText("w", client: client))
             XCTAssertTrue(coordinator.handleText("o", client: client))
@@ -366,7 +365,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
                 (commitText: "哈", remainingRaw: "", remainingCandidates: [])
             ]
         )
-        let (repeatCoordinator, repeatHost, _) = makeCoordinator(client: repeatClient, conversionEngine: repeatEngine)
+        let (repeatCoordinator, repeatHost) = makeCoordinator(client: repeatClient, conversionEngine: repeatEngine)
         withExtendedLifetime(repeatHost) {
             XCTAssertTrue(repeatCoordinator.handleText("h", client: repeatClient))
             XCTAssertTrue(repeatCoordinator.handleText("a", client: repeatClient))
@@ -393,7 +392,6 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             runtimePreferenceStore: FixedInputMethodRuntimePreferenceStore(preferences: runtimePrefs),
             initialRuntimePreferences: runtimePrefs,
             initialAppBundleID: client.bundleIdentifier,
-            userSelectionHistoryPersistence: FakeUserSelectionHistoryPersistence(),
             aiRecommendationProvider: SignaledAIRecommendationProvider(
                 returnSignal: returnSignal,
                 completionSignal: completionSignal
@@ -451,7 +449,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             declineSecondSingleQuote: true,
             recorder: recorder
         )
-        let (coordinator, host, _) = makeCoordinator(client: client, conversionEngine: engine)
+        let (coordinator, host) = makeCoordinator(client: client, conversionEngine: engine)
         withExtendedLifetime(host) {
             // Active composition + double quote: must NEVER forward "\"" to Rime.
             // Because active composition supplies preceding text ("你"), the quote closes as "”".
@@ -474,7 +472,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testCancelCompositionCancelsActiveTextComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -488,7 +486,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testOptionSlashCommitsRawCompositionBeforeSwitchingToASCII() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -507,7 +505,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testHostShortcutCommitsRawWhileIgnoredKeyDownAndKeyUpPreserveComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(coordinator.handleText("i", client: client))
@@ -570,7 +568,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testIMKCandidateCallbacksHandleActiveSymbolCompositionCleanly() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
         withExtendedLifetime(host) {
             // "/" opens multi-candidate symbol composition in Chinese mode.
             XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "/", keyCode: 44), client: client))
@@ -588,7 +586,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testIdleChineseFullWidthDigitTransformsAppendIntent() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         // Toggle full-width via Shift+Space.
         XCTAssertTrue(
@@ -603,7 +601,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testHidePalettesCancelsModeStatusClearWithoutIPC() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         // Toggle mode to trigger transient mode status overlay + scheduled .modeStatusClear.
         XCTAssertTrue(
@@ -625,7 +623,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testColdStartPrewarmRaceRoutesSpaceToNativeConversionInsteadOfCommittingRawPinyin() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             conversionEngine: PrewarmingNativeConversionEngine(spaceCommitText: "你")
         )
@@ -641,7 +639,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
     func testIdleDigitAndSpaceDirectPassthroughAvoidConversionResetAndOrderOut() {
         let client = FakeInputControllerClient()
         let conversionRecorder = RefactorRegressionConversionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: ResetRecordingNativeConversionEngine(recorder: conversionRecorder)
         )
@@ -665,7 +663,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
     func testEscapeCancelsNativeOnlyCompositionWithoutRedundantRefresh() {
         let client = FakeInputControllerClient()
         let conversionRecorder = RefactorRegressionConversionRecorder()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             conversionEngine: NativeOnlySnapshotConversionEngine(recorder: conversionRecorder)
         )
@@ -695,7 +693,6 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             runtimePreferenceStore: runtimeStore,
             initialRuntimePreferences: runtimeStore.preferences,
             initialAppBundleID: client.bundleIdentifier,
-            userSelectionHistoryPersistence: nil,
             conversionEngine: FixtureNativeConversionEngine(),
             host: host,
             anchorResolver: CandidateAnchorResolver(
@@ -720,7 +717,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.microsoft.VSCode"
         client.selectedRangeValue = NSRange(location: 10, length: 0)
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         let framesBeforeReanchor = host.candidatePanelFrames.count
@@ -737,7 +734,7 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
 
     func testHostFocusShortcutsCommitRawTextWithoutDiscarding() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         for (shortcutText, keyCode, modifiers) in [
             (" ", 49, Set<InputModifier>([.command])),

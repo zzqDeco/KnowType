@@ -11,13 +11,20 @@ struct OverviewSettingsView: View {
             profiles: viewModel.profiles,
             selectedProfileID: viewModel.selectedProfileID,
             runtimePreferences: runtimePreferencesViewModel.preferences,
-            diagnosticsStatus: diagnosticsViewModel.status
+            diagnosticsStatus: diagnosticsViewModel.status,
+            isPersistenceBlocked: viewModel.isPersistenceBlocked,
+            providerLoadErrorMessage: viewModel.isPersistenceBlocked ? viewModel.lastErrorMessage : nil
         )
 
         SettingsForm(title: presentation.title, subtitle: presentation.subtitle) {
             Section(settingsString("settings.overview.section.status")) {
                 ForEach(presentation.statusRows) { row in
                     LabeledContent(row.label, value: row.value)
+                }
+                if let errorMessage = presentation.providerLoadErrorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
 

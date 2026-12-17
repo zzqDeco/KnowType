@@ -224,6 +224,38 @@ final class InputAIAcceptanceRuntimeTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
     }
 
+    func testPrepareAcceptedFeedbackTrackingSkipsSecretLikeContent() {
+        let acceptedFeedback = AIAcceptedFeedbackStore.inMemory()
+        let runtime = InputAIAcceptanceRuntime(
+            contextEventRecorder: nil,
+            acceptedLearningRecorder: nil,
+            acceptedFeedbackRecorder: acceptedFeedback,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            canRequestAIRecommendations: true,
+            runtimePreferences: InputMethodRuntimePreferences()
+        )
+        let client = AcceptanceRuntimeClient(selectedRange: NSRange(location: 0, length: 0))
+        let secretText = "sk-proj-abcdefghijklmnopqrstuvwxyz"
+        let candidate = AIRecommendationCandidate(
+            prefixText: "sk-",
+            continuationText: "proj-abcdefghijklmnopqrstuvwxyz",
+            displayText: secretText,
+            confidence: 0.9,
+            provider: "ai-test",
+            contextVersion: "ctx"
+        )
+        let acceptID = runtime.prepareAcceptedFeedbackTracking(
+            context: InputAIAcceptanceFeedbackContext(
+                text: secretText,
+                schemaID: "pinyin_simp",
+                appBundleID: "com.apple.TextEdit",
+                acceptedAIRecommendation: candidate,
+                client: client
+            )
+        )
+        XCTAssertNil(acceptID)
+    }
+
     func testReplacementCommitRecordsAcceptedFeedback() async throws {
         let acceptedFeedback = AIAcceptedFeedbackStore.inMemory()
         let runtime = InputAIAcceptanceRuntime(

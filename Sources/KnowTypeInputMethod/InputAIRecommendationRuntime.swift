@@ -80,6 +80,27 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
         self.diagnosticSink = diagnosticSink
     }
 
+    deinit {
+        cancelTasksSilently()
+    }
+
+    func cancelTasksSilently() {
+        stateLock.lock()
+        let activeRequestID = activeWork?.requestID
+        let pendingDeferred = deferredTask
+        let pendingTransport = transportTask
+        generation += 1
+        deferredTask = nil
+        transportTask = nil
+        activeWork = nil
+        trailingWork = nil
+        state = .idle
+        stateLock.unlock()
+        pendingDeferred?.cancel()
+        pendingTransport?.cancel()
+        AIRecommendationRuntime.clearDispatchedRequest(requestID: activeRequestID)
+    }
+
     var hasKnownProvider: Bool { hasEagerProvider || providerAvailability?.providerAvailability == .available }
 
     var shouldBuildRecommendationContext: Bool {
@@ -108,12 +129,13 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
     @discardableResult
     func schedule(
         context: InputAIRecommendationRuntimeContext,
+        decision precomputedDecision: InputAIRecommendationScheduleDecision? = nil,
         currentSnapshot: @escaping SnapshotProvider,
         onStateChange: @escaping StateChangeHandler
     ) -> AIRecommendationState {
         withStateLock {
             let requestID = UUID()
-            let decision = schedulePolicy.decision(
+            let decision = precomputedDecision ?? schedulePolicy.decision(
                 for: InputAIRecommendationScheduleContext(
                     rawInput: context.rawInput,
                     hasResolvedSegments: context.hasResolvedSegments,

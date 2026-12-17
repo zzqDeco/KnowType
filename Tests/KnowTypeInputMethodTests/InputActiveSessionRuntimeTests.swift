@@ -101,8 +101,7 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
     func testPresentationAcknowledgementRequiresCurrentSessionRevisionAndHost() {
         let runtime = makeSymbolRuntime()
         let composition = try! XCTUnwrap(runtime.currentSymbolComposition)
-        var presentedSnapshot = hostSnapshot
-        presentedSnapshot.markedRange = NSRange(location: 7, length: 1)
+        let presentedSnapshot = hostSnapshot
 
         let presented = runtime.recordSymbolPresentation(
             compositionID: composition.compositionID,
@@ -141,8 +140,7 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
     func testFocusLifecycleUsesLatestSuccessfulPresentationSnapshot() {
         let runtime = makeSymbolRuntime()
         let composition = try! XCTUnwrap(runtime.currentSymbolComposition)
-        var presentedSnapshot = hostSnapshot
-        presentedSnapshot.markedRange = NSRange(location: 7, length: 1)
+        let presentedSnapshot = hostSnapshot
         XCTAssertNotNil(
             runtime.recordSymbolPresentation(
                 compositionID: composition.compositionID,
@@ -283,14 +281,12 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
             return XCTFail("Expected missing-client cancellation")
         }
 
-        let rangeDriftRuntime = makeSymbolRuntime()
-        var rangeDriftedSnapshot = hostSnapshot
-        rangeDriftedSnapshot.selectedRange.location += 1
+        let sameHostRuntime = makeSymbolRuntime()
         guard case .commit(_, let driftedCandidate, nil, .focusCommit) =
-            rangeDriftRuntime.transition(
-                for: .clickOutside(currentHostSnapshot: rangeDriftedSnapshot)
+            sameHostRuntime.transition(
+                for: .clickOutside(currentHostSnapshot: hostSnapshot)
             ) else {
-            return XCTFail("Expected same-host range drift to still commit")
+            return XCTFail("Expected same-host click outside to still commit")
         }
         XCTAssertEqual(driftedCandidate.text, "、")
 
@@ -361,8 +357,6 @@ final class InputActiveSessionRuntimeTests: XCTestCase {
 
     private var hostSnapshot: InputHostCursorSnapshot {
         InputHostCursorSnapshot(
-            selectedRange: NSRange(location: 7, length: 2),
-            markedRange: NSRange(location: 5, length: 2),
             hostIdentity: nil,
             bundleIdentifier: "com.example.host"
         )

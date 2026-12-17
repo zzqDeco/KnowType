@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 
 public enum InputDebugDiagnostics {
-    public enum Category: String, Sendable {
+    public enum Category: String, Sendable, CaseIterable {
         case ai
         case anchor
         case clientWrite = "client_write"
@@ -87,10 +87,39 @@ public enum InputDebugDiagnostics {
     public static let latencyBudgetEnvironmentKey = "KNOWTYPE_INPUT_LATENCY_BUDGET_MS"
     public static let defaultLatencyBudgetMilliseconds = 8.0
 
+    private struct CachedProcessFlags: Sendable {
+        let performanceEnabled: Bool
+        let enabledCategories: Set<Category>
+        let latencyDebugEnabled: Bool
+        let latencyBudgetMilliseconds: Double
+
+        static let current = CachedProcessFlags(environment: ProcessInfo.processInfo.environment)
+
+        init(environment: Environment) {
+            let perf = environment[performanceEnvironmentKey] == "1"
+            self.performanceEnabled = perf
+            self.latencyDebugEnabled = environment["KNOWTYPE_INPUT_LATENCY_DEBUG"] == "1"
+            var enabled: Set<Category> = []
+            for category in Category.allCases {
+                if perf || category.environmentKey.map({ environment[$0] == "1" }) == true {
+                    enabled.insert(category)
+                }
+            }
+            self.enabledCategories = enabled
+            let parsed = environment[latencyBudgetEnvironmentKey]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .flatMap(Double.init)
+            self.latencyBudgetMilliseconds = normalizedLatencyBudgetMilliseconds(parsed)
+        }
+    }
+
     public static func isEnabled(
         _ category: Category,
-        environment: Environment = ProcessInfo.processInfo.environment
+        environment: Environment? = nil
     ) -> Bool {
+        guard let environment else {
+            return CachedProcessFlags.current.enabledCategories.contains(category)
+        }
         if environment[performanceEnvironmentKey] == "1" {
             return true
         }
@@ -101,8 +130,11 @@ public enum InputDebugDiagnostics {
     }
 
     public static func latencyBudgetMilliseconds(
-        environment: Environment = ProcessInfo.processInfo.environment
+        environment: Environment? = nil
     ) -> Double {
+        guard let environment else {
+            return CachedProcessFlags.current.latencyBudgetMilliseconds
+        }
         let parsed = environment[latencyBudgetEnvironmentKey]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap(Double.init)
@@ -112,12 +144,22 @@ public enum InputDebugDiagnostics {
     public static func shouldEmitLatency(
         elapsedMilliseconds: Double,
         budgetMilliseconds: Double,
-        environment: Environment = ProcessInfo.processInfo.environment
+        environment: Environment? = nil
     ) -> Bool {
-        if environment[performanceEnvironmentKey] == "1" {
+        let perfEnabled: Bool
+        let latencyEnabled: Bool
+        if let environment {
+            perfEnabled = environment[performanceEnvironmentKey] == "1"
+            latencyEnabled = environment["KNOWTYPE_INPUT_LATENCY_DEBUG"] == "1"
+        } else {
+            let cached = CachedProcessFlags.current
+            perfEnabled = cached.performanceEnabled
+            latencyEnabled = cached.latencyDebugEnabled
+        }
+        if perfEnabled {
             return true
         }
-        guard environment["KNOWTYPE_INPUT_LATENCY_DEBUG"] == "1" else {
+        guard latencyEnabled else {
             return false
         }
         let normalizedBudget = normalizedLatencyBudgetMilliseconds(budgetMilliseconds)
@@ -135,7 +177,7 @@ public enum InputDebugDiagnostics {
     public static func emit(
         category: Category,
         fields: [Field],
-        environment: Environment = ProcessInfo.processInfo.environment,
+        environment: Environment? = nil,
         stderrSink: StderrSink = defaultStderrSink,
         logger: Logger? = nil,
         force: Bool = false
@@ -166,7 +208,7 @@ public enum InputDebugDiagnostics {
         stage: String,
         budgetMilliseconds: Double? = nil,
         fields: [Field] = [],
-        environment: Environment = ProcessInfo.processInfo.environment,
+        environment: Environment? = nil,
         stderrSink: StderrSink = defaultStderrSink,
         operation: () -> T
     ) -> T {

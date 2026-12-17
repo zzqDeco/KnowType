@@ -202,6 +202,19 @@ final class InputPunctuationContextResolverTests: XCTestCase {
         let resolution = resolver.resolve(client: client, hasActiveComposition: false)
         XCTAssertEqual(resolution.previousCharacter.source, .unavailable)
     }
+
+    func testOtherAndDashPunctuationClassifyAsUnknownAndSelectedRangeIsReadOnce() {
+        for character in ["：", "，", "。", "；", "、", "！", "？", "—", "…"] as [Character] {
+            var resolver = InputPunctuationContextResolver()
+            let client = PunctuationContextClient()
+            client.selectedRangeValue = NSRange(location: 3, length: 0)
+            client.characterBeforeCaretValue = character
+
+            let resolution = resolver.resolve(client: client, hasActiveComposition: false)
+            XCTAssertEqual(resolution.previousCharacter.kind, .unknown, "Expected \(character) to be .unknown")
+            XCTAssertEqual(client.selectedRangeReadCount, 1)
+        }
+    }
 }
 
 private final class PunctuationContextClient: InputControllerClient, @unchecked Sendable {
@@ -210,8 +223,12 @@ private final class PunctuationContextClient: InputControllerClient, @unchecked 
     var markedRangeValue: NSRange?
     var characterBeforeCaretValue: Character?
     private(set) var characterBeforeCaretReadCount = 0
+    private(set) var selectedRangeReadCount = 0
 
-    var selectedRange: NSRange { selectedRangeValue }
+    var selectedRange: NSRange {
+        selectedRangeReadCount += 1
+        return selectedRangeValue
+    }
     var markedRange: NSRange? { markedRangeValue }
 
     func characterBeforeCaret() -> Character? {

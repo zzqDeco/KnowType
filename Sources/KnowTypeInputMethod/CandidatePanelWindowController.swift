@@ -6,8 +6,7 @@ import KnowTypeCore
 
 @MainActor
 protocol CandidatePanelWindowOperating: AnyObject {
-    func setContentSize(_ size: NSSize)
-    func setFrameOrigin(_ point: NSPoint)
+    func setFrame(_ frameRect: NSRect, display flag: Bool)
     func orderFrontRegardless()
     func orderOut(_ sender: Any?)
 }
@@ -54,10 +53,12 @@ protocol CandidatePanelContentRendering: AnyObject {
 
     func update(model: CandidatePanelRenderModel, layoutPlan: CandidatePanelLayoutPlan)
     func prepareForHide()
+    func didOrderFront()
 }
 
 extension CandidatePanelContentRendering {
     func prepareForHide() {}
+    func didOrderFront() {}
 }
 
 @MainActor
@@ -166,10 +167,10 @@ final class CandidatePanelWindowController: CandidatePanelContentInteractionHand
             layoutPlan: layoutPlan,
             elapsedMilliseconds: InputDebugDiagnostics.milliseconds(layoutStartedAt.duration(to: .now))
         )
-        panel.setContentSize(layoutPlan.panelSize)
-        panel.setFrameOrigin(layoutPlan.panelOrigin)
+        panel.setFrame(NSRect(origin: layoutPlan.panelOrigin, size: layoutPlan.panelSize), display: false)
         contentView.update(model: renderModel, layoutPlan: layoutPlan)
         panel.orderFrontRegardless()
+        contentView.didOrderFront()
         markPanelVisible(presentationSignature: presentationSignature)
     }
 
@@ -468,9 +469,11 @@ struct CandidatePanelScrollPagingState {
         guard reachesPagingThreshold else {
             return nil
         }
-        if let lastWheelPageTimestamp,
-           timestamp - lastWheelPageTimestamp < Self.wheelCooldown {
-            return nil
+        if let lastWheelPageTimestamp {
+            let elapsed = timestamp - lastWheelPageTimestamp
+            if elapsed >= 0 && elapsed < Self.wheelCooldown {
+                return nil
+            }
         }
         lastWheelPageTimestamp = timestamp
         return Self.navigation(forDelta: delta)
@@ -498,9 +501,17 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
     private let backgroundView: NSView
     private let effectView: NSVisualEffectView?
     private let stackView = NSStackView()
+    private struct SelectedAccessibilityKey: Equatable {
+        var index: Int
+        var selection: CandidatePanelSelection?
+        var label: String
+    }
+
     private let panelAppearance: CandidatePanelAppearance
+    private var rowContainers: [(view: NSView, isSelected: Bool)] = []
     private var rowHitTargets: [CandidatePanelRowHitTarget] = []
     private var accessibilityRows: [CandidatePanelAccessibilityRow] = []
+    private var lastNotifiedSelectedAccessibilityKey: SelectedAccessibilityKey?
     private var activeSpinners: [NSProgressIndicator] = []
     private var hoverSelection: CandidatePanelSelection?
     private var mouseDownSelection: CandidatePanelSelection?
@@ -541,6 +552,16 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
         true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyResolvedLayerColors()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyResolvedLayerColors()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea {
@@ -564,7 +585,8 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
             stackView.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        rowHitTargets = []
+        rowContainers.removeAll(keepingCapacity: true)
+        rowHitTargets.removeAll(keepingCapacity: true)
 
         stackView.orientation = layoutPlan.orientation == .horizontal ? .horizontal : .vertical
         stackView.alignment = layoutPlan.orientation == .horizontal ? .centerY : .leading
@@ -581,7 +603,9 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
                 continue
             }
             let row = model.rows[item.rowIndex]
-            stackView.addArrangedSubview(makeRowView(row, layoutItem: item))
+            let rowView = makeRowView(row, layoutItem: item)
+            stackView.addArrangedSubview(rowView)
+            rowContainers.append((view: rowView, isSelected: row.isSelected))
             rowHitTargets.append(
                 CandidatePanelRowHitTarget(
                     frame: item.frame,
@@ -596,6 +620,7 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
            !rowHitTargets.contains(where: { $0.isEnabled && $0.selection == currentHover }) {
             hoverSelection = nil
         }
+        applyResolvedLayerColors()
         rebuildAccessibilityRows()
 
         needsLayout = true
@@ -604,10 +629,23 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
     }
 
     func prepareForHide() {
+        accessibilityRenderGeneration &+= 1
         stopAndClearSpinners()
+        stackView.arrangedSubviews.forEach {
+            stackView.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        rowContainers.removeAll(keepingCapacity: true)
+        rowHitTargets.removeAll(keepingCapacity: true)
+        accessibilityRows.removeAll(keepingCapacity: true)
+        lastNotifiedSelectedAccessibilityKey = nil
         hoverSelection = nil
         mouseDownSelection = nil
         scrollPagingState = CandidatePanelScrollPagingState()
+    }
+
+    func didOrderFront() {
+        postSelectedAccessibilityNotificationsIfNeeded()
     }
 
     private func stopAndClearSpinners() {
@@ -631,10 +669,9 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
         backgroundView.layer?.cornerRadius = panelAppearance.panelCornerRadius
         backgroundView.layer?.cornerCurve = .continuous
         backgroundView.layer?.masksToBounds = true
-        backgroundView.layer?.borderColor = panelAppearance.panelBorderColor().cgColor
         backgroundView.layer?.borderWidth = panelAppearance.borderWidth
-        backgroundView.layer?.backgroundColor = panelAppearance.panelBackgroundColor()?.cgColor
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
+        applyResolvedLayerColors()
         addSubview(backgroundView)
 
         NSLayoutConstraint.activate([
@@ -690,7 +727,6 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
         container.wantsLayer = true
         container.layer?.cornerRadius = panelAppearance.rowCornerRadius
         container.layer?.cornerCurve = .continuous
-        container.layer?.backgroundColor = rowBackgroundColor(row).cgColor
         container.widthAnchor.constraint(equalToConstant: layoutItem.frame.width).isActive = true
         container.heightAnchor.constraint(equalToConstant: layoutItem.frame.height).isActive = true
 
@@ -737,8 +773,18 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
         return spinner
     }
 
-    private func rowBackgroundColor(_ row: CandidatePanelRenderRow) -> NSColor {
-        panelAppearance.rowBackgroundColor(isSelected: row.isSelected)
+    private func applyResolvedLayerColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let borderColor = panelAppearance.panelBorderColor()
+            let backgroundColor = panelAppearance.panelBackgroundColor()
+            let selectedRowColor = panelAppearance.rowBackgroundColor(isSelected: true)
+            let unselectedRowColor = panelAppearance.rowBackgroundColor(isSelected: false)
+            backgroundView.layer?.borderColor = borderColor.cgColor
+            backgroundView.layer?.backgroundColor = backgroundColor?.cgColor
+            for entry in rowContainers {
+                entry.view.layer?.backgroundColor = (entry.isSelected ? selectedRowColor : unselectedRowColor).cgColor
+            }
+        }
     }
 
     private func makeShortcutLabel(
@@ -852,10 +898,30 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
                 isSelected: target.isSelected
             )
         }
-        if let selected = accessibilityRows.first(where: \.isSelected) {
-            NSAccessibility.post(element: selected, notification: .focusedUIElementChanged)
-            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        postSelectedAccessibilityNotificationsIfNeeded()
+    }
+
+    private func postSelectedAccessibilityNotificationsIfNeeded() {
+        guard let window,
+              window.isVisible,
+              !isHiddenOrHasHiddenAncestor else {
+            return
         }
+        guard let selected = accessibilityRows.first(where: \.isSelected) else {
+            lastNotifiedSelectedAccessibilityKey = nil
+            return
+        }
+        let key = SelectedAccessibilityKey(
+            index: selected.index,
+            selection: selected.selection,
+            label: selected.label
+        )
+        guard key != lastNotifiedSelectedAccessibilityKey else {
+            return
+        }
+        lastNotifiedSelectedAccessibilityKey = key
+        NSAccessibility.post(element: selected, notification: .focusedUIElementChanged)
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
     }
 
     private func accessibilityScreenFrame(for frame: NSRect) -> NSRect {

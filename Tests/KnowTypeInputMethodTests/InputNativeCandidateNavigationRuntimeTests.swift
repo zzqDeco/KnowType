@@ -268,6 +268,24 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.highlightedIndex, 1)
     }
 
+    func testPageAndHighlightNavigationPropagateCommitTextAndUseSparseNativeIndices() {
+        var engine: any KnowTypeConversionEngine = SparseCommittingNativeEngine()
+        let runtime = InputNativeCandidateNavigationRuntime()
+
+        let moved = runtime.moveNativeCandidateSelection(.down, rawInput: "ni", engine: &engine)
+        XCTAssertTrue(moved.handled)
+        XCTAssertEqual(engine.snapshot.highlightedIndex, 1)
+
+        let selected = runtime.selectCandidateOnCurrentPage(2, engine: &engine)
+        XCTAssertEqual(selected.conversionResult?.commitText, "拟")
+
+        let paged = runtime.moveNativeCandidatePage(.pageDown, rawInput: "ni", engine: &engine)
+        XCTAssertEqual(paged.conversionResult?.commitText, "翻页提交")
+
+        let highlightPaged = runtime.moveNativeCandidateSelection(.down, rawInput: "ni", engine: &engine)
+        XCTAssertEqual(highlightPaged.conversionResult?.commitText, "翻页提交")
+    }
+
     private func correction(
         _ text: String,
         source: String,
@@ -285,6 +303,44 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
 
 private final class TestNativeNavigationRecorder: @unchecked Sendable {
     var processedKeys: [ConversionEngineKey] = []
+}
+
+private struct SparseCommittingNativeEngine: KnowTypeConversionEngine {
+    var isNativeActive = true
+    var highlighted = 0
+
+    var snapshot: ConversionEngineSnapshot {
+        ConversionEngineSnapshot(
+            rawInput: "ni",
+            preedit: "ni",
+            candidates: [
+                ConversionEngineCandidate(text: "你", index: 0, source: "rime-native"),
+                ConversionEngineCandidate(text: "拟", index: 2, source: "rime-native")
+            ],
+            highlightedIndex: highlighted,
+            pageSize: 2,
+            pageNumber: 0,
+            isLastPage: false,
+            engineName: "rime-native"
+        )
+    }
+
+    mutating func reset() {}
+
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        switch key {
+        case .highlightCandidateOnCurrentPage(let nativeIndex):
+            if nativeIndex == 2 { highlighted = 1 }
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        case .selectCandidateOnCurrentPage(let nativeIndex):
+            let text = snapshot.candidates.first(where: { $0.index == nativeIndex })?.text
+            return ConversionEngineResult(handled: text != nil, commitText: text, snapshot: snapshot)
+        case .pageDown:
+            return ConversionEngineResult(handled: true, commitText: "翻页提交", snapshot: snapshot)
+        default:
+            return ConversionEngineResult(handled: false, snapshot: snapshot)
+        }
+    }
 }
 
 private struct TestNativeNavigationEngine: KnowTypeConversionEngine {

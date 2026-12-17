@@ -22,7 +22,8 @@ input.
 - xctest processes use temporary Rime user/log directories to avoid locking the user's live Rime DB.
 - Explicit Rime environment paths expand leading `~` before URL conversion, so
   shell-friendly overrides resolve to the same filesystem locations as absolute
-  paths.
+  paths; empty `KNOWTYPE_RIME_USER_DATA_DIR` / `KNOWTYPE_RIME_LOG_DIR` values
+  are treated as `nil` and fall back to defaults.
 - AI continuation, context memory, and prefix-lock behavior stay outside the
   base conversion session.
 
@@ -59,10 +60,18 @@ input.
   text key collides with prewarm it records `prewarm_busy`, keeps
   `canPreemptPendingNativePrewarm == true`, and falls back to raw input for that
   key. Commit and navigation keys (including Space via
-  `InputCommitDecisionRuntime`) with existing raw input preempt and block for a
+  `InputCommitDecisionRuntime` and `commitComposition` when
+  `canPreemptPendingNativePrewarm && !rawBuffer.isEmpty`) with existing raw input preempt and block for a
   native retry, claim the newly prewarmed session when configurations match, and
-  replay the mirrored printable ASCII raw input so real Chinese candidates commit
-  instead of raw ASCII pinyin. Transient `createForeground` failures only suppress
+  replay the mirrored printable ASCII raw input—returning any accumulated
+  non-empty `commitText` through `ensureNativeSession` and prepending it to
+  `result.commitText` in `processWithoutTracing` (clearing the mirror when the
+  replayed snapshot has no composition)—so real Chinese candidates commit
+  instead of raw ASCII pinyin or dropped early commits (such as cold-start
+  `ni1hao`). Directory creation for `userDataURL`/`logURL` runs only after
+  `acquireCreationSlot` returns `.acquired`, and `releaseCreationSlot` clears
+  `foregroundCreationRequested` when `.speculative` prewarm finishes so future
+  prewarms are never stuck. Transient `createForeground` failures only suppress
   repeated retries within the current composition (`nativeSessionCreationFailedUntilReset`)
   and clear on `reset()`, so a transient failure never permanently bricks Rime
   for the rest of the controller lifetime.
@@ -86,14 +95,13 @@ input.
   candidates only; they do not set `lockedPrefix` from the first unselected
   candidate and pass `protectedRanges: []` instead of running `TextProtection`
   regexes per candidate on every keystroke.
-- Native snapshots copy only the current Rime menu page on the synchronous key path; full candidate-list iteration is intentionally absent from the bridge.
+- Native snapshots copy only the current Rime menu page on the synchronous key path; full candidate-list iteration is intentionally absent from the bridge. When empty-text candidates are skipped, `NativeRimeSession.mapSnapshotCandidates` remaps `highlightedIndex` to the filtered array index while preserving each candidate's native `index`.
 - Default unsynced `RimeUserDBTextSnapshotProvider.userDBTextSnapshot(schemaID:)`
   reads resolve the user data/sync directories and schema dictionary name directly
   from disk (`installation.yaml` and `<schemaID>.schema.yaml`, matching only
   direct child `dictionary:`/`user_dict:` keys under `translator:` via tracked
-  indentation) without creating or destroying a `NativeRimeSession`; they scan
-  deterministically for that dictionary's existing `*.userdb.txt` export, never
-  parse `.ldb` files, and are not called from the synchronous key path. Only
+  indentation) without creating or destroying a `NativeRimeSession`; `RimeUserDBSnapshotLocator.findUserDBTextSnapshot` returns immediately on the first direct regular-file match, prefetches resource keys (`isRegularFileKey`, `isDirectoryKey`, `contentModificationDateKey`), skips non-regular files and already-visited roots, and returns the best match after the first root containing candidates (also exposed via `RimeUserDBTextSnapshotLocating` for cache invalidation in `LexicalProfileRuntime`). It never
+  parses `.ldb` files, and is not called from the synchronous key path. Only
   `syncedUserDBTextSnapshot(schemaID:)` (or injected test session factories)
   creates a session to invoke `sync_user_data`.
 - `sync_user_data` is no longer part of the default snapshot read. Default

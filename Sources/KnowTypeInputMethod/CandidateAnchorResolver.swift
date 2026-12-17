@@ -188,7 +188,7 @@ public enum CandidateAnchorValidation {
         return nil
     }
 
-    private static func isZeroSentinelRect(_ standardized: CGRect) -> Bool {
+    static func isZeroSentinelRect(_ standardized: CGRect) -> Bool {
         standardized.origin == .zero
             && standardized.width == 0
             && standardized.height <= minimumCaretHeight
@@ -207,7 +207,12 @@ public enum CandidateAnchorCoordinateConverter {
         fromAccessibilityRect rect: CGRect,
         screens: [CandidateAnchorScreen]
     ) -> CGRect? {
-        guard rect.hasAllFiniteGeometry else {
+        guard !rect.isNull, !rect.isInfinite, rect.hasAllFiniteGeometry else {
+            return nil
+        }
+        let standardized = rect.standardized
+        guard standardized.hasAllFiniteGeometry,
+              !CandidateAnchorValidation.isZeroSentinelRect(standardized) else {
             return nil
         }
         guard let menuBarScreenTop = menuBarScreenTop(in: screens),
@@ -216,10 +221,10 @@ public enum CandidateAnchorCoordinateConverter {
         }
 
         let converted = CGRect(
-            x: rect.minX,
-            y: menuBarScreenTop - rect.maxY,
-            width: rect.width,
-            height: rect.height
+            x: standardized.minX,
+            y: menuBarScreenTop - standardized.maxY,
+            width: standardized.width,
+            height: standardized.height
         )
         guard converted.hasAllFiniteGeometry else {
             return nil
@@ -255,10 +260,15 @@ public final class CandidateAnchorResolver {
         var appBundleID: String?
     }
 
+    private struct SnapshotScreenGeometryProvider: ScreenGeometryProviding {
+        let screens: [CandidateAnchorScreen]
+    }
+
     private let screenProvider: ScreenGeometryProviding
     private let accessibilityProvider: AccessibilityAnchorProviding
     private let maxLastUsableAge: TimeInterval
     private let traceEnabled: Bool
+    private let perfDebugEnabled: Bool
     private let monotonicNow: () -> TimeInterval
     private var lastUsable: ScopedAnchor?
     private var accessibilityProbeTimes: [AccessibilityProbeScope: TimeInterval] = [:]
@@ -274,6 +284,7 @@ public final class CandidateAnchorResolver {
         self.accessibilityProvider = accessibilityProvider
         self.maxLastUsableAge = maxLastUsableAge
         self.traceEnabled = traceEnabled
+        self.perfDebugEnabled = InputDebugDiagnostics.isEnabled(.performance)
         self.monotonicNow = monotonicNow
     }
 
@@ -287,6 +298,7 @@ public final class CandidateAnchorResolver {
         context: CandidateAnchorContext
     ) -> CandidateAnchorResult {
         var probeCount = 0
+        let screens = SnapshotScreenGeometryProvider(screens: screenProvider.screens)
         let selectedRange = client?.selectedRange
         let markedRange = client?.markedRange
 
@@ -300,7 +312,8 @@ public final class CandidateAnchorResolver {
                     rect: client.firstRect(forCharacterRange: request.range),
                     source: request.source,
                     context: context,
-                    probeCount: probeCount
+                    probeCount: probeCount,
+                    screens: screens
                 ) {
                     return result
                 }
@@ -309,10 +322,11 @@ public final class CandidateAnchorResolver {
 
         let scopedLastUsable = validatedScopedLastUsable(
             context: context,
-            probeCount: probeCount
+            probeCount: probeCount,
+            screens: screens
         )
         if let scopedLastUsable,
-           canPrioritizeScopedAnchor(scopedLastUsable) {
+           canPrioritizeScopedAnchor(scopedLastUsable, screens: screens) {
             return scopedLastUsableResult(
                 scopedLastUsable,
                 context: context,
@@ -330,7 +344,8 @@ public final class CandidateAnchorResolver {
                     rect: client.lineHeightRect(forCharacterIndex: index),
                     source: .lineHeightRect,
                     context: context,
-                    probeCount: probeCount
+                    probeCount: probeCount,
+                    screens: screens
                 ) {
                     return result
                 }
@@ -341,7 +356,7 @@ public final class CandidateAnchorResolver {
             probeCount += 1
             let preferredPID = context.clientPID ?? client?.processIdentifier
             if let accessibilityRect = accessibilityProvider.focusedCaretRect(
-                screenProvider: screenProvider,
+                screenProvider: screens,
                 preferredPID: preferredPID,
                 preferredBundleID: context.appBundleID
             ) {
@@ -349,7 +364,8 @@ public final class CandidateAnchorResolver {
                     rect: accessibilityRect,
                     source: .accessibilityFocusedRange,
                     context: context,
-                    probeCount: probeCount
+                    probeCount: probeCount,
+                    screens: screens
                 ) {
                     return result
                 }
@@ -382,7 +398,7 @@ public final class CandidateAnchorResolver {
             )
         }
 
-        if let result = safeScreenFallbackResult(context: context, probeCount: probeCount) {
+        if let result = safeScreenFallbackResult(context: context, probeCount: probeCount, screens: screens) {
             return result
         }
 
@@ -401,19 +417,27 @@ public final class CandidateAnchorResolver {
         rect: CGRect,
         source: CandidateAnchorSource,
         context: CandidateAnchorContext,
-        probeCount: Int
+        probeCount: Int,
+        screens: SnapshotScreenGeometryProvider
     ) -> CandidateAnchorResult? {
-        let normalizedRect = CandidateAnchorValidation.normalized(rect)
-        guard CandidateAnchorValidation.isUsable(rect, screenProvider: screenProvider),
-              let screen = screenProvider.screen(containing: normalizedRect) else {
-            let reason = CandidateAnchorValidation
-                .rejectionReason(for: rect, screenProvider: screenProvider)?
-                .rawValue ?? "unknown"
+        if let rejection = CandidateAnchorValidation.rejectionReason(for: rect, screenProvider: screens) {
             trace(
                 source: source,
                 rect: rect,
                 accepted: false,
-                reason: reason,
+                reason: rejection.rawValue,
+                context: context,
+                probeCount: probeCount
+            )
+            return nil
+        }
+        let normalizedRect = CandidateAnchorValidation.normalized(rect)
+        guard let screen = screens.screen(containing: normalizedRect) else {
+            trace(
+                source: source,
+                rect: rect,
+                accepted: false,
+                reason: CandidateAnchorRejectionReason.offscreen.rawValue,
                 context: context,
                 probeCount: probeCount
             )
@@ -439,7 +463,8 @@ public final class CandidateAnchorResolver {
 
     private func validatedScopedLastUsable(
         context: CandidateAnchorContext,
-        probeCount: Int
+        probeCount: Int,
+        screens: SnapshotScreenGeometryProvider
     ) -> ScopedAnchor? {
         guard let lastUsable else {
             return nil
@@ -457,20 +482,23 @@ public final class CandidateAnchorResolver {
             traceScopedAnchorRejection("expired", context: context, probeCount: probeCount)
             return nil
         }
-        guard let screen = screenProvider.screen(containing: lastUsable.rect),
+        guard let screen = screens.screen(containing: lastUsable.rect),
               screen.identifier == lastUsable.screenID else {
             traceScopedAnchorRejection("screen-mismatch", context: context, probeCount: probeCount)
             return nil
         }
-        guard CandidateAnchorValidation.isUsable(lastUsable.rect, screenProvider: screenProvider) else {
+        guard CandidateAnchorValidation.isUsable(lastUsable.rect, screenProvider: screens) else {
             traceScopedAnchorRejection("invalid-cache", context: context, probeCount: probeCount)
             return nil
         }
         return lastUsable
     }
 
-    private func canPrioritizeScopedAnchor(_ anchor: ScopedAnchor) -> Bool {
-        screenProvider.screens.contains { $0.identifier == anchor.screenID }
+    private func canPrioritizeScopedAnchor(
+        _ anchor: ScopedAnchor,
+        screens: SnapshotScreenGeometryProvider
+    ) -> Bool {
+        screens.screens.contains { $0.identifier == anchor.screenID }
     }
 
     private func scopedLastUsableResult(
@@ -523,9 +551,10 @@ public final class CandidateAnchorResolver {
 
     private func safeScreenFallbackResult(
         context: CandidateAnchorContext,
-        probeCount: Int
+        probeCount: Int,
+        screens: SnapshotScreenGeometryProvider
     ) -> CandidateAnchorResult? {
-        guard let screen = screenProvider.screens.first else {
+        guard let screen = screens.screens.first else {
             trace(
                 source: .safeScreenFallback,
                 rect: .zero,
@@ -557,12 +586,12 @@ public final class CandidateAnchorResolver {
             width: 0,
             height: max(18, CandidateAnchorValidation.minimumCaretHeight + 1)
         )
-        guard CandidateAnchorValidation.isUsable(rect, screenProvider: screenProvider) else {
+        if let rejection = CandidateAnchorValidation.rejectionReason(for: rect, screenProvider: screens) {
             trace(
                 source: .safeScreenFallback,
                 rect: rect,
                 accepted: false,
-                reason: CandidateAnchorValidation.rejectionReason(for: rect, screenProvider: screenProvider)?.rawValue,
+                reason: rejection.rawValue,
                 context: context,
                 probeCount: probeCount
             )
@@ -589,8 +618,7 @@ public final class CandidateAnchorResolver {
         probeCount: Int
     ) {
         _ = rect
-        guard traceEnabled
-            || ProcessInfo.processInfo.environment[InputDebugDiagnostics.performanceEnvironmentKey] == "1" else {
+        guard traceEnabled || perfDebugEnabled else {
             return
         }
         InputDebugDiagnostics.emit(
@@ -711,11 +739,14 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
         return ordered
     }
 
+    private static let messagingTimeoutSeconds: Float = 0.05
+
     private func focusedCaretRect(
         forPID pid: pid_t,
         screenProvider: ScreenGeometryProviding
     ) -> CGRect? {
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, Self.messagingTimeoutSeconds)
         var focusedValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
             appElement,
@@ -729,6 +760,7 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
             return nil
         }
         let focusedAXElement = focusedElement as! AXUIElement
+        AXUIElementSetMessagingTimeout(focusedAXElement, Self.messagingTimeoutSeconds)
 
         var selectedRangeValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
@@ -764,50 +796,4 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
     }
 }
 #endif
-#endif
-
-#if canImport(InputMethodKit)
-@preconcurrency import InputMethodKit
-
-struct IMKTextInputGeometryAdapter: InputClientGeometryProviding {
-    private let client: IMKTextInput
-
-    init(client: IMKTextInput) {
-        self.client = client
-    }
-
-    var selectedRange: NSRange {
-        client.selectedRange()
-    }
-
-    var markedRange: NSRange? {
-        let range = client.markedRange()
-        guard range.safeEndLocation != nil else {
-            return nil
-        }
-        return range
-    }
-
-    var processIdentifier: pid_t? {
-        guard let bundleID = client.bundleIdentifier(), !bundleID.isEmpty else {
-            return nil
-        }
-        if let frontmost = NSWorkspace.shared.frontmostApplication,
-           frontmost.bundleIdentifier == bundleID {
-            return frontmost.processIdentifier
-        }
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-        return (running.first(where: \.isActive) ?? running.first)?.processIdentifier
-    }
-
-    func firstRect(forCharacterRange range: NSRange) -> CGRect {
-        client.firstRect(forCharacterRange: range, actualRange: nil)
-    }
-
-    func lineHeightRect(forCharacterIndex index: Int) -> CGRect {
-        var rect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
-        return rect
-    }
-}
 #endif

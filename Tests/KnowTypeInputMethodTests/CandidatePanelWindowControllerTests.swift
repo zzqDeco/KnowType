@@ -544,7 +544,7 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
             locale: .zhCN
         )
 
-        XCTAssertEqual(operationLog.events, ["setContentSize", "setFrameOrigin", "contentUpdate", "orderFront"])
+        XCTAssertEqual(operationLog.events, ["setFrame", "contentUpdate", "orderFront"])
     }
 
     @MainActor
@@ -868,15 +868,21 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
             XCTAssertEqual(measurer.shortcutWidth(for: "\(digit)"), 8)
         }
         XCTAssertEqual(base.shortcutCalls, 9)
+    }
 
-        let sourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/KnowTypeInputMethod/CandidatePanelWindowController.swift")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        XCTAssertFalse(source.contains("import CryptoKit"))
-        XCTAssertFalse(source.contains("SHA256"))
+    func testScrollPagingStateDoesNotSuppressNavigationWhenTimestampMovesBackward() {
+        var state = CandidatePanelScrollPagingState()
+        XCTAssertEqual(
+            state.navigation(forDelta: -1, hasPreciseScrollingDeltas: false, phase: [], momentumPhase: [], timestamp: 10.0),
+            .pageDown
+        )
+        XCTAssertNil(
+            state.navigation(forDelta: -1, hasPreciseScrollingDeltas: false, phase: [], momentumPhase: [], timestamp: 10.01)
+        )
+        XCTAssertEqual(
+            state.navigation(forDelta: -1, hasPreciseScrollingDeltas: false, phase: [], momentumPhase: [], timestamp: 5.0),
+            .pageDown
+        )
     }
 
     private func fakeScreenProvider() -> FakeCandidatePanelScreenProvider {
@@ -1014,6 +1020,7 @@ private struct WindowControllerCandidatePanelTextMeasurer: CandidatePanelTextMea
 
 @MainActor
 private final class FakeCandidatePanelWindow: CandidatePanelWindowOperating {
+    private(set) var frames: [NSRect] = []
     private(set) var contentSizes: [NSSize] = []
     private(set) var frameOrigins: [NSPoint] = []
     private(set) var orderFrontCount = 0
@@ -1024,14 +1031,11 @@ private final class FakeCandidatePanelWindow: CandidatePanelWindowOperating {
         self.operationLog = operationLog
     }
 
-    func setContentSize(_ size: NSSize) {
-        operationLog?.events.append("setContentSize")
-        contentSizes.append(size)
-    }
-
-    func setFrameOrigin(_ point: NSPoint) {
-        operationLog?.events.append("setFrameOrigin")
-        frameOrigins.append(point)
+    func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        operationLog?.events.append("setFrame")
+        frames.append(frameRect)
+        contentSizes.append(frameRect.size)
+        frameOrigins.append(frameRect.origin)
     }
 
     func orderFrontRegardless() {

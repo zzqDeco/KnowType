@@ -24,6 +24,24 @@ struct AdvancedDiagnosticsSettingsView: View {
             }
 
             if let status = diagnosticsViewModel.status {
+                if !status.failures.isEmpty {
+                    Section(settingsString("settings.diagnostics.section.failures")) {
+                        ForEach(status.failures, id: \.self) { failure in
+                            Text(failure)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+
+                if !status.warnings.isEmpty {
+                    Section(settingsString("settings.diagnostics.section.warnings")) {
+                        ForEach(status.warnings, id: \.self) { warning in
+                            Text(warning)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+
                 Section(settingsString("settings.diagnostics.section.install")) {
                     ForEach(status.installRows) { row in
                         LabeledContent(row.label, value: row.value)
@@ -95,7 +113,7 @@ struct AdvancedDiagnosticsSettingsView: View {
             }
         }
         .task {
-            await diagnosticsViewModel.refreshIfNeeded()
+            await diagnosticsViewModel.refresh()
         }
     }
 }

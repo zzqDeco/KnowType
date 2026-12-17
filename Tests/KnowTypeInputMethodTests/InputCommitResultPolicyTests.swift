@@ -144,4 +144,25 @@ final class InputCommitResultPolicyTests: XCTestCase {
             )
         )
     }
+
+    func testOptionNumberOnNonFirstPrefixDoesNotCommitPrefixWithoutContinuations() {
+        let suggestion = SuggestionResponse(
+            prefixCandidates: [
+                CorrectionCandidate(text: "你好", source: "rime:0", confidence: 0.95, correctionLevel: .contextual),
+                CorrectionCandidate(text: "拟好", source: "rime:1", confidence: 0.85, correctionLevel: .contextual)
+            ],
+            lockedPrefix: LockedPrefix(text: "你好", rawInput: "nihao", candidateID: "rime:0"),
+            continuationCandidates: [],
+            latencyMs: 5
+        )
+
+        let result = InputSessionCommitPolicy.result(
+            for: .optionNumber(2),
+            rawInput: "nihao",
+            suggestion: suggestion,
+            suggestionRawInput: "nihao",
+            selectedCandidate: .prefixCandidate(index: 1)
+        )
+        XCTAssertEqual(result, .noAction)
+    }
 }

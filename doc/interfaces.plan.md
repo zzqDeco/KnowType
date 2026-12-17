@@ -332,11 +332,11 @@ Settings validation rules:
 - base URL must be HTTP(S) with a host, optional port within `1...65535`, and cannot include userinfo or a fragment;
   query parameters remain accepted for runtime compatibility
 - provider-specific paths are appended via `percentEncodedPath` (deduplicating `/v1`, `/v1beta`, `/api` and preserving `%2F`) before preserved query items; Gemini authenticates via the `x-goog-api-key` header rather than `?key=`
-- timeout must be finite and positive
+- timeout must be finite and positive (within `1...120` seconds; non-finite or `> 120` fails validation, and display clamping avoids trapping on `NaN`/`infinity`)
 - remote OpenAI-compatible profiles require an explicit model ID
 - local OpenAI-compatible profiles may leave model blank for `/v1/models` discovery (SHA-256 cache keys, 300s TTL, invalidated on 404/model-not-found)
 - cloud profiles require a new key or an existing non-empty secret
-- custom HTTP profiles require body template and response path, but may omit the API key
+- custom HTTP profiles require a non-placeholder base URL (rejecting `example.com` and `*.example.com`), body template, and response path, and may omit the API key; custom HTTP header rows reject blank keys with non-empty values, exact or case-insensitive duplicate keys, and CR/LF characters in keys or values
 - custom HTTP placeholders are rendered in one pass over the original template;
   replacement text is never rescanned, and unknown or unclosed placeholders fail
   before a request is sent
@@ -484,7 +484,7 @@ the suggestion currently being published or committed.
 
 Native Rime candidates are treated as whole-prefix candidates over the current raw input.
 
-`InputContext.userSelectionHistory` is a local-only ranking hint and must not be serialized into provider requests. On the production IMK hot path, `InputSelectionHistoryRuntime` keeps recent prefix selections in memory only (avoiding blocking disk reads or flushes on controller init/deactivate/close), while `UserSelectionHistoryStore` / `UserSelectionHistoryPersistence` remain available for standalone storage tests, and provider adapters still receive only `LLMRequest`.
+`InputContext.userSelectionHistory` is a local-only ranking hint and must not be serialized into provider requests. On the production IMK hot path, `InputSelectionHistoryRuntime` keeps recent prefix selections in memory only (the retired `UserSelectionHistoryStore` / `UserSelectionHistoryPersistence` disk store has been removed), and provider adapters still receive only `LLMRequest`.
 
 Rime userdb maintenance is separate from the conversion session. `RimeMaintenanceService.userDBTextSnapshot(schemaID:)` reads an existing `*.userdb.txt` snapshot only; it does not call `sync_user_data` on commit, Space, number selection, paging, or candidate-panel refresh, so userdb locking and disk IO cannot run on the IMK hot path.
 
@@ -725,7 +725,7 @@ geometry.
   the next real input key publishes composition, symbol candidates, commit, or
   passthrough output, so it does not remain mixed into active candidate content.
 - `Option + 1` commits the ready AI recommendation explicitly; when AI is pending, unavailable, disabled, ineligible, or idle, it is consumed without committing legacy continuations.
-- `Option + 2...9` commits legacy continuation rows when they are present.
+- `Option + 2...9` commits legacy continuation rows when they are present (and returns `.noAction` instead of committing the highlighted non-first prefix candidate when absent).
 
 Input attributes are represented by `InputModeState`: text mode, punctuation
 language, and symbol width are separate fields. `InputModeStateMachine` adds
@@ -746,14 +746,16 @@ checks `RimeApi.data_size` and null option pointers so older librime builds fail
 closed rather than reading beyond their API struct.
 
 The local quote fallback reads the preceding document character only on quote
-keys. Whitespace and Unicode opening punctuation choose an opening quote;
-text, digits, and closing punctuation choose a closing quote. Unknown context
-uses session alternation. External delete, focus or selection changes, and mode
+keys (reusing the already-read `selectedRange`). Whitespace and Unicode opening punctuation choose an opening quote;
+text, digits, and closing punctuation choose a closing quote; Unicode other
+punctuation (`.otherPunctuation`) and dash punctuation (`.dashPunctuation`)
+classify as unknown context so `他说："` opens while `“你好。”` closes via
+session alternation. External delete, focus or selection changes, and mode
 generation changes reset alternation. The ASCII-digit-plus-period exception is
 evaluated from the last recorded KnowType insertion before punctuation and width
 conversion and therefore remains `.` without a period-key document read.
 
-Runtime behavior is represented by `InputMethodRuntimePreferences`: legacy input scheme, candidate page size, candidate layout mode, cloud continuation enablement, local fallback continuation preference for legacy paths, continuation length, and continuation count. These preferences use the same shared defaults domain and are read by the input method at startup and new composition boundaries. The Rime-only settings UI no longer exposes the legacy input-scheme picker; production conversion uses the bundled Rime full-pinyin schema. Defaults preserve the current production behavior: six adaptive candidates per page, adaptive horizontal panel layout, cloud continuation enabled, medium continuation length, and six continuation candidates. If an older preference stores nine candidates per page, adaptive layout caps the effective page size at six; vertical-list mode uses the saved page size.
+Runtime behavior is represented by `InputMethodRuntimePreferences`: candidate page size, candidate layout mode, and cloud continuation enablement. Legacy persisted JSON keys and leftover `UserDefaults` keys for the retired input scheme and unwired continuation fields (`localContinuationEnabledWhenNoProvider`, `continuationLengthLevel`, `maxContinuationCandidates`) are ignored on load. These preferences use the same shared defaults domain and are read by the input method at startup and new composition boundaries; Settings reloads both `RuntimePreferencesViewModel` and `InputModePreferencesViewModel` on `UserDefaults.didChangeNotification` and view appearance. The Rime-only settings UI no longer exposes the legacy input-scheme picker or the three retired continuation controls; production conversion uses the bundled Rime full-pinyin schema, and the Privacy tab documents that real-time cloud continuation only blocks high-confidence secrets (not ordinary URLs, emails, paths, code, or Terminal/iTerm/Xcode). Defaults preserve the current production behavior: six adaptive candidates per page, adaptive horizontal panel layout, and cloud continuation enabled. If an older preference stores nine candidates per page, adaptive layout caps the effective page size at six; vertical-list mode uses the saved page size.
 
 ## AI Runtime Contracts
 
@@ -1007,9 +1009,10 @@ and Advanced Diagnostics share one `InstallationDiagnosticsViewModel` that loads
 generation guard). The Input Experience page's Restore Defaults action resets
 only `InputModePreferences` (punctuation and character-width preferences) and
 leaves `InputMethodRuntimePreferences` (AI continuation and candidate settings)
-unchanged. Settings resources resolve through `SettingsLocalization`: default UI
-lookup checks `zh-Hans.lproj` first, then preferred languages, then `en.lproj`.
-Explicit English locale queries still return the English resource path. The
+unchanged. Settings resources resolve through `SettingsLocalization`, which locates a
+`KnowType_KnowTypeSettingsUI.bundle` containing `zh-Hans.lproj` (gating
+`#filePath`/`.build` scanning behind `#if DEBUG && SWIFT_PACKAGE` and omitting
+framework-tree walks). The
 input-method menu also exposes localized AI continuation, log/support folder
 shortcuts, the Rime user folder, and About. The standalone settings app
 target is a developer preview host (`KnowTypePreferencePane` is retired). The

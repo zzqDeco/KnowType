@@ -137,13 +137,9 @@ final class InputLexicalCommitRuntimeTests: XCTestCase {
         XCTAssertEqual(profileManager.snapshotRequests.last?.selectionHistory, ["世界"])
     }
 
-    func testCancelRefreshAndFlushSelectionHistoryForwardToDependencies() {
-        let persistence = LexicalRuntimeSelectionHistoryPersistence(loadedHistory: ["旧"])
+    func testCancelRefreshForwardsToDependency() {
         let profileManager = RecordingLexicalProfileManager()
-        let runtime = makeRuntime(
-            persistence: persistence,
-            profileManager: profileManager
-        )
+        let runtime = makeRuntime(profileManager: profileManager)
 
         _ = runtime.recordSelection(
             context: InputLexicalSelectionContext(
@@ -154,23 +150,18 @@ final class InputLexicalCommitRuntimeTests: XCTestCase {
                 compositionID: 1
             )
         )
-        runtime.flushSelectionHistory()
         runtime.cancelRefresh()
 
-        XCTAssertTrue(persistence.flushCalls.isEmpty)
+        XCTAssertEqual(runtime.recentSelectionHistory, ["新"])
         XCTAssertEqual(profileManager.cancelCount, 1)
     }
 
     private func makeRuntime(
-        persistence: (any InputControllerUserSelectionHistoryPersisting)? = nil,
         profileManager: RecordingLexicalProfileManager,
         maxRecentCommits: Int = InputLexicalCommitRuntime.defaultMaxRecentCommits
     ) -> InputLexicalCommitRuntime {
         InputLexicalCommitRuntime(
-            selectionHistoryRuntime: InputSelectionHistoryRuntime(
-                persistence: persistence,
-                maxEntries: 4
-            ),
+            selectionHistoryRuntime: InputSelectionHistoryRuntime(maxEntries: 4),
             lexicalProfileRuntime: profileManager,
             maxRecentCommits: maxRecentCommits
         )
@@ -228,30 +219,5 @@ private final class RecordingLexicalProfileManager: InputLexicalProfileManaging,
 
     func cancelRefresh() {
         cancelCount += 1
-    }
-}
-
-private final class LexicalRuntimeSelectionHistoryPersistence: InputControllerUserSelectionHistoryPersisting, @unchecked Sendable {
-    private let loadedHistory: [String]
-    private(set) var flushCalls: [[String]] = []
-
-    init(loadedHistory: [String] = []) {
-        self.loadedHistory = loadedHistory
-    }
-
-    func loadHistory(maxEntries: Int) -> [String] {
-        Array(loadedHistory.suffix(maxEntries))
-    }
-
-    func recordSelection(
-        _ text: String,
-        currentHistory: [String],
-        maxEntries: Int
-    ) -> [String] {
-        Array((currentHistory + [text]).suffix(maxEntries))
-    }
-
-    func flushHistory(_ currentHistory: [String], maxEntries: Int) {
-        flushCalls.append(Array(currentHistory.suffix(maxEntries)))
     }
 }

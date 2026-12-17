@@ -24,6 +24,10 @@ public struct ProviderProfilesView: View {
         } detail: {
             settingsDetail(for: selectedSection)
         }
+        .onAppear {
+            runtimePreferencesViewModel.reload()
+            inputModeViewModel.reload()
+        }
     }
 
     @ViewBuilder

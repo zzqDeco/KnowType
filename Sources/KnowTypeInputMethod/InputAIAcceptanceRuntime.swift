@@ -81,6 +81,15 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
             )
             return nil
         }
+        guard !TextProtection.containsSecretLikeContent(context.text) else {
+            diagnosticSink.record(
+                AIRecommendationDiagnosticEvent(
+                    stage: .acceptedFeedbackTrackingCancelled,
+                    reason: "secret_like_text"
+                )
+            )
+            return nil
+        }
         let acceptID = UUID()
         let trackingTarget = Self.acceptedFeedbackTrackingTarget(
             text: context.text,

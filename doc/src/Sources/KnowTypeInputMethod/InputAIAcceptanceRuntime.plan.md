@@ -27,15 +27,21 @@ insertion.
   accepted learning and accepted-feedback tracking.
 - Secret-like committed text or raw input suppresses typing-context events and
   the lexical-commit effect that is later consumed by
-  `InputLexicalCommitRuntime`.
+  `InputLexicalCommitRuntime`; `prepareAcceptedFeedbackTracking` also skips
+  secret-like accepted AI text (`TextProtection.containsSecretLikeContent`,
+  diagnostic reason `secret_like_text`).
 - Accepted-feedback tracking is armed before insertion and verified after the
   delayed post-insert caret check; `generatedContinuationSlice(in:prefix:)`
   splits confirmed prefix vs generated suffix using Unicode-safe `String.Index`
   ranges and `utf16.distance`. `AIAcceptedFeedbackTracker` performs lock-first
-  eligibility checks, resolves replacement commits against `markedRange` via
-  `NSRange.safeInsertionStartLocation`, flushes and clears stranded paused spans
-  when commits fall outside the tracked span, and guards atomic `cancel`/flush
-  transitions with a monotonic `flushGeneration`.
+  eligibility checks, enforces `ttlSeconds` in `observeVerifiedReplacementCommit`,
+  stores `initialTrackedLengthUTF16` so `deletedRatio`'s denominator does not
+  shrink across `delete_idle` flushes, flushes any pending prior span outside
+  the lock in `armAcceptedSpan`, resolves replacement commits against
+  `markedRange` via `NSRange.safeInsertionStartLocation`, flushes and clears
+  stranded paused spans when commits fall outside the tracked span (and on Esc
+  reset without commit via `InputControllerCoordinator`), and guards atomic
+  `cancel`/flush transitions with a monotonic `flushGeneration`.
 - External Delete events are recorded only when AI context recording is
   available, AI recommendations are possible, and cloud continuation is enabled.
 

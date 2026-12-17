@@ -20,9 +20,13 @@ the standalone settings app and IMK preferences window.
 - `KnowTypeSettingsRootView(viewModel:runtimePreferencesViewModel:inputModeViewModel:)`
   passes caller-owned ViewModels directly to `ProviderProfilesView` as
   `@ObservedObject` without wrapping injected instances in `@StateObject`.
-- If default `FileProviderProfileStore` initialization fails, a fallback
-  `FailingProviderProfileStore` puts `ProviderProfilesViewModel` into
-  `isPersistenceBlocked` with explicit recovery UI.
+- `makeProviderProfilesViewModel()` wraps `FileProviderProfileStore.defaultStore()`
+  in a lazy, retryable `RetryableDefaultProviderProfileStore` so transient
+  initialization failures put `ProviderProfilesViewModel` into
+  `isPersistenceBlocked` without permanently trapping it; subsequent
+  `reloadProfiles()` and `resetToDefaultProfiles()` calls re-attempt creating
+  the default file store (with `KeychainSecretStore` when `Security` is
+  available).
 
 ## Tests
 

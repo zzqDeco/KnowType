@@ -16,7 +16,6 @@ class InputControllerCoordinatorTestCase: XCTestCase {}
 extension InputControllerCoordinatorTestCase {
     func makeCoordinator(
         client: FakeInputControllerClient,
-        persistence: FakeUserSelectionHistoryPersistence = FakeUserSelectionHistoryPersistence(),
         provider: (any LLMProvider)? = nil,
         aiRecommendationProvider: (any AIRecommendationProviding)? = nil,
         aiRecommendationProviderAvailability: (any AIRecommendationProviderAvailabilitySnapshotting)? = nil,
@@ -40,8 +39,7 @@ extension InputControllerCoordinatorTestCase {
         asyncSuggestionDelayNanoseconds: UInt64 = 0
     ) -> (
         InputControllerCoordinator,
-        FakeInputControllerHost,
-        FakeUserSelectionHistoryPersistence
+        FakeInputControllerHost
     ) {
         let host = FakeInputControllerHost()
         host.currentClientValue = client
@@ -54,7 +52,6 @@ extension InputControllerCoordinatorTestCase {
             runtimePreferenceStore: runtimePreferenceStore ?? FixedInputMethodRuntimePreferenceStore(preferences: runtimePreferences),
             initialRuntimePreferences: runtimePreferences,
             initialAppBundleID: client.bundleIdentifier,
-            userSelectionHistoryPersistence: persistence,
             aiRecommendationProvider: aiRecommendationProvider,
             aiRecommendationProviderAvailability: aiRecommendationProviderAvailability,
             aiContextEventRecorder: aiContextEventRecorder,
@@ -77,7 +74,7 @@ extension InputControllerCoordinatorTestCase {
             enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh,
             asyncSuggestionDelayNanoseconds: asyncSuggestionDelayNanoseconds
         )
-        return (coordinator, host, persistence)
+        return (coordinator, host)
     }
 
     @MainActor
@@ -1744,27 +1741,6 @@ struct Batch3ScriptedNativeEngine: KnowTypeConversionEngine {
     }
 }
 
-final class FakeUserSelectionHistoryPersistence: InputControllerUserSelectionHistoryPersisting, @unchecked Sendable {
-    private(set) var flushCalls: [[String]] = []
-    private(set) var recordedSelections: [String] = []
-
-    func loadHistory(maxEntries: Int) -> [String] {
-        []
-    }
-
-    func recordSelection(
-        _ text: String,
-        currentHistory: [String],
-        maxEntries: Int
-    ) -> [String] {
-        recordedSelections.append(text)
-        return Array((currentHistory + [text]).suffix(maxEntries))
-    }
-
-    func flushHistory(_ currentHistory: [String], maxEntries: Int) {
-        flushCalls.append(Array(currentHistory.suffix(maxEntries)))
-    }
-}
 
 actor CountingRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
     private var count = 0

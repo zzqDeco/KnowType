@@ -12,9 +12,9 @@ The view uses top-level native sidebar sections:
 - Overview: installation/runtime status summary, quick toggles, and Rime user data directory shortcut.
 - Input: MVP composition behavior, punctuation defaults, symbol width, and Rime commit behavior.
 - Candidates: candidate page size, panel layout preference, ordering, and shortcut behavior.
-- AI: continuation controls, provider profile editor, and connection test backed by `ProviderProfilesViewModel`.
-- Privacy: current cloud/local continuation status, Level 0 local-only reminders, and technical-token preservation notes.
-- Advanced: local diagnostics snapshot, accepted-learning controls, and troubleshooting guidance.
+- AI: cloud continuation toggle, provider profile editor (with validated custom HTTP headers synced via `draftSyncRevision`), and connection test backed by `ProviderProfilesViewModel`.
+- Privacy: current cloud/local continuation status, cloud-filtering copy stating real-time cloud continuation only blocks high-confidence secrets (not ordinary URLs, emails, paths, code, or Terminal/iTerm/Xcode), and technical-token preservation notes.
+- Advanced: local diagnostics snapshot (requiring `bundle.exists && bundle.executableExists && failures.isEmpty` for `.installed`, surfacing `failures`/`warnings`, and refreshing on tab appear), accepted-learning summary, and troubleshooting guidance.
 
 ## Provider Secrets
 

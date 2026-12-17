@@ -233,12 +233,15 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
             return processUnavailable(key, engineName: "rime-raw-bypass")
         }
 
-        let nativeSession = ensureNativeSession(for: key)
-        guard let nativeSession else {
+        guard let (nativeSession, replayedCommitText) = ensureNativeSession(for: key) else {
             return processUnavailable(key)
         }
 
         var result = nativeSession.process(key)
+        if !replayedCommitText.isEmpty {
+            result.commitText = replayedCommitText + (result.commitText ?? "")
+            result.handled = true
+        }
         nativeRawInputMirror = NativeRawInputMirrorPolicy.updatedMirror(
             current: nativeRawInputMirror,
             key: key,
@@ -253,9 +256,9 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         return result
     }
 
-    private mutating func ensureNativeSession(for key: ConversionEngineKey) -> NativeRimeSession? {
+    private mutating func ensureNativeSession(for key: ConversionEngineKey) -> (session: NativeRimeSession, replayedCommitText: String)? {
         if let nativeSession {
-            return nativeSession
+            return (nativeSession, "")
         }
         guard !nativeSessionCreationFailedUntilReset,
               let nativeConfiguration else {
@@ -271,6 +274,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         )
         let success: Bool
         let details: String
+        var replayedCommitText = ""
         switch creationResult {
         case .created(let session):
             nativeSessionCreationFailedUntilReset = false
@@ -278,12 +282,14 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
             nativeSession = session
             appliedNativeInputModeSnapshot = nil
             synchronizeNativeInputModeIfNeeded()
-            replayNativeRawInputMirrorIfNeeded(into: session)
+            replayedCommitText = replayNativeRawInputMirrorIfNeeded(into: session)
             if var replayedSnapshot = nativeSession?.snapshot() {
                 if !replayedSnapshot.rawInput.isEmpty {
                     nativeRawInputMirror = replayedSnapshot.rawInput
                 } else if replayedSnapshot.hasComposition, !nativeRawInputMirror.isEmpty {
                     replayedSnapshot.rawInput = nativeRawInputMirror
+                } else if !replayedSnapshot.hasComposition {
+                    nativeRawInputMirror = ""
                 }
                 currentSnapshot = replayedSnapshot
             }
@@ -304,10 +310,10 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
             elapsed: Date().timeIntervalSince(startedAt),
             details: details
         )
-        guard success else {
+        guard success, let nativeSession else {
             return nil
         }
-        return nativeSession
+        return (nativeSession, replayedCommitText)
     }
 
     private mutating func synchronizeNativeInputModeIfNeeded() {
@@ -342,13 +348,27 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         }
     }
 
-    private mutating func replayNativeRawInputMirrorIfNeeded(into nativeSession: NativeRimeSession) {
-        guard !nativeRawInputMirror.isEmpty else {
-            return
+    private mutating func replayNativeRawInputMirrorIfNeeded(into nativeSession: NativeRimeSession) -> String {
+        Self.replayRawInputMirror(nativeRawInputMirror) { scalarText in
+            nativeSession.process(.text(scalarText))
         }
-        for scalar in nativeRawInputMirror.unicodeScalars where Self.isPrintableASCIIScalar(scalar) {
-            _ = nativeSession.process(.text(String(scalar)))
+    }
+
+    static func replayRawInputMirror(
+        _ rawInputMirror: String,
+        processText: (String) -> ConversionEngineResult
+    ) -> String {
+        guard !rawInputMirror.isEmpty else {
+            return ""
         }
+        var accumulatedCommit = ""
+        for scalar in rawInputMirror.unicodeScalars where Self.isPrintableASCIIScalar(scalar) {
+            let result = processText(String(scalar))
+            if let commitText = result.commitText, !commitText.isEmpty {
+                accumulatedCommit += commitText
+            }
+        }
+        return accumulatedCommit
     }
 
     private static func isPrintableASCIIScalar(_ scalar: UnicodeScalar) -> Bool {
@@ -588,12 +608,12 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
         }
 
         let supportDirectory = applicationSupportDirectory(environment: environment, fileManager: fileManager)
-        let userDataURL = environment["KNOWTYPE_RIME_USER_DATA_DIR"].map {
-            environmentFileURL(path: $0, isDirectory: true)
+        let userDataURL = environment["KNOWTYPE_RIME_USER_DATA_DIR"].flatMap {
+            $0.isEmpty ? nil : environmentFileURL(path: $0, isDirectory: true)
         }
             ?? supportDirectory.appendingPathComponent("Rime", isDirectory: true)
-        let logURL = environment["KNOWTYPE_RIME_LOG_DIR"].map {
-            environmentFileURL(path: $0, isDirectory: true)
+        let logURL = environment["KNOWTYPE_RIME_LOG_DIR"].flatMap {
+            $0.isEmpty ? nil : environmentFileURL(path: $0, isDirectory: true)
         }
             ?? fileManager.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Logs/KnowType/Rime", isDirectory: true)
@@ -947,13 +967,6 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             return fastResult
         }
 
-        do {
-            try fileManager.createDirectory(at: configuration.userDataURL, withIntermediateDirectories: true)
-            try fileManager.createDirectory(at: configuration.logURL, withIntermediateDirectories: true)
-        } catch {
-            return .failed
-        }
-
         switch acquireCreationSlot(
             lockMode,
             configuration: configuration,
@@ -984,6 +997,13 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             )
             replacedPrewarmedBox?.destroyIfUnclaimed()
             discardedPrewarmedBox?.destroyIfUnclaimed()
+        }
+
+        do {
+            try fileManager.createDirectory(at: configuration.userDataURL, withIntermediateDirectories: true)
+            try fileManager.createDirectory(at: configuration.logURL, withIntermediateDirectories: true)
+        } catch {
+            return .failed
         }
 
         let (factoryOverride, destroyerOverride) = currentSessionPointerHooks()
@@ -1134,7 +1154,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             }
         }
         creationState.activeCreationMode = nil
-        if mode == .blocking {
+        if mode == .blocking || mode == .speculative {
             creationState.foregroundCreationRequested = false
         }
         creationState.condition.broadcast()
@@ -1185,37 +1205,55 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         let rawInput = context.pointee.raw_input.map { String(cString: $0) } ?? ""
         let preedit = context.pointee.preedit.map { String(cString: $0) } ?? ""
         let candidateCount = Int(context.pointee.candidate_count)
-        var candidates: [ConversionEngineCandidate] = []
-        if let candidatePointer = context.pointee.candidates {
+        let rawHighlightedIndex = Int(context.pointee.highlighted_candidate_index)
+        var rawCandidates: [(text: String, comment: String?, nativeIndex: Int)] = []
+        if let candidatePointer = context.pointee.candidates, candidateCount > 0 {
+            rawCandidates.reserveCapacity(candidateCount)
             for index in 0..<candidateCount {
                 let candidate = candidatePointer[index]
                 let text = candidate.text.map { String(cString: $0) } ?? ""
-                guard !text.isEmpty else {
-                    continue
-                }
                 let comment = candidate.comment.map { String(cString: $0) }
-                let nativeIndex = Int(candidate.index)
-                candidates.append(
-                    ConversionEngineCandidate(
-                        text: text,
-                        comment: comment?.isEmpty == true ? nil : comment,
-                        index: nativeIndex >= 0 ? nativeIndex : index,
-                        confidence: 1 - Double(index) * 0.01,
-                        source: "rime-native"
-                    )
-                )
+                rawCandidates.append((text: text, comment: comment, nativeIndex: Int(candidate.index)))
             }
         }
+        let mapped = Self.mapSnapshotCandidates(rawCandidates, rawHighlightedIndex: rawHighlightedIndex)
         return ConversionEngineSnapshot(
             rawInput: rawInput,
             preedit: preedit,
-            candidates: candidates,
-            highlightedIndex: Int(context.pointee.highlighted_candidate_index),
+            candidates: mapped.candidates,
+            highlightedIndex: mapped.highlightedIndex,
             pageSize: Int(context.pointee.page_size),
             pageNumber: Int(context.pointee.page_no),
             isLastPage: context.pointee.is_last_page,
             engineName: "rime-native"
         )
+    }
+
+    static func mapSnapshotCandidates(
+        _ rawCandidates: [(text: String, comment: String?, nativeIndex: Int)],
+        rawHighlightedIndex: Int
+    ) -> (candidates: [ConversionEngineCandidate], highlightedIndex: Int) {
+        var candidates: [ConversionEngineCandidate] = []
+        var mappedHighlightedIndex: Int?
+        for (index, candidate) in rawCandidates.enumerated() {
+            guard !candidate.text.isEmpty else {
+                continue
+            }
+            let resolvedNativeIndex = candidate.nativeIndex >= 0 ? candidate.nativeIndex : index
+            if index == rawHighlightedIndex || resolvedNativeIndex == rawHighlightedIndex {
+                mappedHighlightedIndex = mappedHighlightedIndex ?? candidates.count
+            }
+            candidates.append(
+                ConversionEngineCandidate(
+                    text: candidate.text,
+                    comment: candidate.comment?.isEmpty == true ? nil : candidate.comment,
+                    index: resolvedNativeIndex,
+                    confidence: 1 - Double(index) * 0.01,
+                    source: "rime-native"
+                )
+            )
+        }
+        return (candidates, mappedHighlightedIndex ?? 0)
     }
 
     func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
@@ -1345,7 +1383,17 @@ public enum RimeUserDBTextSnapshotProviderError: Error, Equatable {
     case snapshotNotFound(schemaID: String)
 }
 
-public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
+enum RimeUserDBSnapshotLocation: Sendable, Equatable {
+    case unsupported
+    case notFound
+    case found(URL)
+}
+
+protocol RimeUserDBTextSnapshotLocating: Sendable {
+    func locateUserDBTextSnapshot(schemaID: String) async -> RimeUserDBSnapshotLocation
+}
+
+public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding, RimeUserDBTextSnapshotLocating {
     private let configuration: NativeRimeConfiguration?
     private let fileManager: FileManager
     private let locator: RimeUserDBSnapshotLocator
@@ -1370,6 +1418,30 @@ public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
         self.fileManager = fileManager
         self.locator = RimeUserDBSnapshotLocator(fileManager: fileManager)
         self.customSessionFactory = sessionFactory
+    }
+
+    func locateUserDBTextSnapshot(schemaID: String) async -> RimeUserDBSnapshotLocation {
+        guard customSessionFactory == nil else {
+            return .unsupported
+        }
+        guard let configuration else {
+            return .notFound
+        }
+        let userDataDirectory = configuration.userDataURL
+        let syncDirectory = locator.syncDirectory(in: userDataDirectory)
+        let roots = snapshotSearchRoots(
+            syncDirectory: syncDirectory,
+            userDataDirectory: userDataDirectory
+        )
+        let userDictionaryName = locator.userDictionaryName(
+            schemaID: schemaID,
+            userDataDirectory: userDataDirectory,
+            sharedDataDirectory: configuration.sharedDataURL
+        ) ?? schemaID
+        guard let url = locator.findUserDBTextSnapshot(userDBName: userDictionaryName, roots: roots) else {
+            return .notFound
+        }
+        return .found(url)
     }
 
     public func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
@@ -1479,25 +1551,53 @@ struct RimeUserDBSnapshotLocator: @unchecked Sendable {
 
     func findUserDBTextSnapshot(userDBName: String, roots: [URL]) -> URL? {
         let filename = "\(userDBName).userdb.txt"
-        var candidates: [SnapshotCandidate] = []
-        var seen = Set<String>()
+        var visitedRoots = Set<String>()
         for (rootIndex, root) in roots.enumerated() {
-            let direct = root.appendingPathComponent(filename, isDirectory: false)
-            if fileManager.fileExists(atPath: direct.path) {
-                appendCandidate(direct, rootIndex: rootIndex, isDirect: true, candidates: &candidates, seen: &seen)
+            let standardizedRoot = root.standardizedFileURL
+            let resolvedRootPath = standardizedRoot.resolvingSymlinksInPath().path
+            guard visitedRoots.insert(resolvedRootPath).inserted else {
+                continue
             }
+            let direct = standardizedRoot.appendingPathComponent(filename, isDirectory: false)
+            if (try? direct.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                return direct
+            }
+            var candidates: [SnapshotCandidate] = []
+            var seen = Set<String>()
             guard let enumerator = fileManager.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.isRegularFileKey],
+                at: standardizedRoot,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
             ) else {
                 continue
             }
-            for case let url as URL in enumerator where url.lastPathComponent == filename {
-                appendCandidate(url, rootIndex: rootIndex, isDirect: false, candidates: &candidates, seen: &seen)
+            for case let url as URL in enumerator {
+                let resourceValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .contentModificationDateKey])
+                if resourceValues?.isDirectory == true {
+                    let resolvedDirPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+                    if visitedRoots.contains(resolvedDirPath) {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                guard url.lastPathComponent == filename,
+                      resourceValues?.isRegularFile == true else {
+                    continue
+                }
+                appendCandidate(
+                    url,
+                    rootIndex: rootIndex,
+                    isDirect: false,
+                    modifiedAt: resourceValues?.contentModificationDate,
+                    candidates: &candidates,
+                    seen: &seen
+                )
+            }
+            if let best = candidates.min() {
+                return best.url
             }
         }
-        return candidates.sorted().first?.url
+        return nil
     }
 
     func installationID(in userDataDirectory: URL) -> String? {
@@ -1680,6 +1780,7 @@ struct RimeUserDBSnapshotLocator: @unchecked Sendable {
         _ url: URL,
         rootIndex: Int,
         isDirect: Bool,
+        modifiedAt: Date?,
         candidates: inout [SnapshotCandidate],
         seen: inout Set<String>
     ) {
@@ -1688,14 +1789,15 @@ struct RimeUserDBSnapshotLocator: @unchecked Sendable {
             return
         }
         seen.insert(standardizedURL.path)
-        let modifiedAt = (try? standardizedURL.resourceValues(forKeys: [.contentModificationDateKey]))
-            .flatMap(\.contentModificationDate)
+        let resolvedModifiedAt = modifiedAt
+            ?? (try? standardizedURL.resourceValues(forKeys: [.contentModificationDateKey]))
+                .flatMap(\.contentModificationDate)
         candidates.append(
             SnapshotCandidate(
                 url: standardizedURL,
                 rootIndex: rootIndex,
                 isDirect: isDirect,
-                modifiedAt: modifiedAt
+                modifiedAt: resolvedModifiedAt
             )
         )
     }

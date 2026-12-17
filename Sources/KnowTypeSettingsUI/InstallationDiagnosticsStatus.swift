@@ -80,6 +80,8 @@ enum InstallationBundleStatus: Equatable, Sendable {
 
 struct InstallationDiagnosticsStatus: Equatable, Sendable {
     var bundleStatus: InstallationBundleStatus
+    var failures: [String]
+    var warnings: [String]
     var installRows: [SettingsKeyValuePresentation]
     var runtimeRows: [SettingsKeyValuePresentation]
     var aiRows: [SettingsKeyValuePresentation]
@@ -108,11 +110,16 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         snapshot: InstallationDiagnosticsSnapshot,
         runtimePreferences: InputMethodRuntimePreferences
     ) {
-        if let versionBuild = snapshot.bundle.versionBuild {
+        if snapshot.bundle.exists,
+           snapshot.bundle.executableExists,
+           snapshot.failures.isEmpty,
+           let versionBuild = snapshot.bundle.versionBuild {
             bundleStatus = .installed(version: versionBuild)
         } else {
             bundleStatus = .missing
         }
+        failures = snapshot.failures
+        warnings = snapshot.warnings
 
         let installState = snapshot.install.state
         installRows = [
@@ -127,6 +134,7 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
         runtimeRows = [
             Self.row("settings.diagnostics.runtime.bundle", Self.exists(snapshot.bundle.exists)),
+            Self.row("settings.diagnostics.runtime.executable", Self.exists(snapshot.bundle.executableExists)),
             Self.row("settings.diagnostics.runtime.rimeDylib", Self.exists(snapshot.rime.dylibExists)),
             Self.row("settings.diagnostics.runtime.rimeData", Self.exists(snapshot.rime.dataExists)),
             Self.row("settings.diagnostics.runtime.rimeUserData", snapshot.rime.userDataPath)
@@ -134,7 +142,6 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
 
         aiRows = [
             Self.row("settings.diagnostics.ai.cloud", runtimePreferences.cloudContinuationEnabled ? Self.enabled() : Self.disabled()),
-            Self.row("settings.diagnostics.ai.localFallback", runtimePreferences.localContinuationEnabledWhenNoProvider ? Self.enabled() : Self.disabled()),
             Self.row("settings.diagnostics.ai.provider", snapshot.ai.defaultProfile?.formattedSummary ?? Self.missing()),
             Self.row("settings.diagnostics.ai.storage", Self.providerStorageDisplay(snapshot.ai.storageState))
         ]

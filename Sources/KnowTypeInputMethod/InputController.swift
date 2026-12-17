@@ -97,7 +97,6 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
             runtimePreferenceStore: runtimePreferenceStore,
             initialRuntimePreferences: runtimePreferences,
             initialAppBundleID: initialClient?.bundleIdentifier,
-            userSelectionHistoryPersistence: nil,
             aiRecommendationProvider: aiRecommendationRuntime,
             aiRecommendationProviderAvailability: aiProviderAvailability,
             aiContextEventRecorder: aiContextEventRecorder,
@@ -267,7 +266,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         return InputKeyStroke(
             text: characters,
             keyCode: Int(event.keyCode),
-            modifiers: modifierSet(from: Int(event.modifierFlags.rawValue)),
+            modifiers: modifierSet(from: event.modifierFlags),
             eventKind: eventKind
         )
     }
@@ -351,7 +350,10 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
     }
 
     private static func modifierSet(from flags: Int) -> Set<InputModifier> {
-        let eventFlags = NSEvent.ModifierFlags(rawValue: UInt(flags))
+        modifierSet(from: NSEvent.ModifierFlags(rawValue: UInt(bitPattern: flags)))
+    }
+
+    private static func modifierSet(from eventFlags: NSEvent.ModifierFlags) -> Set<InputModifier> {
         var modifiers: Set<InputModifier> = []
         if eventFlags.contains(.shift) {
             modifiers.insert(.shift)

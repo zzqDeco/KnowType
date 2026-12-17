@@ -410,6 +410,110 @@ final class AIAcceptedFeedbackTrackerTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(store.allRecords().count, 1)
     }
+
+    func testFeedbackTrackerRespectsTTLKeepsInitialDenominatorAndFlushesSupersededSpan() async throws {
+        let store = AIAcceptedFeedbackStore.inMemory()
+        let clock = LockedTestClock(Date(timeIntervalSince1970: 1_000))
+        let tracker = AIAcceptedFeedbackTracker(
+            recorder: store,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            ttlSeconds: 10,
+            debounceNanoseconds: 20_000_000,
+            now: { clock.now }
+        )
+        let client = FeedbackTrackerClient(selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(
+            tracker.armAcceptedSpan(
+                acceptID: UUID(),
+                acceptedText: "一二三四",
+                schemaID: "pinyin_simp",
+                appBundleID: "com.apple.TextEdit",
+                provider: "p",
+                contextVersion: "c",
+                client: client
+            )
+        )
+        client.selectedRangeValue = NSRange(location: 4, length: 0)
+        tracker.verifyPostInsertCaret(client: client)
+        func waitForRecords(_ expected: Int) async -> [AIAcceptedFeedbackRecord] {
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                let current = store.allRecords()
+                if current.count >= expected {
+                    return current
+                }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return store.allRecords()
+        }
+
+        XCTAssertTrue(tracker.observeDeleteBackward(client: client))
+        let firstRecords = await waitForRecords(1)
+        XCTAssertEqual(firstRecords.count, 1)
+        XCTAssertEqual(try XCTUnwrap(firstRecords.first).deletedRatio, 0.25, accuracy: 0.001)
+
+        // Second delete uses initial tracked length (4), not shrunk length (3).
+        client.selectedRangeValue = NSRange(location: 3, length: 0)
+        XCTAssertTrue(tracker.observeDeleteBackward(client: client))
+        clock.advance(by: 20)
+        tracker.observeVerifiedReplacementCommit("替代", client: client)
+        let recordsAfterExpiry = await waitForRecords(2)
+        XCTAssertEqual(recordsAfterExpiry.count, 2)
+        let secondRecord = try XCTUnwrap(recordsAfterExpiry.dropFirst().first)
+        XCTAssertNil(secondRecord.replacementText)
+        XCTAssertEqual(secondRecord.deletedRatio, 0.25, accuracy: 0.001)
+
+        // Arming a new span flushes a pending prior span without dropping it.
+        client.selectedRangeValue = NSRange(location: 0, length: 0)
+        XCTAssertTrue(
+            tracker.armAcceptedSpan(
+                acceptID: UUID(),
+                acceptedText: "甲乙丙丁",
+                schemaID: "pinyin_simp",
+                appBundleID: "com.apple.TextEdit",
+                provider: "p",
+                contextVersion: "c",
+                client: client
+            )
+        )
+        client.selectedRangeValue = NSRange(location: 4, length: 0)
+        tracker.verifyPostInsertCaret(client: client)
+        XCTAssertTrue(tracker.observeDeleteBackward(client: client))
+        XCTAssertTrue(
+            tracker.armAcceptedSpan(
+                acceptID: UUID(),
+                acceptedText: "新的一句",
+                schemaID: "pinyin_simp",
+                appBundleID: "com.apple.TextEdit",
+                provider: "p",
+                contextVersion: "c",
+                client: client
+            )
+        )
+        let finalRecords = await waitForRecords(3)
+        XCTAssertEqual(finalRecords.count, 3)
+    }
+}
+
+private final class LockedTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+
+    init(_ initial: Date) {
+        current = initial
+    }
+
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func advance(by seconds: TimeInterval) {
+        lock.lock()
+        current = current.addingTimeInterval(seconds)
+        lock.unlock()
+    }
 }
 
 private final class FeedbackTrackerClient: InputControllerClient, @unchecked Sendable {

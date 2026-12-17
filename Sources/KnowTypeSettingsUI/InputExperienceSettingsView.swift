@@ -114,19 +114,20 @@ struct PrivacySettingsView: View {
                         ? settingsString("settings.privacy.providerCalls.enabled")
                         : settingsString("settings.privacy.providerCalls.disabled")
                 )
-                LabeledContent(
-                    settingsString("settings.privacy.localFallback"),
-                    value: runtimePreferencesViewModel.preferences.localContinuationEnabledWhenNoProvider
-                        ? settingsString("settings.privacy.localFallback.enabled")
-                        : settingsString("settings.privacy.localFallback.disabled")
-                )
             }
 
-            Section(settingsString("settings.privacy.section.level0")) {
-                LabeledContent(settingsString("settings.privacy.urlEmail"), value: settingsString("settings.privacy.localOnly"))
-                LabeledContent(settingsString("settings.privacy.pathCommand"), value: settingsString("settings.privacy.localOnly"))
-                LabeledContent(settingsString("settings.privacy.codeInput"), value: settingsString("settings.privacy.localOnly"))
-                LabeledContent("Terminal, iTerm, Xcode", value: settingsString("settings.privacy.localOnly"))
+            Section(settingsString("settings.privacy.section.cloudFiltering")) {
+                LabeledContent(
+                    settingsString("settings.privacy.secrets"),
+                    value: settingsString("settings.privacy.localOnly")
+                )
+                LabeledContent(
+                    settingsString("settings.privacy.ordinaryContext"),
+                    value: settingsString("settings.privacy.allowedWhenEnabled")
+                )
+                Text(settingsString("settings.privacy.cloudFiltering.note"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Section(settingsString("settings.privacy.section.technicalTokens")) {

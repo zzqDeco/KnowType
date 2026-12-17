@@ -194,8 +194,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             homeDirectoryURL: home,
             inputMethodBundleURL: bundle,
             runtimePreferences: InputMethodRuntimePreferences(
-                cloudContinuationEnabled: true,
-                localContinuationEnabledWhenNoProvider: false
+                cloudContinuationEnabled: true
             )
         )
 
@@ -206,7 +205,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(value("Manifest", in: status.installRows), "digest123")
         XCTAssertEqual(value("Rime dylib", in: status.runtimeRows), "存在")
         XCTAssertEqual(value("云端续写", in: status.aiRows), "已启用")
-        XCTAssertEqual(value("本地 fallback", in: status.aiRows), "已关闭")
+        XCTAssertFalse(status.aiRows.contains { $0.label == "本地 fallback" })
         XCTAssertTrue(value("默认 provider", in: status.aiRows).contains("gpt-5.3-codex-spark"))
         XCTAssertEqual(value("配置存储", in: status.aiRows), "当前")
         XCTAssertNotEqual(value("ENV.md", in: status.userDataRows), "缺失")
@@ -480,7 +479,26 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(finalState.1, [true, true])
     }
 
-    private func makeBundle(at url: URL, version: String, build: String) throws {
+    func testBundleWithoutExecutableIsReportedAsMissingWithFailures() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-missing-exec-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = root.appendingPathComponent("Input Methods/KnowType.app", isDirectory: true)
+        try makeBundle(at: bundle, version: "0.2.0", build: "1", includeExecutable: false)
+
+        let status = InstallationDiagnosticsStatus(
+            applicationSupportURL: root.appendingPathComponent("Support/KnowType", isDirectory: true),
+            homeDirectoryURL: root,
+            inputMethodBundleURL: bundle,
+            runtimePreferences: .standard
+        )
+
+        XCTAssertEqual(status.bundleStatus, .missing)
+        XCTAssertEqual(value("主程序可执行文件", in: status.runtimeRows), "缺失")
+        XCTAssertFalse(status.failures.isEmpty)
+    }
+
+    private func makeBundle(at url: URL, version: String, build: String, includeExecutable: Bool = true) throws {
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(
             at: contents.appendingPathComponent("Frameworks", isDirectory: true),
@@ -490,6 +508,13 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             at: contents.appendingPathComponent("Resources/rime-data", isDirectory: true),
             withIntermediateDirectories: true
         )
+        if includeExecutable {
+            let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
+            try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+            let executable = macOS.appendingPathComponent("KnowTypeInputMethodApp")
+            try Data("#!/bin/sh\n".utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        }
         try Data().write(to: contents.appendingPathComponent("Frameworks/librime.1.dylib"))
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",

@@ -1069,6 +1069,117 @@ final class RimeConversionEngineTests: XCTestCase {
         }
         XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
     }
+
+    func testReplayRawInputMirrorAccumulatesCommitTexts() {
+        var seen = ""
+        let committed = RimeConversionEngine.replayRawInputMirror("ni1hao") { scalar in
+            seen += scalar
+            if seen == "ni1" {
+                seen = ""
+                return ConversionEngineResult(handled: true, commitText: "你", snapshot: ConversionEngineSnapshot())
+            }
+            return ConversionEngineResult(handled: true, snapshot: ConversionEngineSnapshot())
+        }
+        XCTAssertEqual(committed, "你")
+        XCTAssertEqual(seen, "hao")
+    }
+
+    func testMapSnapshotCandidatesRemapsHighlightedIndexWhenEmptySkipped() {
+        let mapped = NativeRimeSession.mapSnapshotCandidates(
+            [
+                (text: "", comment: nil, nativeIndex: 0),
+                (text: "你", comment: nil, nativeIndex: 1),
+                (text: "", comment: nil, nativeIndex: 2),
+                (text: "拟", comment: "c", nativeIndex: 3)
+            ],
+            rawHighlightedIndex: 3
+        )
+        XCTAssertEqual(mapped.candidates.map(\.text), ["你", "拟"])
+        XCTAssertEqual(mapped.candidates.map(\.index), [1, 3])
+        XCTAssertEqual(mapped.highlightedIndex, 1)
+    }
+
+    func testEmptyUserDataAndLogDirEnvVarsFallBackToDefaults() throws {
+        let root = temporaryDirectory(name: "rime-empty-env")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lib = root.appendingPathComponent("librime.dylib")
+        let shared = root.appendingPathComponent("share", isDirectory: true)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        try Data().write(to: lib)
+
+        let config = try XCTUnwrap(NativeRimeConfiguration.defaultConfiguration(environment: [
+            "KNOWTYPE_RIME_LIBRARY_PATH": lib.path,
+            "KNOWTYPE_RIME_SHARED_DATA_DIR": shared.path,
+            "KNOWTYPE_RIME_USER_DATA_DIR": "",
+            "KNOWTYPE_RIME_LOG_DIR": ""
+        ]))
+        XCTAssertTrue(config.userDataURL.path.hasSuffix("/KnowType/Rime"))
+        XCTAssertTrue(config.logURL.path.hasSuffix("/Library/Logs/KnowType/Rime"))
+    }
+
+    func testUserDBSnapshotLocatorSkipsDirectoryAndReturnsDirectRegularFile() throws {
+        let root = temporaryDirectory(name: "rime-locator-dir")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let firstRoot = root.appendingPathComponent("first", isDirectory: true)
+        let secondRoot = root.appendingPathComponent("second", isDirectory: true)
+        let fakeDir = firstRoot.appendingPathComponent("pinyin_simp.userdb.txt", isDirectory: true)
+        let realFile = secondRoot.appendingPathComponent("pinyin_simp.userdb.txt", isDirectory: false)
+        try FileManager.default.createDirectory(at: fakeDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secondRoot, withIntermediateDirectories: true)
+        try Data("test".utf8).write(to: realFile)
+
+        let locator = RimeUserDBSnapshotLocator(fileManager: .default)
+        XCTAssertEqual(
+            locator.findUserDBTextSnapshot(userDBName: "pinyin_simp", roots: [firstRoot, secondRoot])?.standardizedFileURL,
+            realFile.standardizedFileURL
+        )
+    }
+
+    func testSpeculativePrewarmClearsForegroundRequestFlagAfterCompletion() throws {
+        let root = temporaryDirectory(name: "rime-prewarm-flag")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configA = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("a.dylib"),
+            sharedDataURL: root.appendingPathComponent("shareA", isDirectory: true),
+            userDataURL: root.appendingPathComponent("userA", isDirectory: true),
+            logURL: root.appendingPathComponent("logsA", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let configB = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("b.dylib"),
+            sharedDataURL: root.appendingPathComponent("shareB", isDirectory: true),
+            userDataURL: root.appendingPathComponent("userB", isDirectory: true),
+            logURL: root.appendingPathComponent("logsB", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { config in
+                if config == configA {
+                    entered.signal()
+                    release.wait()
+                    return OpaquePointer(bitPattern: 101)
+                }
+                return OpaquePointer(bitPattern: 102)
+            },
+            destroy: { _ in }
+        ) {
+            DispatchQueue.global(qos: .utility).async {
+                _ = NativeRimeSession.prewarm(configuration: configA)
+                finished.signal()
+            }
+            XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+            var engine = RimeConversionEngine(configuration: configB)
+            _ = engine.process(.text("a"))
+            release.signal()
+            XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
+
+            // Subsequent speculative prewarm must not remain permanently blocked by foregroundCreationRequested.
+            XCTAssertTrue(NativeRimeSession.prewarm(configuration: configB))
+        }
+    }
 }
 
 private enum RimeProcessSandbox {

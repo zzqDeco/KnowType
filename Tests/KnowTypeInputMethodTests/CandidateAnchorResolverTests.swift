@@ -770,6 +770,46 @@ final class CandidateAnchorResolverTests: XCTestCase {
             ]
         )
     }
+
+    func testAppKitRectRejectsZeroSentinelAndStandardizesNegativeSize() {
+        let screens = screenProvider().screens
+        XCTAssertNil(CandidateAnchorCoordinateConverter.appKitRect(fromAccessibilityRect: .zero, screens: screens))
+        let converted = CandidateAnchorCoordinateConverter.appKitRect(
+            fromAccessibilityRect: CGRect(x: 120, y: 200, width: -10, height: -20),
+            screens: screens
+        )
+        XCTAssertEqual(converted, CGRect(x: 110, y: 600, width: 10, height: 20))
+    }
+
+    func testResolveSnapshotsScreensOnce() {
+        let countingScreens = CountingScreenGeometryProvider(screens: screenProvider().screens)
+        let resolver = CandidateAnchorResolver(
+            screenProvider: countingScreens,
+            accessibilityProvider: FakeAccessibilityAnchorProvider(rect: nil),
+            traceEnabled: false
+        )
+        let client = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 0, length: 0),
+            markedRange: nil,
+            defaultFirstRect: CGRect(x: 100, y: 200, width: 2, height: 18)
+        )
+        _ = resolver.resolve(client: client, context: context())
+        XCTAssertEqual(countingScreens.readCount, 1)
+    }
+}
+
+private final class CountingScreenGeometryProvider: ScreenGeometryProviding {
+    private let backingScreens: [CandidateAnchorScreen]
+    private(set) var readCount = 0
+
+    init(screens: [CandidateAnchorScreen]) {
+        self.backingScreens = screens
+    }
+
+    var screens: [CandidateAnchorScreen] {
+        readCount += 1
+        return backingScreens
+    }
 }
 
 private final class FakeScreenGeometryProvider: ScreenGeometryProviding {

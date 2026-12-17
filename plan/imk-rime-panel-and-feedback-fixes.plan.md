@@ -46,7 +46,7 @@ Status: Delivered
 - [`doc/src/Sources/KnowTypeInputMethod/InputKeyCommandMapper.plan.md`](../doc/src/Sources/KnowTypeInputMethod/InputKeyCommandMapper.plan.md)
 - [`doc/src/Sources/KnowTypeInputMethod/KnowTypePreferencesWindowController.plan.md`](../doc/src/Sources/KnowTypeInputMethod/KnowTypePreferencesWindowController.plan.md)
 - [`doc/src/Sources/KnowTypeInputMethod/LexicalProfileRuntime.plan.md`](../doc/src/Sources/KnowTypeInputMethod/LexicalProfileRuntime.plan.md)
-- [`doc/src/Sources/KnowTypeInputMethod/UserSelectionHistoryStore.plan.md`](../doc/src/Sources/KnowTypeInputMethod/UserSelectionHistoryStore.plan.md)
+- `UserSelectionHistoryStore.plan.md` (retired)
 - `CompositionBuffer.plan.md` (retired)
 - [`doc/src/Sources/KnowTypeInputMethod/RimeConversionEngine.plan.md`](../doc/src/Sources/KnowTypeInputMethod/RimeConversionEngine.plan.md)
 - [`doc/src/Sources/KnowTypeInputMethod/RimeMaintenanceService.plan.md`](../doc/src/Sources/KnowTypeInputMethod/RimeMaintenanceService.plan.md)

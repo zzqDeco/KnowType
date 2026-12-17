@@ -91,17 +91,3 @@ struct SettingsForm<Content: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
-
-struct MonospacedText: View {
-    let value: String
-
-    init(_ value: String) {
-        self.value = value
-    }
-
-    var body: some View {
-        Text(value)
-            .font(.system(.body, design: .monospaced))
-            .textSelection(.enabled)
-    }
-}
