@@ -2,12 +2,8 @@
 import XCTest
 
 final class InputSelectionHistoryRuntimeTests: XCTestCase {
-    func testRecordSelectionPublishesTrimmedEventAndPersistsSelection() {
-        let persistence = RuntimeSelectionHistoryPersistence(loadedHistory: ["方案"])
-        let runtime = InputSelectionHistoryRuntime(
-            persistence: persistence,
-            maxEntries: 3
-        )
+    func testRecordSelectionPublishesTrimmedEventAndRecordsSelection() {
+        let runtime = InputSelectionHistoryRuntime(maxEntries: 3)
 
         let event = runtime.recordSelection(
             "  方法  ",
@@ -22,20 +18,10 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
             .candidateSelected(text: "方法", schemaID: "luna_pinyin", compositionID: 42)
         )
         XCTAssertEqual(runtime.recentSelectionHistory, ["方法"])
-        XCTAssertEqual(persistence.recordedSelections, ["方法"])
-        XCTAssertTrue(persistence.loadedMaxEntries.isEmpty)
-
-        runtime.flush()
-
-        XCTAssertTrue(persistence.flushCalls.isEmpty)
     }
 
     func testProtectedSelectionAndRawInputAreSkipped() {
-        let persistence = RuntimeSelectionHistoryPersistence()
-        let runtime = InputSelectionHistoryRuntime(
-            persistence: persistence,
-            maxEntries: 3
-        )
+        let runtime = InputSelectionHistoryRuntime(maxEntries: 3)
 
         XCTAssertNil(
             runtime.recordSelection(
@@ -57,15 +43,10 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         )
 
         XCTAssertTrue(runtime.recentSelectionHistory.isEmpty)
-        XCTAssertTrue(persistence.recordedSelections.isEmpty)
     }
 
     func testSecretSelectionAndRawInputAreSkipped() {
-        let persistence = RuntimeSelectionHistoryPersistence()
-        let runtime = InputSelectionHistoryRuntime(
-            persistence: persistence,
-            maxEntries: 3
-        )
+        let runtime = InputSelectionHistoryRuntime(maxEntries: 3)
 
         XCTAssertNil(
             runtime.recordSelection(
@@ -87,15 +68,10 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         )
 
         XCTAssertTrue(runtime.recentSelectionHistory.isEmpty)
-        XCTAssertTrue(persistence.recordedSelections.isEmpty)
     }
 
-    func testRecentSelectionHistoryIsBoundedAndDoesNotStartFromPersistedHistory() {
-        let persistence = RuntimeSelectionHistoryPersistence(loadedHistory: ["旧一", "旧二"])
-        let runtime = InputSelectionHistoryRuntime(
-            persistence: persistence,
-            maxEntries: 2
-        )
+    func testRecentSelectionHistoryIsBounded() {
+        let runtime = InputSelectionHistoryRuntime(maxEntries: 2)
 
         XCTAssertTrue(runtime.recentSelectionHistory.isEmpty)
 
@@ -122,19 +98,10 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         )
 
         XCTAssertEqual(runtime.recentSelectionHistory, ["二", "三"])
-        XCTAssertTrue(persistence.loadedMaxEntries.isEmpty)
-
-        runtime.flush()
-
-        XCTAssertTrue(persistence.flushCalls.isEmpty)
     }
 
-    func testZeroMaxEntriesDropsPersistedAndRecentHistory() {
-        let persistence = RuntimeSelectionHistoryPersistence(loadedHistory: ["旧"])
-        let runtime = InputSelectionHistoryRuntime(
-            persistence: persistence,
-            maxEntries: 0
-        )
+    func testZeroMaxEntriesDropsRecentHistory() {
+        let runtime = InputSelectionHistoryRuntime(maxEntries: 0)
 
         _ = runtime.recordSelection(
             "新",
@@ -145,39 +112,5 @@ final class InputSelectionHistoryRuntimeTests: XCTestCase {
         )
 
         XCTAssertTrue(runtime.recentSelectionHistory.isEmpty)
-
-        runtime.flush()
-
-        XCTAssertTrue(persistence.loadedMaxEntries.isEmpty)
-        XCTAssertTrue(persistence.flushCalls.isEmpty)
-    }
-}
-
-private final class RuntimeSelectionHistoryPersistence: InputControllerUserSelectionHistoryPersisting, @unchecked Sendable {
-    private let loadedHistory: [String]
-    private(set) var loadedMaxEntries: [Int] = []
-    private(set) var recordedSelections: [String] = []
-    private(set) var flushCalls: [[String]] = []
-
-    init(loadedHistory: [String] = []) {
-        self.loadedHistory = loadedHistory
-    }
-
-    func loadHistory(maxEntries: Int) -> [String] {
-        loadedMaxEntries.append(maxEntries)
-        return Array(loadedHistory.suffix(maxEntries))
-    }
-
-    func recordSelection(
-        _ text: String,
-        currentHistory: [String],
-        maxEntries: Int
-    ) -> [String] {
-        recordedSelections.append(text)
-        return Array((currentHistory + [text]).suffix(maxEntries))
-    }
-
-    func flushHistory(_ currentHistory: [String], maxEntries: Int) {
-        flushCalls.append(Array(currentHistory.suffix(maxEntries)))
     }
 }

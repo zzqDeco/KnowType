@@ -29,7 +29,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.profiles.first(where: { $0.kind == .customHTTP })?.customResponsePath, "candidates")
     }
 
-    func testLoadMigratesRetiredOfficialModelAtCurrentRevision() throws {
+    func testLoadMigratesRetiredOfficialModelInMemoryWithoutWriting() throws {
         let store = CapturingProfileStore(file: ProviderProfilesFile(
             revision: 5,
             profiles: [
@@ -38,34 +38,38 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                     kind: .geminiNative,
                     baseURL: URL(string: "https://generativelanguage.googleapis.com")!,
                     model: "gemini-1.5-flash",
+                    secretName: "knowtype.provider.gemini.apiKey",
                     isDefault: true
                 )
             ]
         ))
+        let secrets = RecordingSecretStore(values: ["knowtype.provider.gemini.apiKey": "sk-gemini"])
 
         let viewModel = ProviderProfilesViewModel(
             profileStore: store,
-            secretStore: InMemorySecretStore(),
+            secretStore: secrets,
             loadDefaultsWhenEmpty: false
         )
 
         XCTAssertEqual(viewModel.profiles.first?.model, "gemini-3.5-flash")
-        XCTAssertEqual(store.savedFiles.last?.revision, 6)
+        XCTAssertTrue(store.savedFiles.isEmpty)
+        XCTAssertFalse(viewModel.isPersistenceBlocked)
+
+        viewModel.draft.displayName = "Gemini Updated"
+        XCTAssertTrue(viewModel.saveDraft())
         XCTAssertEqual(store.savedFiles.count, 1)
+        XCTAssertEqual(store.savedFiles.last?.revision, 6)
     }
 
-    func testSeededProviderDefaultsUseProfileScopedSecretNames() {
+    func testSeededProviderDefaultsClearSecretNamesUntilPersisted() {
         let viewModel = ProviderProfilesViewModel(
             profileStore: CapturingProfileStore(file: ProviderProfilesFile()),
             secretStore: InMemorySecretStore()
         )
 
-        for profile in viewModel.profiles where profile.secretName != nil {
-            XCTAssertEqual(profile.secretName, "knowtype.provider.\(profile.id).apiKey")
+        for profile in viewModel.profiles {
+            XCTAssertNil(profile.secretName, "Expected unpersisted seeded profile \(profile.kind) to have nil secretName")
         }
-        XCTAssertNil(viewModel.profiles.first(where: { $0.kind == .customHTTP })?.secretName)
-        XCTAssertFalse(viewModel.profiles.contains { $0.secretName == "knowtype.openai_chat.apiKey" })
-        XCTAssertFalse(viewModel.profiles.contains { $0.secretName == "knowtype.custom_http.apiKey" })
         XCTAssertFalse(viewModel.hasSavedSecretForDraft)
     }
 
@@ -407,7 +411,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 id: "proxy",
                 displayName: "Custom Proxy",
                 kind: .customHTTP,
-                baseURL: URL(string: "https://proxy.example.com/complete")!,
+                baseURL: URL(string: "https://proxy.knowtype.test/complete")!,
                 model: "custom-1",
                 timeoutSeconds: 33,
                 headers: ["X-Tenant": "knowtype"],
@@ -425,7 +429,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.draft.secretName)
 
         viewModel.changeDraftKind(.customHTTP)
-        XCTAssertEqual(viewModel.draft.baseURL, "https://proxy.example.com/complete")
+        XCTAssertEqual(viewModel.draft.baseURL, "https://proxy.knowtype.test/complete")
         XCTAssertEqual(viewModel.draft.model, "custom-1")
         XCTAssertEqual(viewModel.draft.timeoutSeconds, 33)
         XCTAssertEqual(viewModel.draft.headers, ["X-Tenant": "knowtype"])
@@ -493,7 +497,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                     id: "custom-proxy",
                     displayName: "Custom Proxy",
                     kind: .customHTTP,
-                    baseURL: URL(string: "https://proxy.example.com/complete")!,
+                    baseURL: URL(string: "https://proxy.knowtype.test/complete")!,
                     model: "custom-1",
                     secretName: "knowtype.provider.custom-proxy.apiKey",
                     customBodyTemplate: #"{"req":{{request_json}}}"#,
@@ -824,7 +828,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
 
         viewModel.createProfile(kind: .customHTTP)
         viewModel.draft.displayName = "Header Proxy"
-        viewModel.draft.baseURL = "https://proxy.example.com/complete"
+        viewModel.draft.baseURL = "https://proxy.knowtype.test/complete"
         viewModel.draft.isDefault = true
 
         viewModel.setDraftHeader(key: " X-Tenant ", value: " knowtype ")
@@ -1816,7 +1820,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
 
         viewModel.createProfile(kind: .customHTTP)
         viewModel.draft.displayName = "Authenticated Proxy"
-        viewModel.draft.baseURL = "https://proxy.example.com/complete"
+        viewModel.draft.baseURL = "https://proxy.knowtype.test/complete"
         viewModel.draft.apiKey = " proxy-secret\n"
         viewModel.draft.isDefault = true
 
@@ -1836,7 +1840,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
                 id: "proxy",
                 displayName: "Proxy",
                 kind: .customHTTP,
-                baseURL: URL(string: "https://proxy.example.com/complete")!,
+                baseURL: URL(string: "https://proxy.knowtype.test/complete")!,
                 model: "",
                 secretName: secretName,
                 customBodyTemplate: #"{"request":{{request_json}}}"#,
@@ -2673,6 +2677,188 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModelB.profiles.first(where: { $0.id == first.id })?.displayName, "First updated by A")
         XCTAssertEqual(viewModelB.draft.displayName, "Unsaved B draft")
     }
+
+    func testRetryableDefaultProviderProfileStoreRecoversOnReloadAndReset() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-vm-retryable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("providers.v2.json")
+
+        let failFlag = LockedBoolFlag(true)
+        let store = RetryableDefaultProviderProfileStore {
+            if failFlag.value {
+                throw TestProfileStoreError(message: "temporary store failure")
+            }
+            return FileProviderProfileStore(fileURL: fileURL, revisionSignal: NoopRevisionSignal())
+        }
+
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: InMemorySecretStore())
+        XCTAssertTrue(viewModel.isPersistenceBlocked)
+        XCTAssertTrue(viewModel.profiles.isEmpty)
+
+        failFlag.value = false
+
+        viewModel.reloadProfiles()
+        XCTAssertFalse(viewModel.isPersistenceBlocked)
+        XCTAssertFalse(viewModel.profiles.isEmpty)
+
+        XCTAssertTrue(viewModel.resetToDefaultProfiles())
+        XCTAssertFalse(viewModel.isPersistenceBlocked)
+    }
+
+    func testDeletingUnpersistedSeededTemplateDoesNotPersistDefaultsAndCreateSetsDefaultWhenEmpty() throws {
+        let store = CapturingProfileStore(file: ProviderProfilesFile())
+        let viewModel = ProviderProfilesViewModel(profileStore: store, secretStore: InMemorySecretStore())
+        let targetID = try XCTUnwrap(viewModel.profiles.last?.id)
+
+        XCTAssertTrue(viewModel.deleteProfile(id: targetID))
+        XCTAssertTrue(store.savedFiles.isEmpty)
+
+        let emptyViewModel = ProviderProfilesViewModel(
+            profileStore: CapturingProfileStore(file: ProviderProfilesFile()),
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+        emptyViewModel.createProfile(kind: .ollamaNative)
+        XCTAssertTrue(emptyViewModel.draft.isDefault)
+    }
+
+    func testDraftHeaderValidationErrorsBlockSaveAndSyncRevisionIncrementsOnSave() throws {
+        let store = CapturingProfileStore(file: ProviderProfilesFile())
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+        viewModel.createProfile(kind: .ollamaNative)
+        viewModel.draft.headers = ["X-B": "2", "X-A": "1"]
+        let initialRevision = viewModel.draftSyncRevision
+
+        viewModel.draftHeaderValidationErrors = ["duplicate"]
+        XCTAssertFalse(viewModel.saveDraft())
+        XCTAssertTrue(viewModel.validationErrors.contains("duplicate"))
+
+        viewModel.draftHeaderValidationErrors = []
+        XCTAssertTrue(viewModel.saveDraft())
+        XCTAssertGreaterThan(viewModel.draftSyncRevision, initialRevision)
+        XCTAssertEqual(try viewModel.draft.makeProfile().headers, ["X-A": "1", "X-B": "2"])
+    }
+
+    func testChangeDraftKindRestoresSecretAcrossCompatibleOpenAIKinds() {
+        let secretName = "knowtype.provider.work.apiKey"
+        let existing = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.openai.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: secretName,
+            isDefault: true
+        )
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: CapturingProfileStore(file: ProviderProfilesFile(profiles: [existing])),
+            secretStore: RecordingSecretStore(values: [secretName: "sk-work"]),
+            loadDefaultsWhenEmpty: false
+        )
+
+        viewModel.changeDraftKind(.anthropicMessages)
+        XCTAssertNil(viewModel.draft.secretName)
+        viewModel.changeDraftKind(.openAIResponses)
+        XCTAssertEqual(viewModel.draft.secretName, secretName)
+    }
+
+    func testOllamaNativeSkipsSecretLookupForTestAndSetDefault() async throws {
+        let ollama = ProviderProfile(
+            id: "ollama",
+            displayName: "Ollama",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            secretName: "knowtype.provider.ollama.apiKey",
+            isDefault: false
+        )
+        let other = ProviderProfile(
+            id: "other",
+            displayName: "Other",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11435")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        let secrets = RecordingSecretStore()
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: CapturingProfileStore(file: ProviderProfilesFile(profiles: [other, ollama])),
+            secretStore: secrets,
+            loadDefaultsWhenEmpty: false,
+            connectionTester: { config in
+                XCTAssertNil(config.apiKey)
+                return ProviderConnectionDiagnosticResult(providerName: "ollama_native", candidateCount: 1)
+            }
+        )
+        viewModel.selectProfile(id: ollama.id)
+        await viewModel.testDraftConnection()
+        await viewModel.testSavedProfileConnection(id: ollama.id)
+        try viewModel.setDefaultProfile(id: ollama.id)
+        XCTAssertTrue(secrets.secretLookupCalls.isEmpty)
+    }
+
+    func testStaleBaselineOnConnectionTestRefreshesProfilesAndPreservesDraft() async throws {
+        let first = ProviderProfile(
+            id: "first",
+            displayName: "First",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        var remaining = first
+        remaining.id = "second"
+        remaining.displayName = "Second Remote"
+        let store = ConcurrentReplacementProfileStore(
+            initialFile: ProviderProfilesFile(revision: 1, profiles: [first]),
+            onAfterCommit: { _ in }
+        )
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false,
+            connectionTester: { _ in
+                ProviderConnectionDiagnosticResult(providerName: "ollama_native", candidateCount: 1)
+            }
+        )
+        viewModel.draft.displayName = "Unsaved Draft"
+        store.forceFile(ProviderProfilesFile(revision: 2, profiles: [remaining]))
+
+        await viewModel.testSavedProfileConnection(id: first.id)
+        XCTAssertEqual(viewModel.profiles.map(\.displayName), ["Second Remote"])
+        XCTAssertEqual(viewModel.draft.displayName, "Unsaved Draft")
+        if case .failure = viewModel.savedConnectionStatus {
+            // expected stale baseline failure
+        } else {
+            XCTFail("Expected savedConnectionStatus failure on stale baseline, got \(viewModel.savedConnectionStatus)")
+        }
+    }
+
+    func testConflictRefreshFailureSetsPersistenceBlocked() {
+        let first = ProviderProfile(
+            id: "first",
+            displayName: "First",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: true
+        )
+        let store = ConflictThenFailLoadStore(initialFile: ProviderProfilesFile(revision: 1, profiles: [first]))
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+        viewModel.draft.displayName = "Edited"
+        XCTAssertFalse(viewModel.saveDraft())
+        XCTAssertTrue(viewModel.isPersistenceBlocked)
+        XCTAssertTrue(viewModel.profiles.isEmpty)
+    }
 }
 
 private actor ConfigurationRecorder {
@@ -2754,8 +2940,10 @@ private final class RecordingSecretStore: SecretStore, @unchecked Sendable {
     private let setError: Error?
     private let deleteError: Error?
     private let deleteErrors: [String: Error]
+    private(set) var secretLookupCalls: [String] = []
     private(set) var setSecretCalls: [(value: String, name: String)] = []
     private(set) var deleteSecretCalls: [String] = []
+    private let lock = NSLock()
 
     init(
         values: [String: String] = [:],
@@ -2770,7 +2958,10 @@ private final class RecordingSecretStore: SecretStore, @unchecked Sendable {
     }
 
     func secret(named name: String) throws -> String? {
-        values[name]
+        lock.lock()
+        defer { lock.unlock() }
+        secretLookupCalls.append(name)
+        return values[name]
     }
 
     func setSecret(_ value: String, named name: String) throws {
@@ -2909,6 +3100,60 @@ private struct UnexpectedStubProvider: LLMProvider {
 
     func complete(_ request: LLMRequest) async throws -> LLMResponse {
         LLMResponse(candidates: [])
+    }
+}
+
+private final class ConflictThenFailLoadStore: ProviderProfileStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let initialFile: ProviderProfilesFile
+    private var shouldFailLoad = false
+
+    init(initialFile: ProviderProfilesFile) {
+        self.initialFile = initialFile
+    }
+
+    func loadProfiles() throws -> ProviderProfilesFile {
+        lock.lock()
+        let fail = shouldFailLoad
+        lock.unlock()
+        if fail {
+            throw TestProfileStoreError(message: "corrupt after conflict")
+        }
+        return initialFile
+    }
+
+    func saveProfiles(_ profiles: ProviderProfilesFile) throws {}
+
+    func transactProfiles(
+        expectedRevision: UInt64,
+        _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile
+    ) throws -> ProviderProfilesFile {
+        lock.lock()
+        shouldFailLoad = true
+        lock.unlock()
+        throw ProviderProfileStoreError.revisionConflict(expected: expectedRevision, actual: expectedRevision + 1)
+    }
+}
+
+private final class LockedBoolFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Bool
+
+    init(_ initial: Bool) {
+        self.storage = initial
+    }
+
+    var value: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            storage = newValue
+            lock.unlock()
+        }
     }
 }
 

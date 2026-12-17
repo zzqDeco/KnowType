@@ -4,8 +4,6 @@ import KnowTypeCore
 typealias TextComposition = InputCompositionStateSnapshot
 
 struct InputHostCursorSnapshot: Sendable, Equatable {
-    var selectedRange: NSRange
-    var markedRange: NSRange?
     var hostIdentity: ObjectIdentifier?
     var bundleIdentifier: String?
 

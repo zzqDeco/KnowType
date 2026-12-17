@@ -89,8 +89,8 @@ final class InputLexicalCommitRuntime: @unchecked Sendable {
         )
     }
 
-    func flushSelectionHistory() {
-        selectionHistoryRuntime.flush()
+    var recentSelectionHistory: [String] {
+        selectionHistoryRuntime.recentSelectionHistory
     }
 
     func cancelRefresh() {

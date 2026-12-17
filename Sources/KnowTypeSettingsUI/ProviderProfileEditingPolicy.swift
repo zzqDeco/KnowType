@@ -1,6 +1,18 @@
 import Foundation
 import KnowTypeProviders
 
+struct ProviderHeaderRow: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var key: String
+    var value: String
+
+    init(id: UUID = UUID(), key: String, value: String) {
+        self.id = id
+        self.key = key
+        self.value = value
+    }
+}
+
 enum ProviderProfileEditingPolicy {
     typealias SecretResolver = (String) throws -> String?
 
@@ -81,10 +93,17 @@ enum ProviderProfileEditingPolicy {
                 errors.append(SettingsLocalization.string("settings.provider.validation.modelRequired"))
             }
         }
-        if draft.timeoutSeconds <= 0 {
+        if !draft.timeoutSeconds.isFinite {
+            errors.append(SettingsLocalization.string("settings.provider.validation.timeoutRange"))
+        } else if draft.timeoutSeconds <= 0 {
             errors.append(SettingsLocalization.string("settings.provider.validation.timeoutPositive"))
+        } else if draft.timeoutSeconds > 120 {
+            errors.append(SettingsLocalization.string("settings.provider.validation.timeoutRange"))
         }
         if draft.kind == .customHTTP {
+            if let validBaseURL, isPlaceholderCustomHTTPURL(validBaseURL) {
+                errors.append(SettingsLocalization.string("settings.provider.validation.customHTTPPlaceholder"))
+            }
             if draft.customBodyTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 errors.append(SettingsLocalization.string("settings.provider.validation.customHTTPBodyRequired"))
             }
@@ -92,7 +111,83 @@ enum ProviderProfileEditingPolicy {
                 errors.append(SettingsLocalization.string("settings.provider.validation.customHTTPResponsePathRequired"))
             }
         }
+        errors.append(contentsOf: validateHeaders(draft.headers))
         return errors
+    }
+
+    static func isPlaceholderCustomHTTPURL(_ url: URL) -> Bool {
+        guard let host = url.host(percentEncoded: false)?.lowercased() else {
+            return false
+        }
+        return host == "example.com" || host.hasSuffix(".example.com")
+    }
+
+    static func validateHeaders(_ headers: [String: String]) -> [String] {
+        let rows = headers.keys.sorted().map { key in
+            ProviderHeaderRow(key: key, value: headers[key] ?? "")
+        }
+        return validateHeaderRows(rows)
+    }
+
+    static func validateHeaderRows(_ rows: [ProviderHeaderRow]) -> [String] {
+        var errors: [String] = []
+        var hasBlankKeyError = false
+        var hasNewlineError = false
+        var seenLowercasedKeys = Set<String>()
+        var reportedDuplicateKeys = Set<String>()
+
+        for row in rows {
+            if containsHeaderNewline(row.key) || containsHeaderNewline(row.value) {
+                hasNewlineError = true
+            }
+            let trimmedKey = row.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedValue = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedKey.isEmpty {
+                if !trimmedValue.isEmpty {
+                    hasBlankKeyError = true
+                }
+                continue
+            }
+            let canonical = trimmedKey.lowercased()
+            if !seenLowercasedKeys.insert(canonical).inserted,
+               reportedDuplicateKeys.insert(canonical).inserted {
+                errors.append(
+                    String(
+                        format: SettingsLocalization.string("settings.provider.validation.headerDuplicate"),
+                        trimmedKey
+                    )
+                )
+            }
+        }
+
+        if hasBlankKeyError {
+            errors.insert(SettingsLocalization.string("settings.provider.validation.headerKeyRequired"), at: 0)
+        }
+        if hasNewlineError {
+            errors.append(SettingsLocalization.string("settings.provider.validation.headerNewline"))
+        }
+        return errors
+    }
+
+    static func normalizedHeaders(from rows: [ProviderHeaderRow]) -> [String: String] {
+        var result: [String: String] = [:]
+        var seenLowercasedKeys = Set<String>()
+        for row in rows {
+            let trimmedKey = row.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty else {
+                continue
+            }
+            let canonical = trimmedKey.lowercased()
+            guard seenLowercasedKeys.insert(canonical).inserted else {
+                continue
+            }
+            result[trimmedKey] = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return result
+    }
+
+    private static func containsHeaderNewline(_ value: String) -> Bool {
+        value.unicodeScalars.contains { $0 == "\r" || $0 == "\n" }
     }
 
     static func saveValidationErrors(draft: ProviderProfileDraft, profiles: [ProviderProfile]) -> [String] {
@@ -240,7 +335,8 @@ enum ProviderProfileEditingPolicy {
     }
 
     static func canReuseExistingSecret(for profile: ProviderProfile, existingProfile: ProviderProfile?) -> Bool {
-        guard let existingProfile,
+        guard requiresSecret(profile) || acceptsOptionalSecret(profile),
+              let existingProfile,
               let existingSecretName = existingProfile.secretName,
               profile.secretName == existingSecretName else {
             return false

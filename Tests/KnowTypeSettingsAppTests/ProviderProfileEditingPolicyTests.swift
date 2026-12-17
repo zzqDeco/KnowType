@@ -371,5 +371,58 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
                 existingProfile: existingWithSecret
             )
         )
+
+        let ollamaWithResidualSecret = ProviderProfile(
+            id: "ollama",
+            displayName: "Ollama",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            secretName: "knowtype.provider.ollama.apiKey"
+        )
+        XCTAssertFalse(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: ollamaWithResidualSecret,
+                existingProfile: ollamaWithResidualSecret
+            )
+        )
+    }
+
+    func testValidationRejectsOutOfRangeOrNonFiniteTimeoutsAndPlaceholderCustomHTTP() {
+        var draft = ProviderProfileDraft(profile: ProviderProfileTemplates.defaultProfile(kind: .customHTTP))
+        draft.baseURL = "https://proxy.example.com/complete"
+        draft.timeoutSeconds = .nan
+        let nanErrors = ProviderProfileEditingPolicy.validate(draft)
+        XCTAssertTrue(nanErrors.contains("超时时间必须在 1 到 120 秒之间。"))
+        XCTAssertTrue(nanErrors.contains(SettingsLocalization.string("settings.provider.validation.customHTTPPlaceholder")))
+
+        draft.baseURL = "https://proxy.knowtype.test/complete"
+        draft.timeoutSeconds = .infinity
+        XCTAssertTrue(ProviderProfileEditingPolicy.validate(draft).contains("超时时间必须在 1 到 120 秒之间。"))
+
+        draft.timeoutSeconds = 121
+        XCTAssertTrue(ProviderProfileEditingPolicy.validate(draft).contains("超时时间必须在 1 到 120 秒之间。"))
+
+        draft.timeoutSeconds = 120
+        XCTAssertTrue(ProviderProfileEditingPolicy.validate(draft).isEmpty)
+    }
+
+    func testHeaderRowValidationRejectsBlankKeyDuplicatesAndNewlines() {
+        XCTAssertTrue(
+            ProviderProfileEditingPolicy.validateHeaderRows([
+                ProviderHeaderRow(key: "   ", value: "   "),
+                ProviderHeaderRow(key: "X-Org", value: "knowtype")
+            ]).isEmpty
+        )
+
+        let errors = ProviderProfileEditingPolicy.validateHeaderRows([
+            ProviderHeaderRow(key: "  ", value: "orphan"),
+            ProviderHeaderRow(key: "X-Org", value: "a"),
+            ProviderHeaderRow(key: "x-org", value: "b"),
+            ProviderHeaderRow(key: "X-Bad\r\nKey", value: "ok")
+        ])
+        XCTAssertTrue(errors.contains(SettingsLocalization.string("settings.provider.validation.headerKeyRequired")))
+        XCTAssertTrue(errors.contains { $0.contains("x-org") })
+        XCTAssertTrue(errors.contains(SettingsLocalization.string("settings.provider.validation.headerNewline")))
     }
 }

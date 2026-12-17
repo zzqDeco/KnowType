@@ -15,7 +15,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let provider = RecordingContinuationProvider()
         let aiProvider = PendingAIRecommendationProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -55,7 +55,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             completionSignal: completionSignal
         )
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -181,7 +181,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let provider = RecordingContinuationProvider()
         let aiProvider = RecordingAIRecommendationProvider()
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -218,7 +218,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let provider = RecordingContinuationProvider()
         let aiProvider = PendingAIRecommendationProvider()
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -263,7 +263,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             completionSignal: completionSignal
         )
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -338,7 +338,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             completionSignal: completionSignal
         )
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -429,7 +429,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let provider = RecordingContinuationProvider()
         let aiProvider = RecordingAIRecommendationProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -458,7 +458,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let provider = RecordingContinuationProvider()
         let aiProvider = RecordingAIRecommendationProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -500,7 +500,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             rimeSnapshotURL: nil,
             rimeSnapshotModifiedAt: nil
         )
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -543,7 +543,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             rimeSnapshotURL: nil,
             rimeSnapshotModifiedAt: nil
         )
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -570,7 +570,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     func testRimeUserDBSnapshotReadDoesNotRunOnPlainKeydown() async throws {
         let client = FakeInputControllerClient()
         let rimeProvider = CountingRimeUserDBTextSnapshotProvider()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             rimeUserDBTextProvider: rimeProvider
         )
@@ -586,7 +586,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     func testLexicalProfileSnapshotReadUsesActiveConversionSchemaIDAfterCommit() async throws {
         let client = FakeInputControllerClient()
         let rimeProvider = CountingRimeUserDBTextSnapshotProvider()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             rimeUserDBTextProvider: rimeProvider,
             conversionEngine: FixtureNativeConversionEngine(activeSchemaID: "custom_schema")
@@ -630,7 +630,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         client.bundleIdentifier = "com.apple.Terminal"
         let provider = RecordingContinuationProvider()
         let aiProvider = RecordingAIRecommendationProvider()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: provider,
             aiRecommendationProvider: aiProvider,
@@ -697,7 +697,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             preferences: InputMethodRuntimePreferences(cloudContinuationEnabled: true)
         )
         let aiProvider = RecordingAIRecommendationProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -729,7 +729,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             preferences: InputMethodRuntimePreferences(cloudContinuationEnabled: true)
         )
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: PendingAIRecommendationProvider(),
@@ -763,7 +763,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let runtimeStore = MutableInputMethodRuntimePreferenceStore(
             preferences: InputMethodRuntimePreferences(cloudContinuationEnabled: true)
         )
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             runtimePreferences: runtimeStore.preferences,
             runtimePreferenceStore: runtimeStore
@@ -790,7 +790,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
                 candidateLayoutMode: .verticalPreferred
             )
         )
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             runtimePreferences: runtimeStore.preferences,
             runtimePreferenceStore: runtimeStore
@@ -826,7 +826,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     func testAsyncSuggestionRefreshKeepsProviderCorrectionOffKeyPath() async {
         let client = FakeInputControllerClient()
         let provider = CorrectionFallbackProvider()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
             enablesAsyncSuggestionRefresh: true
@@ -850,7 +850,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     func testDisabledCloudContinuationDoesNotRecordContextMemoryEvents() async {
         let client = FakeInputControllerClient()
         let recorder = RecordingAIContextEventRecorder()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             aiContextEventRecorder: recorder,
             runtimePreferences: InputMethodRuntimePreferences(cloudContinuationEnabled: false)
@@ -878,7 +878,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     func testNoProviderDoesNotRecordContextMemoryEvents() async {
         let client = FakeInputControllerClient()
         let recorder = RecordingAIContextEventRecorder()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             aiContextEventRecorder: recorder
         )
@@ -900,12 +900,10 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     @MainActor
     func testOptionOneAIRecommendationDoesNotRecordPrefixSelectionHistory() async {
         let client = FakeInputControllerClient()
-        let persistence = FakeUserSelectionHistoryPersistence()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "AI 续写")
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
-        let (coordinator, host, persistenceSpy) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
-            persistence: persistence,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
             aiAcceptedLearning: acceptedLearning,
@@ -936,7 +934,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             client.insertTextWrites.last?.replacementRange,
             NSRange(location: NSNotFound, length: NSNotFound)
         )
-        XCTAssertTrue(persistenceSpy.recordedSelections.isEmpty)
+        XCTAssertTrue(coordinator.recentSelectionHistoryForTesting.isEmpty)
         let recorded = await waitUntilOnMainActor {
             acceptedLearning.allRecords().count == 1
         }
@@ -949,7 +947,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "JSON Schema 可以继续")
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -997,7 +995,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let aiProvider = RecordingAIRecommendationProvider(continuation: "JSON Schema 可以继续")
         let acceptedFeedback = AIAcceptedFeedbackStore.inMemory()
         let diagnosticSink = RecordingDiagnosticSink()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1056,7 +1054,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         client.bundleIdentifier = "com.apple.Terminal"
         let aiProvider = RecordingAIRecommendationProvider(continuation: "JSON Schema 可以继续")
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1095,7 +1093,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         client.bundleIdentifier = "com.apple.Terminal"
         let aiProvider = RecordingAIRecommendationProvider(continuation: "JSON Schema 可以继续")
         let acceptedFeedback = AIAcceptedFeedbackStore.inMemory()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1140,7 +1138,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "AI 续写")
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1176,7 +1174,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             aiAcceptedLearning: acceptedLearning,
             conversionEngine: RecordingNativeConversionEngine(
@@ -1201,7 +1199,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let recorder = NativeSelectionRecorder()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "你")
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1233,7 +1231,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "AI 续写")
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,
@@ -1270,7 +1268,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let client = FakeInputControllerClient()
         let recorder = NativeSelectionRecorder()
         let aiProvider = RecordingAIRecommendationProvider(continuation: "AI 续写")
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             provider: RecordingContinuationProvider(),
             aiRecommendationProvider: aiProvider,

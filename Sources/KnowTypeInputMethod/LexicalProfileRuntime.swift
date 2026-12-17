@@ -8,6 +8,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
     private static let summaryReadyObserverRegistry = AcceptedSummaryRefreshObserverRegistry()
 
     private struct UserDBFileStamp: Equatable, Sendable {
+        var device: dev_t
         var inode: UInt64
         var size: Int64
         var mtimeSeconds: Int
@@ -19,6 +20,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                 return nil
             }
             return UserDBFileStamp(
+                device: metadata.st_dev,
                 inode: metadata.st_ino,
                 size: metadata.st_size,
                 mtimeSeconds: metadata.st_mtimespec.tv_sec,
@@ -45,6 +47,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
     private let stateLock = NSLock()
     private var refreshTask: Task<Void, Never>?
     private var backgroundReloadTask: Task<Void, Never>?
+    private var backgroundReloadToken: UInt64 = 0
     private var latestRefreshContext: LexicalProfileRefreshContext?
     private var latestRefreshReason: String?
     private var pendingRefreshGeneration: Int?
@@ -82,6 +85,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         refreshTask = nil
         backgroundReloadTask?.cancel()
         backgroundReloadTask = nil
+        backgroundReloadToken &+= 1
         latestRefreshContext = nil
         latestRefreshReason = nil
         pendingRefreshGeneration = nil
@@ -132,6 +136,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         refreshTask = nil
         backgroundReloadTask?.cancel()
         backgroundReloadTask = nil
+        backgroundReloadToken &+= 1
         latestRefreshContext = nil
         latestRefreshReason = nil
         pendingRefreshGeneration = nil
@@ -173,36 +178,47 @@ final class LexicalProfileRuntime: @unchecked Sendable {
             stateLock.unlock()
             return
         }
+        backgroundReloadToken &+= 1
+        let token = backgroundReloadToken
         backgroundReloadTask = Task.detached(priority: .utility) { [weak self] in
             _ = store.reloadFromDisk()
-            self?.clearBackgroundReloadTask()
+            self?.clearBackgroundReloadTask(token: token)
         }
         stateLock.unlock()
     }
 
-    private func clearBackgroundReloadTask() {
+    private func clearBackgroundReloadTask(token: UInt64) {
         stateLock.lock()
-        backgroundReloadTask = nil
+        if backgroundReloadToken == token {
+            backgroundReloadTask = nil
+        }
         stateLock.unlock()
     }
 
     private func claimPendingRefreshState(
+        expectedGeneration: Int,
         fallbackReason: String
     ) -> (context: LexicalProfileRefreshContext, reason: String, generation: Int, cachedParse: CachedUserDBParse?)? {
         stateLock.lock()
         defer { stateLock.unlock() }
-        isDebouncePending = false
-        guard let latestContext = latestRefreshContext,
-              let latestGeneration = pendingRefreshGeneration else {
+        guard pendingRefreshGeneration == expectedGeneration,
+              let latestContext = latestRefreshContext else {
             return nil
         }
-        return (latestContext, latestRefreshReason ?? fallbackReason, latestGeneration, cachedUserDBParse)
+        isDebouncePending = false
+        return (latestContext, latestRefreshReason ?? fallbackReason, expectedGeneration, cachedUserDBParse)
     }
 
-    private func storeCachedUserDBParse(_ parse: CachedUserDBParse) {
+    private func storeCachedUserDBParse(_ parse: CachedUserDBParse, expectedGeneration: Int) {
+        guard !Task.isCancelled, refreshGate.isCurrent(expectedGeneration) else {
+            return
+        }
         stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !Task.isCancelled, refreshGate.isCurrent(expectedGeneration) else {
+            return
+        }
         cachedUserDBParse = parse
-        stateLock.unlock()
     }
 
     private func scheduleRefreshLocked(
@@ -221,10 +237,9 @@ final class LexicalProfileRuntime: @unchecked Sendable {
         // into the single pending debounce window instead of cancelling and respawning tasks.
         latestRefreshContext = context
         latestRefreshReason = reason
-        if isDebouncePending, let existingGeneration = pendingRefreshGeneration {
-            if !refreshGate.isCurrent(existingGeneration) {
-                pendingRefreshGeneration = refreshGate.next()
-            }
+        if isDebouncePending,
+           let existingGeneration = pendingRefreshGeneration,
+           refreshGate.isCurrent(existingGeneration) {
             return
         }
 
@@ -250,7 +265,10 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                 return
             }
 
-            guard let claimed = self.claimPendingRefreshState(fallbackReason: reason) else {
+            guard let claimed = self.claimPendingRefreshState(
+                expectedGeneration: generation,
+                fallbackReason: reason
+            ) else {
                 return
             }
             let activeContext = claimed.context
@@ -263,7 +281,31 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                 let snapshotURL: URL
                 let snapshotModifiedAt: Date?
 
-                if let cached = cachedParse,
+                let location: RimeUserDBSnapshotLocation
+                if let locator = rimeMaintenanceService as? any RimeUserDBTextSnapshotLocating {
+                    location = await locator.locateUserDBTextSnapshot(schemaID: activeContext.schemaID)
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                } else {
+                    location = .unsupported
+                }
+                let cacheMatchesLocatedURL: Bool
+                let preReadURL: URL?
+                switch location {
+                case .found(let locatedURL):
+                    cacheMatchesLocatedURL = cachedParse?.fileURL.standardizedFileURL == locatedURL.standardizedFileURL
+                    preReadURL = locatedURL
+                case .notFound:
+                    cacheMatchesLocatedURL = false
+                    preReadURL = nil
+                case .unsupported:
+                    cacheMatchesLocatedURL = true
+                    preReadURL = cachedParse?.schemaID == activeContext.schemaID ? cachedParse?.fileURL : nil
+                }
+
+                if cacheMatchesLocatedURL,
+                   let cached = cachedParse,
                    cached.schemaID == activeContext.schemaID,
                    let cachedStamp = cached.fileStamp,
                    UserDBFileStamp.read(at: cached.fileURL) == cachedStamp {
@@ -271,6 +313,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                     snapshotURL = cached.fileURL
                     snapshotModifiedAt = cached.modifiedAt
                 } else {
+                    let preReadStamp = preReadURL.flatMap(UserDBFileStamp.read(at:))
                     diagnosticSink.record(
                         AIRecommendationDiagnosticEvent(
                             stage: .rimeUserDBSnapshotLoadStart,
@@ -288,7 +331,7 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                             reason: "path_hash=\(Self.pathHash(snapshot.fileURL.path))"
                         )
                     )
-                    let currentStamp = UserDBFileStamp.read(at: snapshot.fileURL)
+                    let postReadStamp = UserDBFileStamp.read(at: snapshot.fileURL)
                     terms = parser.parse(snapshot)
                     diagnosticSink.record(
                         AIRecommendationDiagnosticEvent(
@@ -300,14 +343,30 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                     let postParseStamp = UserDBFileStamp.read(at: snapshot.fileURL)
                     snapshotURL = snapshot.fileURL
                     snapshotModifiedAt = snapshot.modifiedAt
+                    let verifiedStamp: UserDBFileStamp?
+                    if let preReadURL,
+                       preReadURL.standardizedFileURL == snapshotURL.standardizedFileURL {
+                        verifiedStamp = (preReadStamp != nil
+                            && preReadStamp == postReadStamp
+                            && postReadStamp == postParseStamp)
+                            ? postParseStamp
+                            : nil
+                    } else if case .unsupported = location {
+                        verifiedStamp = (postReadStamp != nil && postReadStamp == postParseStamp)
+                            ? postParseStamp
+                            : nil
+                    } else {
+                        verifiedStamp = nil
+                    }
                     self.storeCachedUserDBParse(
                         CachedUserDBParse(
                             schemaID: activeContext.schemaID,
                             fileURL: snapshotURL,
-                            fileStamp: currentStamp == postParseStamp ? currentStamp : nil,
+                            fileStamp: verifiedStamp,
                             modifiedAt: snapshotModifiedAt,
                             terms: terms
-                        )
+                        ),
+                        expectedGeneration: activeGeneration
                     )
                 }
 

@@ -19,10 +19,17 @@ public enum SettingsLocalization {
     }
 
     private static func locateChineseBundle() -> Bundle? {
-        guard let resourceBundle = locateSettingsResourceBundle() else {
-            return nil
+        for candidate in resourceBundleCandidates() {
+            guard let resourceBundle = Bundle(url: candidate),
+                  let chineseBundle = chineseLocalizationBundle(in: resourceBundle) else {
+                continue
+            }
+            return chineseBundle
         }
+        return nil
+    }
 
+    private static func chineseLocalizationBundle(in resourceBundle: Bundle) -> Bundle? {
         for candidate in ["zh-Hans", "zh-hans"] {
             if let path = resourceBundle.path(forResource: candidate, ofType: "lproj"),
                let bundle = Bundle(path: path) {
@@ -38,26 +45,17 @@ public enum SettingsLocalization {
             .flatMap(Bundle.init(path:))
     }
 
-    private static func locateSettingsResourceBundle() -> Bundle? {
-        for candidate in resourceBundleCandidates() {
-            if let bundle = Bundle(url: candidate) {
-                return bundle
-            }
-        }
-        return nil
-    }
-
     private static func resourceBundleCandidates() -> [URL] {
         var candidates: [URL] = []
         let markerBundle = Bundle(for: BundleToken.self)
 
         appendResourceBundleCandidates(from: Bundle.main, to: &candidates)
         appendResourceBundleCandidates(from: markerBundle, to: &candidates)
-        for bundle in Bundle.allBundles + Bundle.allFrameworks {
+        for bundle in Bundle.allBundles {
             appendResourceBundleCandidates(from: bundle, to: &candidates)
         }
 
-        #if SWIFT_PACKAGE
+        #if DEBUG && SWIFT_PACKAGE
         if isSwiftPMBuildOrTestProcess {
             candidates.append(contentsOf: swiftPMBuildResourceBundleCandidates())
         }
@@ -70,27 +68,17 @@ public enum SettingsLocalization {
         if let resourceURL = bundle.resourceURL {
             candidates.append(resourceURL.appendingPathComponent(resourceBundleName))
         }
-        for baseURL in ancestorURLs(from: bundle.bundleURL, limit: 6) {
-            candidates.append(baseURL.appendingPathComponent("Contents/Resources/\(resourceBundleName)"))
-            candidates.append(baseURL.appendingPathComponent(resourceBundleName))
+        let bundleURL = bundle.bundleURL
+        candidates.append(bundleURL.appendingPathComponent("Contents/Resources/\(resourceBundleName)"))
+        candidates.append(bundleURL.appendingPathComponent(resourceBundleName))
+        let parentURL = bundleURL.deletingLastPathComponent()
+        if parentURL.path != bundleURL.path {
+            candidates.append(parentURL.appendingPathComponent("Contents/Resources/\(resourceBundleName)"))
+            candidates.append(parentURL.appendingPathComponent(resourceBundleName))
         }
     }
 
-    private static func ancestorURLs(from url: URL, limit: Int) -> [URL] {
-        var urls: [URL] = []
-        var current = url
-        for _ in 0..<max(1, limit) {
-            urls.append(current)
-            let parent = current.deletingLastPathComponent()
-            guard parent.path != current.path else {
-                break
-            }
-            current = parent
-        }
-        return urls
-    }
-
-    #if SWIFT_PACKAGE
+    #if DEBUG && SWIFT_PACKAGE
     private static var isSwiftPMBuildOrTestProcess: Bool {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return true

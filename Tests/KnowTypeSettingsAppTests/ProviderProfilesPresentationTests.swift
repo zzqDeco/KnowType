@@ -99,6 +99,11 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         ]
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: contents.appendingPathComponent("Info.plist"))
+        let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        let executable = macOS.appendingPathComponent("KnowTypeInputMethodApp")
+        try Data("#!/bin/sh\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
 
         let diagnostics = InstallationDiagnosticsStatus(
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
@@ -419,6 +424,40 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         draft.displayName = "   "
         let fallbackPresentation = ProviderProfileListItemPresentation(unsavedDraft: draft)
         XCTAssertEqual(fallbackPresentation.title, "openai_responses (未保存)")
+    }
+
+    func testOverviewPresentationSurfacesPersistenceBlockedError() {
+        let presentation = SettingsOverviewPresentation(
+            profiles: [],
+            selectedProfileID: nil,
+            runtimePreferences: .standard,
+            diagnosticsStatus: nil,
+            isPersistenceBlocked: true,
+            providerLoadErrorMessage: "corrupt file"
+        )
+
+        XCTAssertEqual(presentation.statusRows.first { $0.id == "overview.ai" }?.value, "配置加载失败")
+        XCTAssertEqual(presentation.providerLoadErrorMessage, "corrupt file")
+    }
+
+    func testDraftPresentationClampsNonFiniteAndLargeTimeoutsSafely() {
+        var draft = ProviderProfileDraft(profile: ProviderProfileTemplates.defaultProfile(kind: .ollamaNative))
+
+        draft.timeoutSeconds = .nan
+        XCTAssertEqual(ProviderProfileDraftPresentation(draft: draft).timeoutLabel, "超时：0 秒")
+
+        draft.timeoutSeconds = .infinity
+        XCTAssertEqual(ProviderProfileDraftPresentation(draft: draft).timeoutLabel, "超时：0 秒")
+
+        draft.timeoutSeconds = 1e20
+        XCTAssertEqual(ProviderProfileDraftPresentation(draft: draft).timeoutLabel, "超时：120 秒")
+    }
+
+    func testPrivacyLocalizationMatchesSecretOnlyCloudFiltering() {
+        let note = SettingsLocalization.string("settings.privacy.cloudFiltering.note")
+        XCTAssertTrue(note.contains("高置信度密钥"))
+        XCTAssertTrue(note.contains("不会拦截普通 URL"))
+        XCTAssertTrue(note.contains("Terminal"))
     }
 }
 

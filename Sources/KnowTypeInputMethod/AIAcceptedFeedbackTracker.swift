@@ -11,6 +11,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         var provider: String
         var contextVersion: String
         var acceptedTextHash: String
+        var initialTrackedLengthUTF16: Int
         var currentText: String
         var startLocation: Int
         var endLocation: Int
@@ -110,6 +111,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             provider: provider,
             contextVersion: contextVersion,
             acceptedTextHash: Self.hash(acceptedText),
+            initialTrackedLengthUTF16: trackedLength,
             currentText: trackedText,
             startLocation: startLocation,
             endLocation: endLocation,
@@ -121,11 +123,17 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             replacementText: nil,
             debounceTask: nil
         )
+        var priorRecordToDispatch: AIAcceptedFeedbackRecord?
         lock.lock()
-        activeSpan?.debounceTask?.cancel()
-        flushGeneration &+= 1
+        if let prior = activeSpan, !prior.pendingRanges.isEmpty {
+            priorRecordToDispatch = flushPendingLocked(reason: "superseded_by_new_accept", clearsSpan: true)
+        } else {
+            activeSpan?.debounceTask?.cancel()
+            flushGeneration &+= 1
+        }
         activeSpan = active
         lock.unlock()
+        dispatchFeedbackRecord(priorRecordToDispatch)
         return true
     }
 
@@ -239,6 +247,12 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             lock.unlock()
             return
         }
+        if now().timeIntervalSince(snapshot.createdAt) > ttlSeconds {
+            let expiredRecord = flushPendingLocked(reason: "expired", clearsSpan: true)
+            lock.unlock()
+            dispatchFeedbackRecord(expiredRecord)
+            return
+        }
         let expectedAcceptID = snapshot.acceptID
         let expectedClientID = snapshot.clientID
         let hadPausedDebounce = snapshot.debounceTask == nil
@@ -286,9 +300,11 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
             lock.unlock()
             return
         }
-        if let insertionStartLocation,
-           insertionStartLocation >= active.startLocation,
-           insertionStartLocation <= active.endLocation {
+        if now().timeIntervalSince(active.createdAt) > ttlSeconds {
+            recordToDispatch = flushPendingLocked(reason: "expired", clearsSpan: true)
+        } else if let insertionStartLocation,
+                  insertionStartLocation >= active.startLocation,
+                  insertionStartLocation <= active.endLocation {
             active.replacementText = text
             activeSpan = active
             recordToDispatch = flushPendingLocked(reason: "replacement_commit", clearsSpan: true)
@@ -437,7 +453,7 @@ final class AIAcceptedFeedbackTracker: @unchecked Sendable {
         active.debounceTask = nil
         flushGeneration &+= 1
         let deletedLength = active.pendingRanges.reduce(0) { $0 + $1.length }
-        let acceptedLength = max(1, deletedLength + (active.currentText as NSString).length)
+        let acceptedLength = max(1, active.initialTrackedLengthUTF16)
         let deletedRatio = min(1, Double(deletedLength) / Double(acceptedLength))
         let strength = Self.strength(
             deletedRatio: deletedRatio,

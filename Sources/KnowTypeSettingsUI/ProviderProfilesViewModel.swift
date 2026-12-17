@@ -21,6 +21,8 @@ public final class ProviderProfilesViewModel: ObservableObject {
     @Published public private(set) var isPersistenceBlocked: Bool
     @Published public private(set) var draftConnectionStatus: ProviderConnectionStatus
     @Published public private(set) var savedConnectionStatus: ProviderConnectionStatus
+    @Published public private(set) var draftSyncRevision: UInt64 = 0
+    @Published public var draftHeaderValidationErrors: [String] = []
 
     private let profileStore: any ProviderProfileStore
     private let secretStore: any SecretStore
@@ -30,6 +32,8 @@ public final class ProviderProfilesViewModel: ObservableObject {
     private var persistenceBlockedError: Error?
     private var draftConnectionTestGeneration: UInt64 = 0
     private var savedConnectionTestGeneration: UInt64 = 0
+    private let draftConnectionTestTaskBox = CancellableConnectionTaskBox()
+    private let savedConnectionTestTaskBox = CancellableConnectionTaskBox()
 
     public init(
         profileStore: any ProviderProfileStore,
@@ -52,13 +56,12 @@ public final class ProviderProfilesViewModel: ObservableObject {
         let resolvedErrorMessage: String?
 
         do {
-            let loaded = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(
+            let loaded = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(
                 from: profileStore
             )
             if loaded.isUninitializedEmpty && loadDefaultsWhenEmpty {
-                let defaults = ProviderProfileEditingPolicy.profileScopedSecrets(ProviderProfileTemplates.defaultProfiles())
                 resolvedFile = loaded
-                resolvedProfiles = defaults
+                resolvedProfiles = Self.unpersistedSeededDefaultProfiles()
             } else {
                 resolvedFile = loaded
                 resolvedProfiles = loaded.profiles
@@ -74,12 +77,19 @@ public final class ProviderProfilesViewModel: ObservableObject {
         self.file = resolvedFile
         self.profiles = resolvedProfiles
         self.selectedProfileID = firstProfile?.id
+        var fallbackProfile = ProviderProfileTemplates.defaultProfile(kind: .openAIChat, isDefault: true)
+        fallbackProfile.secretName = nil
         self.draft = ProviderProfileDraft(
-            profile: firstProfile ?? ProviderProfileTemplates.defaultProfile(kind: .openAIChat, isDefault: true)
+            profile: firstProfile ?? fallbackProfile
         )
         self.lastErrorMessage = resolvedErrorMessage
         self.persistenceBlockedError = resolvedErrorMessage.map(ProviderProfilesViewModelError.loadFailed)
         self.isPersistenceBlocked = self.persistenceBlockedError != nil
+    }
+
+    deinit {
+        draftConnectionTestTaskBox.cancel()
+        savedConnectionTestTaskBox.cancel()
     }
 
     public convenience init() throws {
@@ -108,15 +118,20 @@ public final class ProviderProfilesViewModel: ObservableObject {
         selectedProfileID = id
         draft = ProviderProfileDraft(profile: profile)
         validationErrors = []
+        markDraftHeadersSynchronized()
         resetDraftConnectionStatus()
     }
 
     public func createProfile(kind: ProviderKind) {
-        var profile = ProviderProfileTemplates.defaultProfile(kind: kind)
+        var profile = ProviderProfileTemplates.defaultProfile(
+            kind: kind,
+            isDefault: !profiles.contains(where: \.isDefault)
+        )
         profile.secretName = nil
         selectedProfileID = profile.id
         draft = ProviderProfileDraft(profile: profile)
         validationErrors = []
+        markDraftHeadersSynchronized()
         resetDraftConnectionStatus()
     }
 
@@ -133,8 +148,8 @@ public final class ProviderProfilesViewModel: ObservableObject {
         }
 
         let existingProfile = profiles.first(where: { $0.id == draft.id })
-        if let existingProfile, existingProfile.kind == kind {
-            draft.kind = existingProfile.kind
+        if let existingProfile, ProviderProfileEditingPolicy.areKindsSecretCompatible(existingProfile.kind, kind) {
+            draft.kind = kind
             draft.baseURL = existingProfile.baseURL.absoluteString
             draft.model = existingProfile.model
             draft.timeoutSeconds = existingProfile.timeoutSeconds
@@ -156,6 +171,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             draft.customResponsePath = template.customResponsePath ?? ""
         }
         validationErrors = []
+        markDraftHeadersSynchronized()
         resetDraftConnectionStatus()
     }
 
@@ -184,7 +200,10 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return false
         }
 
-        validationErrors = ProviderProfileEditingPolicy.saveValidationErrors(draft: draft, profiles: profiles)
+        validationErrors = ProviderProfileEditingPolicy.mergedValidationErrors(
+            ProviderProfileEditingPolicy.saveValidationErrors(draft: draft, profiles: profiles),
+            draftHeaderValidationErrors
+        )
         guard validationErrors.isEmpty else {
             return false
         }
@@ -203,7 +222,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             let committedFile = try profileStore.transactProfiles(
                 expectedRevision: baseline.revision,
                 { current in
-                    guard current == baseline else {
+                    guard Self.migratedInMemory(current) == baseline else {
                         throw ProviderProfileStoreError.revisionConflict(
                             expected: baseline.revision,
                             actual: current.revision
@@ -231,6 +250,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             file = committedFile
             selectedProfileID = plan.selectedProfileID
             draft = plan.postSaveDraft
+            markDraftHeadersSynchronized()
             lastErrorMessage = cleanupMessage(
                 for: plan.secretMutation.supersededSecretName,
                 committedProfiles: committedFile.profiles
@@ -273,6 +293,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             }
             return updated
         }
+
         var updatedFile = file
         updatedFile.profiles = updatedProfiles
         let baseline = file
@@ -331,6 +352,19 @@ public final class ProviderProfilesViewModel: ObservableObject {
             remaining[0].isDefault = true
         }
 
+        if file.isUninitializedEmpty,
+           !file.profiles.contains(where: { $0.id == id }) {
+            profiles = remaining
+            if selectedProfileID == id {
+                selectFallbackProfileAfterDeletion()
+            } else if let activeDefaultID = remaining.first(where: \.isDefault)?.id {
+                reconcileDraftDefaultState(activeProfileID: activeDefaultID)
+            }
+            validationErrors = []
+            resetConnectionStatus()
+            return true
+        }
+
         var updatedFile = file
         updatedFile.profiles = remaining
         let baseline = file
@@ -365,14 +399,12 @@ public final class ProviderProfilesViewModel: ObservableObject {
     @discardableResult
     public func reloadProfiles() -> Bool {
         do {
-            let loaded = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(
+            let loaded = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(
                 from: profileStore
             )
             let resolvedProfiles: [ProviderProfile]
             if loaded.isUninitializedEmpty && loadDefaultsWhenEmpty {
-                resolvedProfiles = ProviderProfileEditingPolicy.profileScopedSecrets(
-                    ProviderProfileTemplates.defaultProfiles()
-                )
+                resolvedProfiles = Self.unpersistedSeededDefaultProfiles()
             } else {
                 resolvedProfiles = loaded.profiles
             }
@@ -388,6 +420,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
                let matching = resolvedProfiles.first(where: { $0.id == currentID }) {
                 selectedProfileID = matching.id
                 draft = ProviderProfileDraft(profile: matching)
+                markDraftHeadersSynchronized()
             } else {
                 selectFallbackProfileAfterDeletion()
             }
@@ -395,22 +428,31 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return true
         } catch {
             let message = error.localizedDescription
+            profiles = []
+            selectedProfileID = nil
             lastErrorMessage = message
             persistenceBlockedError = ProviderProfilesViewModelError.loadFailed(message)
             isPersistenceBlocked = true
+            markDraftHeadersSynchronized()
             return false
         }
     }
 
     @discardableResult
     public func resetToDefaultProfiles() -> Bool {
-        let defaults = ProviderProfileEditingPolicy.profileScopedSecrets(
-            ProviderProfileTemplates.defaultProfiles()
-        )
+        let defaults = Self.unpersistedSeededDefaultProfiles()
         let baselineRevision = file.revision
         do {
             let resetFile: ProviderProfilesFile
+            let resolvedFileStore: FileProviderProfileStore?
             if let fileStore = profileStore as? FileProviderProfileStore {
+                resolvedFileStore = fileStore
+            } else if let retryableStore = profileStore as? RetryableDefaultProviderProfileStore {
+                resolvedFileStore = try retryableStore.resolveFileStore()
+            } else {
+                resolvedFileStore = nil
+            }
+            if let fileStore = resolvedFileStore {
                 let outcome = try fileStore.backupCorruptFileAndReset(
                     to: defaults,
                     minimumRevision: baselineRevision
@@ -466,6 +508,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             updated.isDefault = existing.id == id
             return updated
         }
+
         var updatedFile = file
         updatedFile.profiles = updatedProfiles
         let baseline = file
@@ -500,7 +543,10 @@ public final class ProviderProfilesViewModel: ObservableObject {
             draft: draft
         )
 
-        let connectionValidationErrors = ProviderProfileEditingPolicy.validate(snapshot.draft)
+        let connectionValidationErrors = ProviderProfileEditingPolicy.mergedValidationErrors(
+            ProviderProfileEditingPolicy.validate(snapshot.draft),
+            draftHeaderValidationErrors
+        )
         guard connectionValidationErrors.isEmpty else {
             validationErrors = ProviderProfileEditingPolicy.mergedValidationErrors(
                 connectionValidationErrors,
@@ -513,10 +559,35 @@ public final class ProviderProfilesViewModel: ObservableObject {
 
         draftConnectionTestGeneration &+= 1
         let generation = draftConnectionTestGeneration
+        draftConnectionStatus = .testing
+        let profileStore = self.profileStore
+        let secretStore = self.secretStore
+        let profilesSnapshot = self.profiles
+        let isSeededUninitialized = self.file.isUninitializedEmpty
+        let connectionTester = self.connectionTester
+        let draftSnapshot = snapshot.draft
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let configuration = try Self.resolveDraftConnectionConfiguration(
+                for: draftSnapshot,
+                profiles: profilesSnapshot,
+                isSeededUninitialized: isSeededUninitialized,
+                profileStore: profileStore,
+                secretStore: secretStore
+            )
+            try Task.checkCancellation()
+            return try await connectionTester(configuration)
+        }
+        draftConnectionTestTaskBox.replace(with: task)
+        defer {
+            draftConnectionTestTaskBox.clearIfCurrent(task)
+        }
         do {
-            let configuration = try resolveDraftConnectionConfiguration(for: snapshot.draft)
-            draftConnectionStatus = .testing
-            let result = try await connectionTester(configuration)
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
             guard isCurrentConnectionTest(generation: generation, snapshot: snapshot) else {
                 return false
             }
@@ -524,13 +595,16 @@ public final class ProviderProfilesViewModel: ObservableObject {
                 String(
                     format: SettingsLocalization.string("settings.provider.connection.success"),
                     result.providerName,
-                    result.candidateCount
+                    Int64(result.candidateCount)
                 )
             )
             return true
         } catch {
             guard isCurrentConnectionTest(generation: generation, snapshot: snapshot) else {
                 return false
+            }
+            if isRevisionConflict(error) {
+                refreshProfilesReadOnlyPreservingDraft()
             }
             draftConnectionStatus = .failure(error.localizedDescription)
             return false
@@ -554,10 +628,32 @@ public final class ProviderProfilesViewModel: ObservableObject {
         savedConnectionTestGeneration &+= 1
         let generation = savedConnectionTestGeneration
         let snapshot = SavedConnectionTestSnapshot(profile: cachedProfile)
+        savedConnectionStatus = .testing
+        let profileStore = self.profileStore
+        let secretStore = self.secretStore
+        let isSeededUninitialized = self.file.isUninitializedEmpty
+        let connectionTester = self.connectionTester
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let configuration = try Self.resolveSavedConnectionConfiguration(
+                for: cachedProfile,
+                isSeededUninitialized: isSeededUninitialized,
+                profileStore: profileStore,
+                secretStore: secretStore
+            )
+            try Task.checkCancellation()
+            return try await connectionTester(configuration)
+        }
+        savedConnectionTestTaskBox.replace(with: task)
+        defer {
+            savedConnectionTestTaskBox.clearIfCurrent(task)
+        }
         do {
-            let configuration = try resolveSavedConnectionConfiguration(for: cachedProfile)
-            savedConnectionStatus = .testing
-            let result = try await connectionTester(configuration)
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
             guard isCurrentSavedConnectionTest(generation: generation, snapshot: snapshot) else {
                 return false
             }
@@ -565,13 +661,16 @@ public final class ProviderProfilesViewModel: ObservableObject {
                 String(
                     format: SettingsLocalization.string("settings.provider.connection.success"),
                     result.providerName,
-                    result.candidateCount
+                    Int64(result.candidateCount)
                 )
             )
             return true
         } catch {
             guard isCurrentSavedConnectionTest(generation: generation, snapshot: snapshot) else {
                 return false
+            }
+            if isRevisionConflict(error) {
+                refreshProfilesReadOnlyPreservingDraft()
             }
             savedConnectionStatus = .failure(error.localizedDescription)
             return false
@@ -593,6 +692,26 @@ public final class ProviderProfilesViewModel: ObservableObject {
             emptyProfile.isDefault = true
             draft = ProviderProfileDraft(profile: emptyProfile)
         }
+        markDraftHeadersSynchronized()
+    }
+
+    private func markDraftHeadersSynchronized() {
+        draftHeaderValidationErrors = []
+        draftSyncRevision &+= 1
+    }
+
+    private static func unpersistedSeededDefaultProfiles() -> [ProviderProfile] {
+        ProviderProfileTemplates.defaultProfiles().map { profile in
+            var unpersisted = profile
+            unpersisted.secretName = nil
+            return unpersisted
+        }
+    }
+
+    nonisolated private static func migratedInMemory(_ file: ProviderProfilesFile) -> ProviderProfilesFile {
+        var migrated = file
+        migrated.profiles = ProviderProfileTemplates.migratingRetiredModels(in: file.profiles)
+        return migrated
     }
 
     private func resetConnectionStatus() {
@@ -600,11 +719,16 @@ public final class ProviderProfilesViewModel: ObservableObject {
         resetSavedConnectionStatus()
     }
 
-    private func resolveDraftConnectionConfiguration(
-        for draft: ProviderProfileDraft
+    nonisolated private static func resolveDraftConnectionConfiguration(
+        for draft: ProviderProfileDraft,
+        profiles: [ProviderProfile],
+        isSeededUninitialized: Bool,
+        profileStore: any ProviderProfileStore,
+        secretStore: any SecretStore
     ) throws -> ProviderConfiguration {
         let trimmedAPIKey = draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedAPIKey.isEmpty,
+              draft.kind != .ollamaNative,
               let draftSecretName = draft.secretName else {
             return try ProviderProfileEditingPolicy.makeConnectionConfiguration(
                 draft: draft,
@@ -614,7 +738,6 @@ public final class ProviderProfilesViewModel: ObservableObject {
         }
 
         let originalProfile = profiles.first(where: { $0.id == draft.id })
-        let isSeededUninitialized = file.isUninitializedEmpty
         return try profileStore.withSharedLock { latestFile in
             if isSeededUninitialized && latestFile.isUninitializedEmpty {
                 return try ProviderProfileEditingPolicy.makeConnectionConfiguration(
@@ -624,8 +747,9 @@ public final class ProviderProfilesViewModel: ObservableObject {
                 )
             }
 
+            let migratedLatest = migratedInMemory(latestFile)
             guard let originalProfile,
-                  let persisted = latestFile.profiles.first(where: { $0.id == draft.id }),
+                  let persisted = migratedLatest.profiles.first(where: { $0.id == draft.id }),
                   persisted.secretName == draftSecretName,
                   originalProfile.secretName == draftSecretName,
                   ProviderProfileEditingPolicy.areKindsSecretCompatible(persisted.kind, originalProfile.kind),
@@ -636,23 +760,26 @@ public final class ProviderProfilesViewModel: ObservableObject {
 
             return try ProviderProfileEditingPolicy.makeConnectionConfiguration(
                 draft: draft,
-                profiles: latestFile.profiles,
+                profiles: migratedLatest.profiles,
                 secretResolver: { try secretStore.secret(named: $0) }
             )
         }
     }
 
-    private func resolveSavedConnectionConfiguration(
-        for cachedProfile: ProviderProfile
+    nonisolated private static func resolveSavedConnectionConfiguration(
+        for cachedProfile: ProviderProfile,
+        isSeededUninitialized: Bool,
+        profileStore: any ProviderProfileStore,
+        secretStore: any SecretStore
     ) throws -> ProviderConfiguration {
         let targetID = cachedProfile.id
-        let isSeededUninitialized = file.isUninitializedEmpty
         return try profileStore.withSharedLock { latestFile in
             let currentProfile: ProviderProfile
             if isSeededUninitialized && latestFile.isUninitializedEmpty {
                 currentProfile = cachedProfile
             } else {
-                guard let persisted = latestFile.profiles.first(where: { $0.id == targetID }) else {
+                let migratedLatest = migratedInMemory(latestFile)
+                guard let persisted = migratedLatest.profiles.first(where: { $0.id == targetID }) else {
                     throw ProviderProfilesViewModelError.staleBaseline
                 }
                 currentProfile = persisted
@@ -662,15 +789,13 @@ public final class ProviderProfilesViewModel: ObservableObject {
             if let message = ProviderProfileEditingPolicy.validate(savedDraft).first {
                 throw ProviderProfilesViewModelError.validationFailed(message)
             }
-            if isPlaceholderCustomHTTPProfile(currentProfile) {
-                throw ProviderProfilesViewModelError.validationFailed(
-                    SettingsLocalization.string("settings.provider.validation.customHTTPPlaceholder")
-                )
-            }
 
             var resolvableProfile = currentProfile
-            if ProviderProfileEditingPolicy.acceptsOptionalSecret(currentProfile),
-               let secretName = currentProfile.secretName {
+            if !ProviderProfileEditingPolicy.requiresSecret(currentProfile),
+               !ProviderProfileEditingPolicy.acceptsOptionalSecret(currentProfile) {
+                resolvableProfile.secretName = nil
+            } else if ProviderProfileEditingPolicy.acceptsOptionalSecret(currentProfile),
+                      let secretName = currentProfile.secretName {
                 let rawSecret = try secretStore.secret(named: secretName)
                 if rawSecret?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
                     resolvableProfile.secretName = nil
@@ -694,30 +819,18 @@ public final class ProviderProfilesViewModel: ObservableObject {
         if let message = ProviderProfileEditingPolicy.validate(savedDraft).first {
             throw ProviderProfilesViewModelError.validationFailed(message)
         }
-        if isPlaceholderCustomHTTPProfile(profile) {
-            throw ProviderProfilesViewModelError.validationFailed(
-                SettingsLocalization.string("settings.provider.validation.customHTTPPlaceholder")
-            )
-        }
         let configuration = try ProviderProfileEditingPolicy.makeConnectionConfiguration(
             draft: savedDraft,
             profiles: profiles,
             secretResolver: { try secretStore.secret(named: $0) }
         )
         var normalizedProfile = profile
-        if ProviderProfileEditingPolicy.acceptsOptionalSecret(profile),
-           configuration.apiKey == nil {
+        if (!ProviderProfileEditingPolicy.requiresSecret(profile)
+            && !ProviderProfileEditingPolicy.acceptsOptionalSecret(profile))
+            || (ProviderProfileEditingPolicy.acceptsOptionalSecret(profile) && configuration.apiKey == nil) {
             normalizedProfile.secretName = nil
         }
         return normalizedProfile
-    }
-
-    private func isPlaceholderCustomHTTPProfile(_ profile: ProviderProfile) -> Bool {
-        guard profile.kind == .customHTTP,
-              let host = profile.baseURL.host(percentEncoded: false)?.lowercased() else {
-            return false
-        }
-        return host == "example.com" || host.hasSuffix(".example.com")
     }
 
     private func commit(
@@ -725,7 +838,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
         against baseline: ProviderProfilesFile
     ) throws -> ProviderProfilesFile {
         try profileStore.transactProfiles(expectedRevision: baseline.revision) { current in
-            guard current == baseline else {
+            guard Self.migratedInMemory(current) == baseline else {
                 throw ProviderProfileStoreError.revisionConflict(
                     expected: baseline.revision,
                     actual: current.revision
@@ -736,20 +849,34 @@ public final class ProviderProfilesViewModel: ObservableObject {
     }
 
     private func refreshAfterRevisionConflict() {
+        guard refreshProfilesReadOnlyPreservingDraft() else {
+            return
+        }
+        lastErrorMessage = ProviderProfilesViewModelError.staleBaseline.localizedDescription
+        resetConnectionStatus()
+    }
+
+    @discardableResult
+    private func refreshProfilesReadOnlyPreservingDraft() -> Bool {
         do {
-            let currentFile = try profileStore.loadProfiles()
+            let currentFile = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(
+                from: profileStore
+            )
             file = currentFile
             if currentFile.isUninitializedEmpty && loadDefaultsWhenEmpty {
-                profiles = ProviderProfileEditingPolicy.profileScopedSecrets(
-                    ProviderProfileTemplates.defaultProfiles()
-                )
+                profiles = Self.unpersistedSeededDefaultProfiles()
             } else {
                 profiles = currentFile.profiles
             }
-            lastErrorMessage = ProviderProfilesViewModelError.staleBaseline.localizedDescription
-            resetConnectionStatus()
+            return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            let message = error.localizedDescription
+            profiles = []
+            selectedProfileID = nil
+            lastErrorMessage = message
+            persistenceBlockedError = ProviderProfilesViewModelError.loadFailed(message)
+            isPersistenceBlocked = true
+            return false
         }
     }
 
@@ -794,11 +921,13 @@ public final class ProviderProfilesViewModel: ObservableObject {
 
     private func resetDraftConnectionStatus() {
         draftConnectionTestGeneration &+= 1
+        draftConnectionTestTaskBox.cancel()
         draftConnectionStatus = .idle
     }
 
     private func resetSavedConnectionStatus() {
         savedConnectionTestGeneration &+= 1
+        savedConnectionTestTaskBox.cancel()
         savedConnectionStatus = .idle
     }
 
@@ -824,6 +953,35 @@ public final class ProviderProfilesViewModel: ObservableObject {
             return profiles.first { $0.id == profileID }
         }
         return profiles.first(where: \.isDefault)
+    }
+}
+
+private final class CancellableConnectionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<ProviderConnectionDiagnosticResult, Error>?
+
+    func replace(with newTask: Task<ProviderConnectionDiagnosticResult, Error>?) {
+        lock.lock()
+        let previous = task
+        task = newTask
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func clearIfCurrent(_ expected: Task<ProviderConnectionDiagnosticResult, Error>) {
+        lock.lock()
+        if task == expected {
+            task = nil
+        }
+        lock.unlock()
+    }
+
+    func cancel() {
+        replace(with: nil)
+    }
+
+    deinit {
+        cancel()
     }
 }
 
@@ -939,7 +1097,10 @@ public struct ProviderProfileDraft: Equatable, Sendable, Identifiable {
             throw ProviderProfileDraftError.invalidBaseURL
         }
         var cleanedHeaders: [String: String] = [:]
-        for (rawKey, rawValue) in headers {
+        for rawKey in headers.keys.sorted() {
+            guard let rawValue = headers[rawKey] else {
+                continue
+            }
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else {
                 continue

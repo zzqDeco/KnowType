@@ -86,6 +86,7 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
     var title: String
     var subtitle: String
     var statusRows: [SettingsKeyValuePresentation]
+    var providerLoadErrorMessage: String?
     var checkInstallActionLabel: String
     var configureAIActionLabel: String
     var openRimeUserFolderActionLabel: String
@@ -95,7 +96,9 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
         profiles: [ProviderProfile],
         selectedProfileID: String?,
         runtimePreferences: InputMethodRuntimePreferences,
-        diagnosticsStatus: InstallationDiagnosticsStatus?
+        diagnosticsStatus: InstallationDiagnosticsStatus?,
+        isPersistenceBlocked: Bool = false,
+        providerLoadErrorMessage: String? = nil
     ) {
         self.title = SettingsLocalization.string("settings.overview.title")
         self.subtitle = SettingsLocalization.string("settings.overview.subtitle")
@@ -119,9 +122,13 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
             inputStatus = SettingsLocalization.string("settings.overview.input.checking")
         }
 
+        self.providerLoadErrorMessage = isPersistenceBlocked ? providerLoadErrorMessage : nil
+
         let activeProfile = profiles.first(where: \.isDefault)
         let aiStatus: String
-        if runtimePreferences.cloudContinuationEnabled {
+        if isPersistenceBlocked {
+            aiStatus = SettingsLocalization.string("settings.overview.ai.loadFailed")
+        } else if runtimePreferences.cloudContinuationEnabled {
             if let activeProfile {
                 aiStatus = String(
                     format: SettingsLocalization.string("settings.overview.ai.enabled"),
@@ -215,9 +222,15 @@ struct ProviderProfileDraftPresentation: Equatable, Sendable {
         self.kindPickerLabel = SettingsLocalization.string("settings.provider.kind")
         self.baseURLFieldLabel = SettingsLocalization.string("settings.provider.baseURL")
         self.modelFieldLabel = SettingsLocalization.string("settings.provider.model")
+        let clampedTimeoutSeconds: Int
+        if draft.timeoutSeconds.isFinite {
+            clampedTimeoutSeconds = Int(min(max(draft.timeoutSeconds, 0), 120))
+        } else {
+            clampedTimeoutSeconds = 0
+        }
         self.timeoutLabel = String(
             format: SettingsLocalization.string("settings.provider.timeout"),
-            Int(draft.timeoutSeconds)
+            Int64(clampedTimeoutSeconds)
         )
         self.defaultProviderLabel = SettingsLocalization.string("settings.provider.default")
         self.showsCustomHTTPFields = draft.kind == .customHTTP

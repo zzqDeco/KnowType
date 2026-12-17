@@ -16,7 +16,6 @@ final class InputHotPathPerformanceTests: XCTestCase {
             runtimePreferenceStore: PerfRuntimePreferenceStore(),
             initialRuntimePreferences: .standard,
             initialAppBundleID: client.bundleIdentifier,
-            userSelectionHistoryPersistence: nil,
             conversionEngine: engine,
             host: host,
             anchorResolver: CandidateAnchorResolver(
@@ -401,7 +400,6 @@ final class InputHotPathPerformanceTests: XCTestCase {
             runtimePreferenceStore: PerfRuntimePreferenceStore(),
             initialRuntimePreferences: .standard,
             initialAppBundleID: client.bundleIdentifier,
-            userSelectionHistoryPersistence: nil,
             conversionEngine: RimeConversionEngine(configuration: configuration),
             host: host,
             anchorResolver: CandidateAnchorResolver(

@@ -34,10 +34,7 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         let preferences = InputMethodRuntimePreferences(
             candidatePageSize: 6,
             candidateLayoutMode: .verticalPreferred,
-            cloudContinuationEnabled: false,
-            localContinuationEnabledWhenNoProvider: false,
-            continuationLengthLevel: .long,
-            maxContinuationCandidates: 3
+            cloudContinuationEnabled: false
         )
 
         try store.savePreferences(preferences)
@@ -47,12 +44,10 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
 
     func testPreferencesClampOutOfRangeValues() {
         let preferences = InputMethodRuntimePreferences(
-            candidatePageSize: 99,
-            maxContinuationCandidates: 99
+            candidatePageSize: 99
         )
 
         XCTAssertEqual(preferences.candidatePageSize, 9)
-        XCTAssertEqual(preferences.maxContinuationCandidates, 6)
     }
 
     func testStoreFallsBackForInvalidRawValues() {
@@ -74,17 +69,12 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         preferences.candidatePageSize = 50
         XCTAssertEqual(preferences.candidatePageSize, 9)
 
-        preferences.maxContinuationCandidates = 0
-        XCTAssertEqual(preferences.maxContinuationCandidates, 1)
-        preferences.maxContinuationCandidates = 50
-        XCTAssertEqual(preferences.maxContinuationCandidates, 6)
-
         let json = """
         {
           "inputScheme": "xiaohe",
           "candidatePageSize": -10,
           "candidateLayoutMode": "verticalPreferred",
-          "cloudContinuationEnabled": true,
+          "cloudContinuationEnabled": false,
           "localContinuationEnabledWhenNoProvider": false,
           "continuationLengthLevel": "short",
           "maxContinuationCandidates": 42
@@ -93,8 +83,7 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         let decoded = try JSONDecoder().decode(InputMethodRuntimePreferences.self, from: Data(json.utf8))
         XCTAssertEqual(decoded.candidatePageSize, 1)
         XCTAssertEqual(decoded.candidateLayoutMode, .verticalPreferred)
-        XCTAssertEqual(decoded.continuationLengthLevel, .short)
-        XCTAssertEqual(decoded.maxContinuationCandidates, 6)
+        XCTAssertFalse(decoded.cloudContinuationEnabled)
     }
 
     func testStoreRejectsWrongUserDefaultsValueTypesAndFallsBackToStandard() {
@@ -116,10 +105,7 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         defaults.set(true, forKey: "runtime.candidates.pageSize")
         defaults.set(false, forKey: "runtime.ai.maxContinuationCandidates")
         XCTAssertEqual(store.loadPreferences().candidatePageSize, InputMethodRuntimePreferences.standard.candidatePageSize)
-        XCTAssertEqual(
-            store.loadPreferences().maxContinuationCandidates,
-            InputMethodRuntimePreferences.standard.maxContinuationCandidates
-        )
+        XCTAssertEqual(store.loadPreferences(), .standard)
     }
 
     private func makeStore() -> UserDefaultsInputMethodRuntimePreferenceStore {

@@ -149,8 +149,11 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
               !suggestion.prefixCandidates.isEmpty else {
             return nil
         }
-        let highlightedIndex = engine.snapshot.highlightedIndex
-        guard suggestion.prefixCandidates.indices.contains(highlightedIndex) else {
+        let snapshot = engine.snapshot
+        guard let highlightedIndex = resolvedHighlightedSuggestionIndex(
+            snapshot: snapshot,
+            prefixCandidates: suggestion.prefixCandidates
+        ) else {
             return nil
         }
         let candidate = suggestion.prefixCandidates[highlightedIndex]
@@ -167,12 +170,12 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         engine: inout any KnowTypeConversionEngine
     ) -> InputNativeCandidateNavigationResult {
         let snapshot = engine.snapshot
-        guard snapshot.candidates.indices.contains(index) else {
+        guard let candidate = snapshot.candidates.first(where: { $0.index == index }) else {
             return InputNativeCandidateNavigationResult(handled: true)
         }
         return InputNativeCandidateNavigationResult(
             handled: true,
-            conversionResult: engine.process(.selectCandidateOnCurrentPage(index)),
+            conversionResult: engine.process(.selectCandidateOnCurrentPage(candidate.index)),
             consumesUnhandledConversionResult: true
         )
     }
@@ -211,7 +214,7 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         guard engine.isNativeActive,
               Self.isNativeSelectablePrefixOrFull(selection),
               let nativeIndex = nativeCandidateIndex(for: selection, engine: engine),
-              nativeIndex != engine.snapshot.highlightedIndex else {
+              nativeIndex != highlightedCandidateNativeIndex(in: engine.snapshot) else {
             return .ignored()
         }
         let result = engine.process(.highlightCandidateOnCurrentPage(nativeIndex))
@@ -232,7 +235,7 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
               let nativeIndex = nativeCandidateIndex(for: selection, engine: engine) else {
             return false
         }
-        return nativeIndex != engine.snapshot.highlightedIndex
+        return nativeIndex != highlightedCandidateNativeIndex(in: engine.snapshot)
     }
 
     func moveNativeCandidatePage(
@@ -336,10 +339,12 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         guard !snapshot.candidates.isEmpty else {
             return .ignored()
         }
-        let currentIndex = min(max(snapshot.highlightedIndex, 0), snapshot.candidates.count - 1)
+        let currentIndex = resolvedHighlightedCandidateArrayIndex(in: snapshot)
+            ?? min(max(snapshot.highlightedIndex, 0), snapshot.candidates.count - 1)
         let targetIndex = currentIndex + delta
         if snapshot.candidates.indices.contains(targetIndex) {
-            let result = engine.process(.highlightCandidateOnCurrentPage(targetIndex))
+            let targetNativeIndex = snapshot.candidates[targetIndex].index
+            let result = engine.process(.highlightCandidateOnCurrentPage(targetNativeIndex))
             guard result.handled else {
                 return .ignored()
             }
@@ -359,10 +364,19 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
             guard pageResult.handled else {
                 return InputNativeCandidateNavigationResult(handled: true)
             }
-            let highlightResult = engine.process(.highlightCandidateOnCurrentPage(0))
+            if let conversionResult = pageResult.conversionResult {
+                return InputNativeCandidateNavigationResult(
+                    handled: true,
+                    conversionResult: conversionResult,
+                    effects: pageResult.effects
+                )
+            }
             var effects = pageResult.effects
-            if highlightResult.handled {
-                effects.append(.refreshNativeHighlightPresentation)
+            if let firstNativeIndex = engine.snapshot.candidates.first?.index {
+                let highlightResult = engine.process(.highlightCandidateOnCurrentPage(firstNativeIndex))
+                if highlightResult.handled {
+                    effects.append(.refreshNativeHighlightPresentation)
+                }
             }
             return InputNativeCandidateNavigationResult(handled: true, effects: effects)
         }
@@ -376,16 +390,54 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         guard pageResult.handled else {
             return InputNativeCandidateNavigationResult(handled: true)
         }
+        if let conversionResult = pageResult.conversionResult {
+            return InputNativeCandidateNavigationResult(
+                handled: true,
+                conversionResult: conversionResult,
+                effects: pageResult.effects
+            )
+        }
         let previousPageSnapshot = engine.snapshot
-        guard let lastIndex = previousPageSnapshot.candidates.indices.last else {
+        guard let lastNativeIndex = previousPageSnapshot.candidates.last?.index else {
             return InputNativeCandidateNavigationResult(handled: true, effects: pageResult.effects)
         }
-        let highlightResult = engine.process(.highlightCandidateOnCurrentPage(lastIndex))
+        let highlightResult = engine.process(.highlightCandidateOnCurrentPage(lastNativeIndex))
         var effects = pageResult.effects
         if highlightResult.handled {
             effects.append(.refreshNativeHighlightPresentation)
         }
         return InputNativeCandidateNavigationResult(handled: true, effects: effects)
+    }
+
+    private func resolvedHighlightedCandidateArrayIndex(in snapshot: ConversionEngineSnapshot) -> Int? {
+        if snapshot.candidates.indices.contains(snapshot.highlightedIndex) {
+            return snapshot.highlightedIndex
+        }
+        return snapshot.candidates.firstIndex(where: { $0.index == snapshot.highlightedIndex })
+    }
+
+    private func highlightedCandidateNativeIndex(in snapshot: ConversionEngineSnapshot) -> Int? {
+        guard let arrayIndex = resolvedHighlightedCandidateArrayIndex(in: snapshot) else {
+            return nil
+        }
+        return snapshot.candidates[arrayIndex].index
+    }
+
+    private func resolvedHighlightedSuggestionIndex(
+        snapshot: ConversionEngineSnapshot,
+        prefixCandidates: [CorrectionCandidate]
+    ) -> Int? {
+        if let nativeIndex = highlightedCandidateNativeIndex(in: snapshot),
+           let matched = prefixCandidates.firstIndex(where: {
+               ConversionCandidateSource.nativeIndex(from: $0.source) == nativeIndex
+           }) {
+            return matched
+        }
+        if let arrayIndex = resolvedHighlightedCandidateArrayIndex(in: snapshot),
+           prefixCandidates.indices.contains(arrayIndex) {
+            return arrayIndex
+        }
+        return nil
     }
 
     private func pageNavigationResult(
@@ -412,14 +464,16 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         guard result.handled else {
             return .ignored()
         }
+        let hasCommitText = result.commitText?.isEmpty == false
         if consumeOnlyWhenSnapshotChanges,
            result.snapshot == snapshotBeforePage,
-           result.commitText == nil {
+           !hasCommitText {
             return .ignored()
         }
         return InputNativeCandidateNavigationResult(
             handled: true,
-            effects: [.publishLocalSuggestion]
+            conversionResult: hasCommitText ? result : nil,
+            effects: hasCommitText ? [] : [.publishLocalSuggestion]
         )
     }
 

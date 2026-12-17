@@ -99,6 +99,7 @@ protocol InputControllerClient: AnyObject, Sendable, InputClientGeometryProvidin
     )
     func insertText(_ text: String, replacementRange: NSRange)
     func characterBeforeCaret() -> Character?
+    func characterBeforeCaret(at selectedRange: NSRange) -> Character?
 }
 
 extension InputControllerClient {
@@ -108,6 +109,10 @@ extension InputControllerClient {
 
     func characterBeforeCaret() -> Character? {
         nil
+    }
+
+    func characterBeforeCaret(at _: NSRange) -> Character? {
+        characterBeforeCaret()
     }
 }
 
@@ -120,17 +125,6 @@ protocol InputControllerHost: AnyObject {
     func schedulePostInsertCaretVerification(_ operation: @escaping @Sendable () -> Void)
 }
 
-protocol InputControllerUserSelectionHistoryPersisting: AnyObject, Sendable {
-    func loadHistory(maxEntries: Int) -> [String]
-    func recordSelection(
-        _ text: String,
-        currentHistory: [String],
-        maxEntries: Int
-    ) -> [String]
-    func flushHistory(_ currentHistory: [String], maxEntries: Int)
-}
-
-extension UserSelectionHistoryPersistence: InputControllerUserSelectionHistoryPersisting {}
 
 #if canImport(InputMethodKit)
 import AppKit
@@ -138,13 +132,25 @@ import AppKit
 
 final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked Sendable {
     private let client: IMKTextInput
+    private let bundleIdentifierLock = NSLock()
+    private var cachedBundleIdentifier: String??
 
     init(client: IMKTextInput) {
         self.client = client
     }
 
     var bundleIdentifier: String? {
-        client.bundleIdentifier()
+        bundleIdentifierLock.lock()
+        if let cachedBundleIdentifier {
+            bundleIdentifierLock.unlock()
+            return cachedBundleIdentifier
+        }
+        bundleIdentifierLock.unlock()
+        let resolved = client.bundleIdentifier()
+        bundleIdentifierLock.lock()
+        cachedBundleIdentifier = .some(resolved)
+        bundleIdentifierLock.unlock()
+        return resolved
     }
 
     var processIdentifier: pid_t? {
@@ -186,7 +192,10 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
     }
 
     func characterBeforeCaret() -> Character? {
-        let range = selectedRange
+        characterBeforeCaret(at: selectedRange)
+    }
+
+    func characterBeforeCaret(at range: NSRange) -> Character? {
         guard range.isValidCollapsedRange,
               range.location > 0 else {
             return nil

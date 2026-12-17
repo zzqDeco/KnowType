@@ -204,6 +204,40 @@ final class CandidatePanelAccessibilityTests: XCTestCase {
         XCTAssertTrue(interactionHandler.committedSelections.isEmpty)
     }
 
+    func testPrepareForHideClearsAccessibilityRowsAndInvalidatesStalePress() throws {
+        let view = CandidatePanelContentView(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 73),
+            appearance: .snapshotLight
+        )
+        let interactionHandler = AccessibilityInteractionRecorder()
+        view.interactionHandler = interactionHandler
+        view.update(model: accessibilityModel(selectedIndex: 0), layoutPlan: verticalLayoutPlan())
+        let staleChildren = try XCTUnwrap(view.accessibilityChildren() as? [NSAccessibilityElement])
+
+        view.prepareForHide()
+        XCTAssertEqual((view.accessibilityChildren() as? [NSAccessibilityElement])?.count, 0)
+        XCTAssertFalse(staleChildren[0].accessibilityPerformPress())
+        XCTAssertTrue(interactionHandler.committedSelections.isEmpty)
+    }
+
+    func testEffectiveAppearanceChangeRefreshesSelectedRowLayerColor() throws {
+        let view = CandidatePanelContentView(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 73),
+            appearance: .native
+        )
+        view.appearance = NSAppearance(named: .aqua)
+        view.update(model: accessibilityModel(selectedIndex: 0), layoutPlan: verticalLayoutPlan())
+        let lightBorder = view.subviews.first?.layer?.borderColor
+
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.viewDidChangeEffectiveAppearance()
+        let darkBorder = view.subviews.first?.layer?.borderColor
+
+        XCTAssertNotNil(lightBorder)
+        XCTAssertNotNil(darkBorder)
+        XCTAssertNotEqual(lightBorder, darkBorder)
+    }
+
     private func accessibilityModel(
         selectedIndex: Int,
         firstText: String = "我觉得这个方案",

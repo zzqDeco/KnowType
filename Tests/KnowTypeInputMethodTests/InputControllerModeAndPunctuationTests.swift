@@ -13,7 +13,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testTerminalUsesGlobalChineseModeInsteadOfAppSpecificAsciiDefault() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
 
@@ -28,7 +28,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testCodexDefaultsToChineseInlineComposition() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.openai.codex"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertEqual(client.markedTextWrites.last?.text, "n")
@@ -75,7 +75,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testTerminalTextModeToggleReturnsToChineseCommitOnlyComposition() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -128,7 +128,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         codeClient.bundleIdentifier = "com.apple.Terminal"
         let textClient = FakeInputControllerClient()
         textClient.bundleIdentifier = "com.apple.TextEdit"
-        let (coordinator, _, _) = makeCoordinator(client: codeClient)
+        let (coordinator, _) = makeCoordinator(client: codeClient)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -150,7 +150,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         codeClient.bundleIdentifier = "com.apple.Terminal"
         let textClient = FakeInputControllerClient()
         textClient.bundleIdentifier = "com.apple.TextEdit"
-        let (coordinator, host, _) = makeCoordinator(client: codeClient)
+        let (coordinator, host) = makeCoordinator(client: codeClient)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -169,7 +169,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testTextEditInlineCompositionUsesAttributedMarkedTextCarrier() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.TextEdit"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
 
@@ -188,7 +188,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testCodeAppUsesGlobalChinesePunctuationWhileAllowingChineseComposition() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.openai.codex"
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         client.characterBeforeCaretValue = "x"
         XCTAssertTrue(coordinator.handleText(".", client: client))
@@ -206,7 +206,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
             defaultState: InputModeState(punctuationMode: .english),
             codeAppState: InputModeState(punctuationMode: .english)
         )
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             inputModePreferences: preferences
         )
@@ -224,11 +224,11 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let secondClient = FakeInputControllerClient()
         secondClient.bundleIdentifier = "com.openai.codex"
         secondClient.characterBeforeCaretValue = "x"
-        let (firstCoordinator, _, _) = makeCoordinator(
+        let (firstCoordinator, _) = makeCoordinator(
             client: firstClient,
             inputModeStateRuntime: runtime
         )
-        let (secondCoordinator, _, _) = makeCoordinator(
+        let (secondCoordinator, _) = makeCoordinator(
             client: secondClient,
             inputModeStateRuntime: runtime
         )
@@ -268,11 +268,11 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let runtime = ProcessInputModeStateRuntime()
         let modeClient = FakeInputControllerClient()
         let typingClient = FakeInputControllerClient()
-        let (modeCoordinator, _, _) = makeCoordinator(
+        let (modeCoordinator, _) = makeCoordinator(
             client: modeClient,
             inputModeStateRuntime: runtime
         )
-        let (typingCoordinator, _, _) = makeCoordinator(
+        let (typingCoordinator, _) = makeCoordinator(
             client: typingClient,
             inputModeStateRuntime: runtime
         )
@@ -296,7 +296,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 4, length: 0)
         client.characterBeforeCaretValue = " "
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("\"", client: client))
         client.selectedRangeValue = NSRange(location: 5, length: 0)
@@ -310,7 +310,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testConsecutiveQuotesUsePairAlternationAfterRecordedOpeningQuote() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 0, length: 0)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("\"", client: client))
         client.selectedRangeValue = NSRange(location: 1, length: 0)
@@ -323,7 +323,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testQuoteAlternationResetsAfterSelectionChange() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 10, length: 0)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("\"", client: client))
         client.selectedRangeValue = NSRange(location: 3, length: 0)
@@ -334,7 +334,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testExternalDeleteResetsQuoteAlternation() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("\"", client: client))
         XCTAssertFalse(
@@ -352,11 +352,11 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let runtime = ProcessInputModeStateRuntime()
         let modeClient = FakeInputControllerClient()
         let symbolClient = FakeInputControllerClient()
-        let (modeCoordinator, _, _) = makeCoordinator(
+        let (modeCoordinator, _) = makeCoordinator(
             client: modeClient,
             inputModeStateRuntime: runtime
         )
-        let (symbolCoordinator, symbolHost, _) = makeCoordinator(
+        let (symbolCoordinator, symbolHost) = makeCoordinator(
             client: symbolClient,
             inputModeStateRuntime: runtime
         )
@@ -383,7 +383,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let runtime = ProcessInputModeStateRuntime()
         _ = runtime.transition(.toggleTextMode)
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             inputModeStateRuntime: runtime
         )
@@ -404,7 +404,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testIdlePeriodAfterRecordedDigitUsesAsciiPeriodWithoutDocumentRead() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 4, length: 0)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -422,7 +422,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testIdlePeriodAfterNonDigitUsesChinesePeriod() {
         let client = FakeInputControllerClient()
         client.characterBeforeCaretValue = "文"
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText(".", client: client))
 
@@ -434,7 +434,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let selectedClient = FakeInputControllerClient()
         selectedClient.selectedRangeValue = NSRange(location: 4, length: 1)
         selectedClient.characterBeforeCaretValue = "1"
-        let (selectedCoordinator, _, _) = makeCoordinator(client: selectedClient)
+        let (selectedCoordinator, _) = makeCoordinator(client: selectedClient)
 
         XCTAssertTrue(selectedCoordinator.handleText(".", client: selectedClient))
         XCTAssertEqual(selectedClient.insertTextWrites.last?.text, "。")
@@ -442,7 +442,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
         let composingClient = FakeInputControllerClient()
         composingClient.characterBeforeCaretValue = "1"
-        let (composingCoordinator, _, _) = makeCoordinator(client: composingClient)
+        let (composingCoordinator, _) = makeCoordinator(client: composingClient)
         XCTAssertTrue(composingCoordinator.handleText("n", client: composingClient))
         XCTAssertTrue(composingCoordinator.handleText(".", client: composingClient))
         XCTAssertTrue(composingClient.insertTextWrites.last?.text.hasSuffix("。") == true)
@@ -452,7 +452,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testRecordedDigitFallbackSupportsOneAsciiPeriodThenChinesePeriod() {
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 10, length: 0)
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("1", client: client))
         client.selectedRangeValue = NSRange(location: 11, length: 0)
@@ -470,7 +470,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         preferences.globalSymbolWidth = .fullWidth
         let client = FakeInputControllerClient()
         client.selectedRangeValue = NSRange(location: 4, length: 0)
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             inputModePreferences: preferences,
             inputModeStateRuntime: runtime
@@ -492,7 +492,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testDocumentContextIsReadOnlyForIdlePeriod() {
         let client = FakeInputControllerClient()
         client.characterBeforeCaretValue = "1"
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText(",", client: client))
         XCTAssertTrue(coordinator.handleText("1", client: client))
@@ -504,7 +504,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testDocumentContextReadIsLimitedToPeriodAndQuotePunctuation() {
         let client = FakeInputControllerClient()
         client.characterBeforeCaretValue = "文"
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText(",", client: client))
         XCTAssertTrue(coordinator.handleText("@", client: client))
@@ -520,7 +520,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         _ = englishRuntime.transition(.togglePunctuationMode)
         let englishClient = FakeInputControllerClient()
         englishClient.characterBeforeCaretValue = "文"
-        let (englishCoordinator, _, _) = makeCoordinator(
+        let (englishCoordinator, _) = makeCoordinator(
             client: englishClient,
             inputModeStateRuntime: englishRuntime
         )
@@ -534,7 +534,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         fullWidthPreferences.globalSymbolWidth = .fullWidth
         let fullWidthClient = FakeInputControllerClient()
         fullWidthClient.characterBeforeCaretValue = "文"
-        let (fullWidthCoordinator, _, _) = makeCoordinator(
+        let (fullWidthCoordinator, _) = makeCoordinator(
             client: fullWidthClient,
             inputModePreferences: fullWidthPreferences,
             inputModeStateRuntime: fullWidthRuntime
@@ -547,7 +547,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testMissingClientPrintableInputPassesThroughWithoutComposition() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
         host.currentClientValue = nil
 
         XCTAssertFalse(coordinator.handleText("a", client: nil))
@@ -559,7 +559,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testMissingClientCandidateSymbolPassesThroughWithoutStartingSession() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
         host.currentClientValue = nil
 
         XCTAssertFalse(coordinator.handleText("/", client: nil))
@@ -583,7 +583,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
             InputClientWriteMode.asciiPassthrough.rawValue,
             forKey: "input.client.\(client.bundleIdentifier!).writeMode"
         )
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             clientCompatibilityPolicy: InputClientCompatibilityPolicy(userDefaults: defaults)
         )
@@ -606,7 +606,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         client.bundleIdentifier = "com.example.QuotePassthrough"
         let overrideKey = "input.client.\(client.bundleIdentifier!).writeMode"
         defaults.set(InputClientWriteMode.asciiPassthrough.rawValue, forKey: overrideKey)
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             clientCompatibilityPolicy: InputClientCompatibilityPolicy(userDefaults: defaults)
         )
@@ -625,7 +625,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         var preferences = InputModePreferences.standard
         preferences.globalSymbolWidth = .fullWidth
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: client,
             inputModePreferences: preferences,
             inputModeStateRuntime: runtime
@@ -643,7 +643,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testIdleMissingSenderDoesNotUseStaleHostClient() {
         let staleClient = FakeInputControllerClient()
         staleClient.bundleIdentifier = "com.openai.codex"
-        let (coordinator, host, _) = makeCoordinator(client: staleClient)
+        let (coordinator, host) = makeCoordinator(client: staleClient)
         host.currentClientValue = staleClient
 
         XCTAssertFalse(coordinator.handleText("a", client: nil))
@@ -659,7 +659,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         var preferences = InputModePreferences.standard
         preferences.globalSymbolWidth = .fullWidth
         let staleClient = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(
+        let (coordinator, host) = makeCoordinator(
             client: staleClient,
             inputModePreferences: preferences,
             inputModeStateRuntime: runtime
@@ -688,7 +688,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testCommitOnlyCancelClearsOwnedPlaceholderAndHidesPanel() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertEqual(client.markedTextWrites.last?.text, "\u{3000}")
@@ -710,7 +710,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
     func testCommitOnlyCancelUsesCallbackClientWhenCurrentHostClientIsMissing() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertEqual(client.markedTextWrites.last?.text, "\u{3000}")
@@ -734,7 +734,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         client.bundleIdentifier = "com.apple.Terminal"
         let staleClient = FakeInputControllerClient()
         staleClient.bundleIdentifier = "com.apple.Terminal"
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertEqual(client.markedTextWrites.last?.text, "\u{3000}")
@@ -755,7 +755,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testOptionPeriodCreatesManualPunctuationOverrideInChineseMode() {
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(client: client)
+        let (coordinator, _) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -770,7 +770,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testShiftSpaceTogglesProcessSymbolWidth() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -803,7 +803,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         var preferences = InputModePreferences.standard
         preferences.globalSymbolWidth = .fullWidth
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             inputModePreferences: preferences,
             inputModeStateRuntime: runtime
@@ -829,7 +829,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         var preferences = InputModePreferences.standard
         preferences.globalSymbolWidth = .fullWidth
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             inputModePreferences: preferences,
             inputModeStateRuntime: runtime
@@ -846,7 +846,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         let runtime = ProcessInputModeStateRuntime()
         let recorder = ModeSyncConversionRecorder()
         let client = FakeInputControllerClient()
-        let (coordinator, _, _) = makeCoordinator(
+        let (coordinator, _) = makeCoordinator(
             client: client,
             inputModeStateRuntime: runtime,
             conversionEngine: ModeSyncRecordingConversionEngine(recorder: recorder)
@@ -877,7 +877,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testModeTogglesPreserveOtherModeDimensions() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(
             coordinator.handle(
@@ -904,7 +904,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testShiftSpaceDuringCompositionDoesNotCommitText() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
         XCTAssertTrue(
@@ -921,7 +921,7 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
 
     func testShiftSpaceDuringSymbolCandidatesTogglesWidthWithoutCommittingSymbol() {
         let client = FakeInputControllerClient()
-        let (coordinator, host, _) = makeCoordinator(client: client)
+        let (coordinator, host) = makeCoordinator(client: client)
 
         XCTAssertTrue(coordinator.handleText("/", client: client))
         XCTAssertEqual(
@@ -939,5 +939,68 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         XCTAssertTrue(client.insertTextWrites.isEmpty)
         XCTAssertEqual(host.panelStates.last?.windowState.viewModel.modeStatusText, "中 · 中文标点 · 全角")
         XCTAssertEqual(host.panelStates.last?.windowState.viewModel.symbolCandidates, [])
+    }
+
+    func testIdleASCIIPassthroughOverridesCommitOnlyBundleOverride() throws {
+        let suiteName = "KnowTypeASCIIOverride-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(
+            InputClientWriteMode.commitOnlyComposition.rawValue,
+            forKey: "input.client.com.example.OverrideHost.writeMode"
+        )
+        let client = FakeInputControllerClient()
+        client.bundleIdentifierValue = "com.example.OverrideHost"
+        let modeRuntime = ProcessInputModeStateRuntime()
+        _ = modeRuntime.transition(.toggleTextMode)
+        let (coordinator, _) = makeCoordinator(
+            client: client,
+            inputModeStateRuntime: modeRuntime,
+            clientCompatibilityPolicy: InputClientCompatibilityPolicy(userDefaults: defaults)
+        )
+
+        XCTAssertFalse(coordinator.handleText("a", client: client))
+        XCTAssertTrue(client.insertTextWrites.isEmpty)
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+    }
+
+    func testUnhandledNativeAppendDoesNotTrapCharacterWhenIdle() {
+        let client = FakeInputControllerClient()
+        let (coordinator, _) = makeCoordinator(
+            client: client,
+            conversionEngine: UnhandledNativeAppendEngine()
+        )
+        XCTAssertFalse(coordinator.handleText("a", client: client))
+        XCTAssertEqual(coordinator.composedString() as? String, "")
+    }
+
+    func testDoubleQuoteAfterChineseColonOpensAndAfterPeriodCloses() {
+        let client = FakeInputControllerClient()
+        client.characterBeforeCaretValue = "："
+        client.selectedRangeValue = NSRange(location: 3, length: 0)
+        let (coordinator, _) = makeCoordinator(client: client)
+
+        XCTAssertTrue(coordinator.handleText("\"", client: client))
+        XCTAssertEqual(client.insertTextWrites.last?.text, "“")
+
+        client.selectedRangeValue = NSRange(location: 4, length: 0)
+        client.characterBeforeCaretValue = "“"
+        XCTAssertTrue(coordinator.handleText(".", client: client))
+        XCTAssertEqual(client.insertTextWrites.last?.text, "。")
+
+        client.selectedRangeValue = NSRange(location: 5, length: 0)
+        client.characterBeforeCaretValue = "。"
+        XCTAssertTrue(coordinator.handleText("\"", client: client))
+        XCTAssertEqual(client.insertTextWrites.last?.text, "”")
+    }
+}
+
+private struct UnhandledNativeAppendEngine: KnowTypeConversionEngine {
+    var isNativeActive = true
+    var snapshot = ConversionEngineSnapshot(engineName: "unhandled-stub")
+    mutating func reset() {}
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        ConversionEngineResult(handled: false, snapshot: snapshot)
     }
 }

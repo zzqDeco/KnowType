@@ -44,9 +44,11 @@ struct InputPunctuationContextResolver: Sendable {
         hasActiveComposition: Bool,
         readsCharacterBeforeCaret: Bool = true
     ) -> InputPunctuationContextResolution {
+        var cachedSelectedRange: NSRange?
         let didSelectionOrFocusChange = contextDidChange(
             client: client,
-            hasActiveComposition: hasActiveComposition
+            hasActiveComposition: hasActiveComposition,
+            cachedSelectedRange: &cachedSelectedRange
         )
         guard !hasActiveComposition else {
             return InputPunctuationContextResolution(
@@ -57,7 +59,7 @@ struct InputPunctuationContextResolver: Sendable {
         guard let client else {
             return unavailableResolution(didSelectionOrFocusChange: didSelectionOrFocusChange)
         }
-        let selectedRange = client.selectedRange
+        let selectedRange = cachedSelectedRange ?? client.selectedRange
         guard selectedRange.isValidCollapsedRange else {
             return unavailableResolution(didSelectionOrFocusChange: didSelectionOrFocusChange)
         }
@@ -73,7 +75,7 @@ struct InputPunctuationContextResolver: Sendable {
             )
         }
         if readsCharacterBeforeCaret,
-           let character = client.characterBeforeCaret() {
+           let character = client.characterBeforeCaret(at: selectedRange) {
             return InputPunctuationContextResolution(
                 previousCharacter: InputPreviousCharacterContext(
                     kind: Self.characterKind(character),
@@ -133,7 +135,8 @@ struct InputPunctuationContextResolver: Sendable {
 
     private mutating func contextDidChange(
         client: InputControllerClient?,
-        hasActiveComposition: Bool
+        hasActiveComposition: Bool,
+        cachedSelectedRange: inout NSRange?
     ) -> Bool {
         guard observedClientID != nil || expectedCaretLocation != nil else {
             return false
@@ -145,6 +148,7 @@ struct InputPunctuationContextResolver: Sendable {
             return true
         }
         let selectedRange = client.selectedRange
+        cachedSelectedRange = selectedRange
         let currentLocation: Int?
         if hasActiveComposition {
             currentLocation = NSRange.safeInsertionStartLocation(
@@ -193,6 +197,8 @@ struct InputPunctuationContextResolver: Sendable {
             return .openingPunctuation
         case .closePunctuation, .finalPunctuation:
             return .closingPunctuation
+        case .otherPunctuation, .dashPunctuation:
+            return .unknown
         default:
             return .text
         }

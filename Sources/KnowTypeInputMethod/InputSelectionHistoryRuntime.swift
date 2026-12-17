@@ -2,15 +2,10 @@ import Foundation
 import KnowTypeCore
 
 final class InputSelectionHistoryRuntime: @unchecked Sendable {
-    private let persistence: (any InputControllerUserSelectionHistoryPersisting)?
     private let maxEntries: Int
     private var recentSelections: [String] = []
 
-    init(
-        persistence: (any InputControllerUserSelectionHistoryPersisting)? = nil,
-        maxEntries: Int
-    ) {
-        self.persistence = persistence
+    init(maxEntries: Int) {
         self.maxEntries = max(0, maxEntries)
     }
 
@@ -36,23 +31,11 @@ final class InputSelectionHistoryRuntime: @unchecked Sendable {
         }
 
         recordRecentSelection(trimmed)
-        if let persistence {
-            _ = persistence.recordSelection(
-                trimmed,
-                currentHistory: recentSelections,
-                maxEntries: maxEntries
-            )
-        }
         return .candidateSelected(
             text: trimmed,
             schemaID: schemaID,
             compositionID: compositionID
         )
-    }
-
-    func flush() {
-        // Persisted user-selection history is unused by the IMK hot path;
-        // avoid blocking main-thread disk flushes on deactivate/close.
     }
 
     private func recordRecentSelection(_ text: String) {

@@ -592,6 +592,45 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         let requestCount = await rimeProvider.requestCount
         XCTAssertEqual(requestCount, 0)
     }
+
+    func testHigherPriorityLocatedSnapshotURLInvalidatesUserDBCache() async throws {
+        let directory = temporaryDirectory()
+        let lowURL = directory.appendingPathComponent("low.userdb.txt")
+        let highURL = directory.appendingPathComponent("high.userdb.txt")
+        try "低优词\tdi you ci\t5\n".write(to: lowURL, atomically: true, encoding: .utf8)
+        try "高优词\tgao you ci\t5\n".write(to: highURL, atomically: true, encoding: .utf8)
+
+        let provider = SwitchableLocatingRimeUserDBProvider(initialURL: lowURL)
+        let store = LexicalProfileStore(
+            jsonURL: directory.appendingPathComponent("lexical-profile.json"),
+            markdownURL: directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        )
+        let runtime = LexicalProfileRuntime(
+            store: store,
+            rimeMaintenanceService: provider,
+            acceptedLearningProvider: nil,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            refreshGate: LexicalProfileRefreshGate()
+        )
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: [], selectionHistory: [])
+        let loadedFirst = await waitUntil { provider.requestCount == 1 }
+        XCTAssertTrue(loadedFirst)
+
+        provider.switchURL(to: highURL)
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: [], selectionHistory: [])
+        let loadedSecond = await waitUntil { provider.requestCount == 2 }
+        XCTAssertTrue(loadedSecond)
+    }
+
+    private func temporaryDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KnowTypeLexicalProfileRuntimeTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return directory
+    }
 }
 
 private actor StaticRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
@@ -637,6 +676,43 @@ private actor FileBackedRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotPr
     }
 }
 
+private final class SwitchableLocatingRimeUserDBProvider: RimeUserDBTextSnapshotProviding, RimeUserDBTextSnapshotLocating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentURL: URL
+    private var count = 0
+
+    init(initialURL: URL) {
+        currentURL = initialURL
+    }
+
+    func switchURL(to url: URL) {
+        lock.lock()
+        currentURL = url
+        lock.unlock()
+    }
+
+    func locateUserDBTextSnapshot(schemaID _: String) -> RimeUserDBSnapshotLocation {
+        lock.lock()
+        defer { lock.unlock() }
+        return .found(currentURL)
+    }
+
+    func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
+        let url = lock.withLock {
+            count += 1
+            return currentURL
+        }
+        let content = try String(contentsOf: url, encoding: .utf8)
+        return RimeUserDBTextSnapshot(schemaID: schemaID, fileURL: url, content: content)
+    }
+
+    var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
 private func waitUntil(
     timeoutNanoseconds: UInt64 = 2_000_000_000,
     predicate: () -> Bool
@@ -649,11 +725,4 @@ private func waitUntil(
         try? await Task.sleep(nanoseconds: 50_000_000)
     }
     return predicate()
-}
-
-private func temporaryDirectory() -> URL {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("KnowTypeLexicalProfileRuntimeTests-\(UUID().uuidString)", isDirectory: true)
-    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory
 }

@@ -11,6 +11,10 @@ final class InputTaskSupervisor: @unchecked Sendable {
     private var tasks: [InputTaskKind: Task<Void, Never>] = [:]
     private var cancellationCounts: [InputTaskKind: Int] = [:]
 
+    deinit {
+        cancelAll()
+    }
+
     func replace(_ kind: InputTaskKind, with task: Task<Void, Never>?) {
         lock.lock()
         let previous = tasks[kind]
@@ -55,9 +59,9 @@ struct InputLatencyTracer: Sendable {
     private let budgetMilliseconds: Double
 
     init(
-        enabled: Bool = ProcessInfo.processInfo.environment["KNOWTYPE_INPUT_LATENCY_DEBUG"] == "1",
-        perfDebugEnabled: Bool = ProcessInfo.processInfo.environment[InputDebugDiagnostics.performanceEnvironmentKey] == "1",
-        budgetMilliseconds: Double = Double(ProcessInfo.processInfo.environment["KNOWTYPE_INPUT_LATENCY_BUDGET_MS"] ?? "") ?? 8
+        enabled: Bool = InputDebugDiagnostics.isEnabled(.inputLatency),
+        perfDebugEnabled: Bool = InputDebugDiagnostics.isEnabled(.performance),
+        budgetMilliseconds: Double = InputDebugDiagnostics.latencyBudgetMilliseconds()
     ) {
         self.enabled = enabled
         self.perfDebugEnabled = perfDebugEnabled
