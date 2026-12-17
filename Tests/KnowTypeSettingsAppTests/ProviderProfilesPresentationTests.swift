@@ -104,6 +104,17 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         let executable = macOS.appendingPathComponent("KnowTypeInputMethodApp")
         try Data("#!/bin/sh\n".utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let frameworks = contents.appendingPathComponent("Frameworks", isDirectory: true)
+        try FileManager.default.createDirectory(at: frameworks, withIntermediateDirectories: true)
+        try Data().write(to: frameworks.appendingPathComponent("librime.1.dylib"))
+        try FileManager.default.createDirectory(
+            at: contents.appendingPathComponent("Resources/rime-data", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: contents.appendingPathComponent("Resources/KnowType_KnowTypeSettingsUI.bundle", isDirectory: true),
+            withIntermediateDirectories: true
+        )
 
         let diagnostics = InstallationDiagnosticsStatus(
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),

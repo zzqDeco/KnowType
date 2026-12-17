@@ -508,6 +508,10 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             at: contents.appendingPathComponent("Resources/rime-data", isDirectory: true),
             withIntermediateDirectories: true
         )
+        try FileManager.default.createDirectory(
+            at: contents.appendingPathComponent("Resources/KnowType_KnowTypeSettingsUI.bundle", isDirectory: true),
+            withIntermediateDirectories: true
+        )
         if includeExecutable {
             let macOS = contents.appendingPathComponent("MacOS", isDirectory: true)
             try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
