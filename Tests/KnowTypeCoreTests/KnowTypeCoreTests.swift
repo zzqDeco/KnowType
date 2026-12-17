@@ -299,4 +299,93 @@ final class KnowTypeCoreTests: XCTestCase {
         XCTAssertFalse(TextProtection.isProtectedAppBundleID("com.apple.Notes"))
         XCTAssertFalse(TextProtection.isProtectedAppBundleID(nil))
     }
+
+    func testContainsSecretLikeContentDetectsCJKAdjacentSecretsAndGeminiAPIKeys() {
+        let openAIKey = "sk-" + "1234567890abcdef"
+        let openAIProjKey = "sk-proj-" + "1234567890abcdef"
+        let githubToken = "ghp_" + "12345678901234567890"
+        let githubPAT = "github_pat_" + "12345678901234567890"
+        let awsKey = "AKIA" + "IOSFODNN7EXAMPLE"
+        let geminiKey = "AIza" + "Sy" + String(repeating: "aB3_-", count: 6) + "xyz"
+        XCTAssertEqual(geminiKey.count, 39)
+
+        let secrets = [
+            "我的\(openAIKey)",
+            "\(openAIKey)是我的",
+            "这是\(openAIProjKey)测试",
+            "这是\(githubToken)",
+            "\(githubToken)测试",
+            "我的\(githubPAT)测试",
+            "看\(awsKey)",
+            "\(awsKey)用这个",
+            "看https://user:pass@example.com/v1",
+            "看...https://user:pass@example.com/v1",
+            "-\(openAIKey)",
+            "-\(githubToken)",
+            "-\(awsKey)",
+            "-\(geminiKey)",
+            "我的\(geminiKey)",
+            "\(geminiKey)请保管"
+        ]
+        for input in secrets {
+            XCTAssertTrue(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must be detected as secret-like"
+            )
+        }
+
+        let nonSecrets = [
+            "prefix\(openAIKey)",
+            "prefix\(awsKey)",
+            "\(awsKey)X",
+            "prefix\(geminiKey)",
+            "\(geminiKey)x",
+            "AIza" + "short"
+        ]
+        for input in nonSecrets {
+            XCTAssertFalse(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must not bypass ASCII token boundary checks"
+            )
+        }
+    }
+
+    func testContainsSecretLikeContentHandlesTrailingHanInURLQueryAndAssignmentsWithoutBreakingProse() {
+        let secrets = [
+            "https://example.com?api_key=mysecretpassword请看",
+            "https://example.com/cb?token=abc12345请看",
+            "api_key=mysecretpassword请看",
+            "password: mysecretpassword请看",
+            "password=mima密码123",
+            "token: mySecretValue请看",
+            "password: 1234请看"
+        ]
+        for input in secrets {
+            XCTAssertTrue(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must be detected as secret-like"
+            )
+        }
+
+        let nonSecrets = [
+            "max_token: 4096",
+            "input_token=2000",
+            "password: required",
+            "password: required请看",
+            "password: 密码",
+            "token: 数量太多",
+            "token: 4096请看",
+            "token: token过期了",
+            "secret: Santa请看",
+            "https://example.com?token=test请看",
+            "https://example.com?token=1234请看",
+            "https://example.com?q=KnowType请看"
+        ]
+        for input in nonSecrets {
+            XCTAssertFalse(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must remain non-secret prose"
+            )
+        }
+    }
 }

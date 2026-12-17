@@ -141,14 +141,14 @@ public enum ProviderRequestBudget {
         var body = String(value)
         if dropLeadingSeparator {
             if body.hasPrefix("\r\n") {
-                body.removeFirst(2)
+                body.removeFirst()
             } else if body.hasPrefix("\n") {
                 body.removeFirst()
             }
         }
         if dropTrailingSeparator {
             if body.hasSuffix("\r\n") {
-                body.removeLast(2)
+                body.removeLast()
             } else if body.hasSuffix("\n") {
                 body.removeLast()
             }

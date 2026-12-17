@@ -162,14 +162,69 @@ public struct URLSessionHTTPClient: HTTPClient {
             let scrubbed = sanitizedUserInfo(nsError.userInfo, depth: 0)
             return NSError(domain: nsError.domain, code: nsError.code, userInfo: scrubbed)
         }
+        if containsScrubbableContent(in: nsError.userInfo, depth: 0) {
+            return sanitizedNSError(nsError, depth: 0)
+        }
         return error
     }
 
-    private static func sanitizedUserInfo(_ userInfo: [String: Any], depth: Int) -> [String: Any] {
-        guard depth <= 5 else {
+    private static let maximumScrubDepth = 5
+
+    private static func containsScrubbableContent(in userInfo: [String: Any], depth: Int) -> Bool {
+        guard !userInfo.isEmpty else {
+            return false
+        }
+        guard depth <= maximumScrubDepth else {
+            return true
+        }
+        for (key, value) in userInfo {
+            if key == NSUnderlyingErrorKey
+                || key == NSMultipleUnderlyingErrorsKey
+                || key == NSURLErrorFailingURLErrorKey
+                || key == "NSErrorFailingURLKey"
+                || key == NSURLErrorFailingURLStringErrorKey
+                || key == "NSErrorFailingURLStringKey" {
+                return true
+            }
+            if containsScrubbableValue(value, depth: depth) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func containsScrubbableValue(_ value: Any, depth: Int) -> Bool {
+        if value is URL || value is URLRequest || value is URLSessionTask || value is NSError {
+            return true
+        }
+        if let text = value as? String {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return embeddedURLRegex.firstMatch(in: text, options: [], range: range) != nil
+        }
+        if let dictionary = value as? [String: Any] {
+            return containsScrubbableContent(in: dictionary, depth: depth + 1)
+        }
+        if let array = value as? [Any] {
+            guard !array.isEmpty else {
+                return false
+            }
+            guard depth < maximumScrubDepth else {
+                return true
+            }
+            return array.contains { containsScrubbableValue($0, depth: depth + 1) }
+        }
+        return false
+    }
+
+    private static func sanitizedUserInfo(
+        _ userInfo: [String: Any],
+        depth: Int,
+        inheritedRawURLStrings: [String] = []
+    ) -> [String: Any] {
+        guard depth <= maximumScrubDepth else {
             return [:]
         }
-        var rawURLStrings: [String] = []
+        var rawURLStrings = inheritedRawURLStrings
         for key in [
             NSURLErrorFailingURLStringErrorKey,
             "NSErrorFailingURLStringKey"
@@ -208,18 +263,52 @@ public struct URLSessionHTTPClient: HTTPClient {
                     result[key] = underlyingList.map { sanitizedNSError($0, depth: depth + 1) }
                 }
             default:
-                if let url = value as? URL {
-                    result[key] = sanitizedURL(url)
-                } else if let text = value as? String {
-                    result[key] = scrubSensitiveURLs(in: text, rawURLStrings: rawURLStrings)
-                } else if let nestedError = value as? NSError {
-                    result[key] = sanitizedNSError(nestedError, depth: depth + 1)
-                } else {
-                    result[key] = value
-                }
+                result[key] = sanitizedUserInfoValue(
+                    value,
+                    rawURLStrings: rawURLStrings,
+                    depth: depth
+                )
             }
         }
         return result
+    }
+
+    private static func sanitizedUserInfoValue(
+        _ value: Any,
+        rawURLStrings: [String],
+        depth: Int
+    ) -> Any {
+        if let url = value as? URL {
+            return sanitizedURL(url)
+        }
+        if let text = value as? String {
+            return scrubSensitiveURLs(in: text, rawURLStrings: rawURLStrings)
+        }
+        if value is URLRequest {
+            return "<redacted URLRequest>"
+        }
+        if value is URLSessionTask {
+            return "<redacted URLSessionTask>"
+        }
+        if let nestedError = value as? NSError {
+            return sanitizedNSError(nestedError, depth: depth + 1)
+        }
+        if let dictionary = value as? [String: Any] {
+            return sanitizedUserInfo(
+                dictionary,
+                depth: depth + 1,
+                inheritedRawURLStrings: rawURLStrings
+            )
+        }
+        if let array = value as? [Any] {
+            guard depth < maximumScrubDepth else {
+                return [Any]()
+            }
+            return array.map {
+                sanitizedUserInfoValue($0, rawURLStrings: rawURLStrings, depth: depth + 1)
+            }
+        }
+        return value
     }
 
     private static func sanitizedNSError(_ error: NSError, depth: Int) -> NSError {
@@ -329,7 +418,7 @@ func truncatedErrorBody(from data: Data, maxBytes: Int = maximumHTTPErrorBodyByt
         let boundary = validUTF8PrefixLength(in: prefix)
         slice = prefix.prefix(boundary)
     }
-    return String(data: slice, encoding: .utf8) ?? ""
+    return String(decoding: slice, as: UTF8.self)
 }
 
 private func validUTF8PrefixLength(in data: Data) -> Int {

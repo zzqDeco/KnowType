@@ -19,8 +19,14 @@ normalized provider interface.
   parameters so credentials do not leak into URLs or transport errors.
 - System prompts are placed in top-level `systemInstruction`; `contents` carries
   only the user JSON payload.
-- `generationConfig` uses `LLMOutputContract.maxOutputTokens(for:)` and
-  `geminiResponseSchema(for:)` (with `additionalProperties` stripped).
+- `generationConfig` uses `LLMOutputContract.maxOutputTokens(for:)` and runs
+  through `ProviderCapabilityFallbackExecutor` in three cached stages:
+  `.jsonSchema` (`responseMimeType: "application/json"` plus
+  `geminiResponseSchema(for:)` with `additionalProperties` stripped) ->
+  `.jsonObject` (keeps `responseMimeType: "application/json"`, omits
+  `responseSchema`) -> `.promptOnly` (omits both `responseMimeType` and
+  `responseSchema` for models such as Gemma or proxies that reject JSON MIME
+  enforcement).
 - Response extraction traverses `candidates[0].content.parts`, skips parts with
   genuine boolean `thought == true` (via `JSONValueTyping`), and concatenates
   all text parts before strict normalization.
@@ -29,3 +35,4 @@ normalized provider interface.
 ## Tests
 
 - `ProviderAdapterTests`
+- `ProviderAdapterRegressionTests`

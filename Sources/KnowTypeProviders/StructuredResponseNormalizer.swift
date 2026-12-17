@@ -34,7 +34,7 @@ enum StructuredResponseNormalizer {
             return ""
         }
         let inner = trimmed[afterOpening..<beforeClosing]
-        if let newlineIndex = inner.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+        if let newlineIndex = inner.firstIndex(where: \.isNewline) {
             let infoString = inner[..<newlineIndex].trimmingCharacters(in: .whitespaces)
             if isFenceInfoString(infoString) {
                 let afterNewline = inner.index(after: newlineIndex)
