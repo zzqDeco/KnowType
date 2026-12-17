@@ -134,25 +134,9 @@ public enum CandidateAnchorRejectionReason: String, Sendable, Equatable {
 
 public enum CandidateAnchorValidation {
     public static let minimumCaretHeight: CGFloat = 3
-    public static let fallbackCaretHeight: CGFloat = 18
 
     public static func normalized(_ rect: CGRect) -> CGRect {
-        let standardized = rect.standardized
-        guard standardized.hasAllFiniteGeometry else {
-            return standardized
-        }
-        if isZeroSentinelRect(standardized) {
-            return standardized
-        }
-        if standardized.height <= minimumCaretHeight {
-            return CGRect(
-                x: standardized.minX,
-                y: standardized.minY,
-                width: standardized.width,
-                height: fallbackCaretHeight
-            )
-        }
-        return standardized
+        rect.standardized
     }
 
     public static func rejectionReason(
@@ -172,26 +156,13 @@ public enum CandidateAnchorValidation {
         guard standardized.hasAllFiniteGeometry else {
             return .nonFiniteCoordinate
         }
-        if isZeroSentinelRect(standardized) {
+        if standardized.height <= minimumCaretHeight {
             return .zeroHeight
         }
         if screenProvider.screen(containing: standardized) == nil {
             return .offscreen
         }
-        let normalizedRect = normalized(standardized)
-        guard normalizedRect.hasAllFiniteGeometry else {
-            return .nonFiniteCoordinate
-        }
-        if screenProvider.screen(containing: normalizedRect) == nil {
-            return .offscreen
-        }
         return nil
-    }
-
-    static func isZeroSentinelRect(_ standardized: CGRect) -> Bool {
-        standardized.origin == .zero
-            && standardized.width == 0
-            && standardized.height <= minimumCaretHeight
     }
 
     public static func isUsable(
@@ -212,7 +183,7 @@ public enum CandidateAnchorCoordinateConverter {
         }
         let standardized = rect.standardized
         guard standardized.hasAllFiniteGeometry,
-              !CandidateAnchorValidation.isZeroSentinelRect(standardized) else {
+              standardized.height > CandidateAnchorValidation.minimumCaretHeight else {
             return nil
         }
         guard let menuBarScreenTop = menuBarScreenTop(in: screens),

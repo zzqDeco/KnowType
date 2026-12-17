@@ -13,33 +13,27 @@ final class CandidateAnchorResolverTests: XCTestCase {
         )
     }
 
-    func testValidationAcceptsOnScreenZeroHeightAndRejectsZeroSentinelAndOffscreenRects() {
+    func testValidationRejectsZeroHeightAndOffscreenRects() {
         let screens = screenProvider()
 
-        XCTAssertEqual(
-            CandidateAnchorValidation.rejectionReason(
-                for: .zero,
-                screenProvider: screens
-            ),
-            .zeroHeight
-        )
-        XCTAssertNil(
-            CandidateAnchorValidation.rejectionReason(
-                for: CGRect(x: 40, y: 40, width: 0, height: 0),
-                screenProvider: screens
+        for rect in [
+            CGRect.zero,
+            CGRect(x: 0, y: 0, width: 1, height: 0),
+            CGRect(x: 0, y: 0, width: 12, height: 0),
+            CGRect(x: 0, y: 0, width: 1, height: 1),
+            CGRect(x: 4, y: 0, width: 0, height: 0),
+            CGRect(x: 40, y: 40, width: 0, height: 0),
+            CGRect(x: 40, y: 40, width: 0, height: CandidateAnchorValidation.minimumCaretHeight)
+        ] {
+            XCTAssertEqual(
+                CandidateAnchorValidation.rejectionReason(
+                    for: rect,
+                    screenProvider: screens
+                ),
+                .zeroHeight,
+                "Expected zeroHeight rejection for \(rect)"
             )
-        )
-        XCTAssertEqual(
-            CandidateAnchorValidation.normalized(CGRect(x: 40, y: 40, width: 0, height: 0)),
-            CGRect(x: 40, y: 40, width: 0, height: CandidateAnchorValidation.fallbackCaretHeight)
-        )
-        XCTAssertEqual(
-            CandidateAnchorValidation.rejectionReason(
-                for: CGRect(x: 2_000, y: 2_000, width: 0, height: 0),
-                screenProvider: screens
-            ),
-            .offscreen
-        )
+        }
         XCTAssertEqual(
             CandidateAnchorValidation.rejectionReason(
                 for: CGRect(x: 2_000, y: 2_000, width: 0, height: 18),
@@ -665,24 +659,38 @@ final class CandidateAnchorResolverTests: XCTestCase {
         )
     }
 
-    func testResolverAcceptsValidOnScreenZeroHeightCaretWithFallbackHeight() {
-        let client = FakeInputClientGeometry(
-            selectedRange: NSRange(location: 5, length: 0),
-            markedRange: nil,
+    func testResolverSkipsZeroHeightOriginSentinelsAndFallsBackToValidAnchor() {
+        let markedStartRect = CGRect(x: 320, y: 410, width: 0, height: 18)
+        let firstRectClient = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 14, length: 0),
+            markedRange: NSRange(location: 10, length: 4),
             firstRects: [
-                NSRange(location: 5, length: 0): CGRect(x: 320, y: 410, width: 0, height: 0)
+                NSRange(location: 14, length: 0): CGRect(x: 0, y: 0, width: 1, height: 0),
+                NSRange(location: 10, length: 0): markedStartRect
             ]
         )
         let resolver = CandidateAnchorResolver(screenProvider: screenProvider())
 
-        let result = resolver.resolve(client: client, context: context())
+        let firstResult = resolver.resolve(client: firstRectClient, context: context(compositionID: 1))
 
-        XCTAssertEqual(result.source, .firstRectSelectedEnd)
-        XCTAssertEqual(
-            result.rect,
-            CGRect(x: 320, y: 410, width: 0, height: CandidateAnchorValidation.fallbackCaretHeight)
+        XCTAssertEqual(firstResult.source, .firstRectMarkedStart)
+        XCTAssertEqual(firstResult.rect, markedStartRect)
+        XCTAssertTrue(firstResult.isFresh)
+
+        let lineRect = CGRect(x: 240, y: 360, width: 0, height: 20)
+        let lineFallbackClient = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 5, length: 0),
+            markedRange: nil,
+            firstRects: [
+                NSRange(location: 5, length: 0): CGRect(x: 0, y: 0, width: 1, height: 0)
+            ],
+            lineRects: [0: lineRect]
         )
-        XCTAssertTrue(result.isFresh)
+        let lineResult = resolver.resolve(client: lineFallbackClient, context: context(compositionID: 2))
+
+        XCTAssertEqual(lineResult.source, .lineHeightRect)
+        XCTAssertEqual(lineResult.rect, lineRect)
+        XCTAssertTrue(lineResult.isFresh)
     }
 
     func testResolverForwardsClientPIDAndBundleIDToAccessibilityProvider() {
@@ -773,7 +781,17 @@ final class CandidateAnchorResolverTests: XCTestCase {
 
     func testAppKitRectRejectsZeroSentinelAndStandardizesNegativeSize() {
         let screens = screenProvider().screens
-        XCTAssertNil(CandidateAnchorCoordinateConverter.appKitRect(fromAccessibilityRect: .zero, screens: screens))
+        for rect in [
+            CGRect.zero,
+            CGRect(x: 0, y: 0, width: 1, height: 0),
+            CGRect(x: 0, y: 800, width: 1, height: 0),
+            CGRect(x: 120, y: 200, width: 0, height: 0)
+        ] {
+            XCTAssertNil(
+                CandidateAnchorCoordinateConverter.appKitRect(fromAccessibilityRect: rect, screens: screens),
+                "Expected nil for \(rect)"
+            )
+        }
         let converted = CandidateAnchorCoordinateConverter.appKitRect(
             fromAccessibilityRect: CGRect(x: 120, y: 200, width: -10, height: -20),
             screens: screens
