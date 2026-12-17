@@ -71,8 +71,13 @@ struct TypingEventAppendResult: Sendable, Equatable {
 struct TypingEventArchiveResult: Sendable, Equatable {
     var deletedFileCount: Int
     var deletedByteCount: Int
+    var archived: Bool = false
 
-    static let empty = TypingEventArchiveResult(deletedFileCount: 0, deletedByteCount: 0)
+    static let empty = TypingEventArchiveResult(
+        deletedFileCount: 0,
+        deletedByteCount: 0,
+        archived: false
+    )
 }
 
 private struct TypingEventInventoryCacheEntry: Sendable {
@@ -80,17 +85,11 @@ private struct TypingEventInventoryCacheEntry: Sendable {
     var inventory: TypingEventInventory
 }
 
-private let typingEventFileLock = NSLock()
 private nonisolated(unsafe) var typingEventInventoryCache: [String: TypingEventInventoryCacheEntry] = [:]
-
-private func withTypingEventFileLock<T>(_ body: () throws -> T) rethrows -> T {
-    typingEventFileLock.lock()
-    defer { typingEventFileLock.unlock() }
-    return try body()
-}
 
 public final class TypingEventStore: @unchecked Sendable {
     private let eventsFileURL: URL
+    private let lockFileURL: URL
     private let processedDirectoryURL: URL
     private let fileManager: FileManager
     private let retentionPolicy: TypingEventRetentionPolicy
@@ -103,6 +102,7 @@ public final class TypingEventStore: @unchecked Sendable {
         fileManager: FileManager = .default
     ) {
         self.eventsFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.jsonl")
+        self.lockFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.lock")
         self.processedDirectoryURL = eventsDirectoryURL.appendingPathComponent("processed", isDirectory: true)
         self.fileManager = fileManager
         self.retentionPolicy = .default
@@ -120,6 +120,7 @@ public final class TypingEventStore: @unchecked Sendable {
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.eventsFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.jsonl")
+        self.lockFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.lock")
         self.processedDirectoryURL = eventsDirectoryURL.appendingPathComponent("processed", isDirectory: true)
         self.fileManager = fileManager
         self.retentionPolicy = retentionPolicy
@@ -149,24 +150,12 @@ public final class TypingEventStore: @unchecked Sendable {
             boundedEvent.candidateSource = candidateSourceResult.text
 
             let existingInventory = try inventorySynchronously()
-            var line = try encoder.encode(boundedEvent)
-            line.append(0x0A)
-
-            var appendPayload = Data(capacity: line.count + 1)
-            if existingInventory.byteCount > 0 && !existingInventory.endsWithNewline {
-                appendPayload.append(0x0A)
-            }
-            appendPayload.append(line)
-
-            if existingInventory.byteCount == 0 && fileStatStamp(at: eventsFileURL) == nil {
-                try secureAtomicWrite(appendPayload, to: eventsFileURL, fileManager: fileManager)
-            } else {
-                try appendPrivateData(appendPayload, to: eventsFileURL, fileManager: fileManager)
-            }
+            let encoded = try encoder.encode(boundedEvent)
+            let appendedByteCount = try appendJSONLLine(encoded, to: eventsFileURL, fileManager: fileManager)
 
             var inventory = existingInventory
             inventory.eventCount += 1
-            inventory.byteCount += appendPayload.count
+            inventory.byteCount += appendedByteCount
             inventory.endsWithNewline = true
             if Self.isProtectedOnlyEvent(boundedEvent) {
                 inventory.protectedEventCount += 1
@@ -305,8 +294,8 @@ public final class TypingEventStore: @unchecked Sendable {
 
     static func resetInventoryCacheForTesting(eventsDirectoryURL: URL) {
         let eventsFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.jsonl")
-        _ = withTypingEventFileLock {
-            typingEventInventoryCache.removeValue(forKey: normalizedPath(for: eventsFileURL))
+        typingEventFileLock.withLock {
+            _ = typingEventInventoryCache.removeValue(forKey: normalizedPath(for: eventsFileURL))
         }
     }
 
@@ -320,6 +309,15 @@ public final class TypingEventStore: @unchecked Sendable {
     }
 
     // MARK: - Private Storage Helpers
+
+    private func withTypingEventFileLock<T>(_ body: () throws -> T) throws -> T {
+        try withExclusiveFileLock(
+            inProcessLock: typingEventFileLock,
+            lockURL: lockFileURL,
+            fileManager: fileManager,
+            body
+        )
+    }
 
     private func boundedText(_ text: String?) -> (text: String?, removedScalarCount: Int) {
         guard let text else {
@@ -657,7 +655,9 @@ public final class TypingEventStore: @unchecked Sendable {
             try secureAtomicWrite(remainingData, to: eventsFileURL, fileManager: fileManager)
         }
         cacheInventory(inventory(for: remainingData))
-        return pruneResult
+        var result = pruneResult
+        result.archived = true
+        return result
     }
 
     private func archiveOversizedDigestLineSynchronously(expectedRawData: Data) throws -> TypingEventArchiveResult {
@@ -685,7 +685,9 @@ public final class TypingEventStore: @unchecked Sendable {
             try secureAtomicWrite(remainingData, to: eventsFileURL, fileManager: fileManager)
         }
         cacheInventory(inventory(for: remainingData))
-        return pruneResult
+        var result = pruneResult
+        result.archived = true
+        return result
     }
 
     private func archiveFilename(for data: Data) -> String {

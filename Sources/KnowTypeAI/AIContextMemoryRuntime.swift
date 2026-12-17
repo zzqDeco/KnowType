@@ -9,6 +9,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     private static let maximumScheduleInterval: TimeInterval = 24 * 60 * 60
     private static let maximumBudgetWindow: TimeInterval = 7 * 24 * 60 * 60
     private static let localFailureCooldownInterval: TimeInterval = 60
+    private static let backwardClockSkewTolerance: TimeInterval = 60
 
     private struct GateWaitKey: Equatable {
         var identity: String
@@ -128,7 +129,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         self.maximumDigestsPerWindow = min(max(1, maximumDigestsPerWindow), 64)
         self.requestGate = providerRegistry?.requestGate ?? requestGate
         self.nowProvider = nowProvider
-        self.hardTimeoutNanoseconds = UInt64(max(1, hardTimeoutMilliseconds)) * 1_000_000
+        self.hardTimeoutNanoseconds = min(UInt64(max(1, hardTimeoutMilliseconds)), UInt64.max / 1_000_000) * 1_000_000
         self.providerIdentity = providerIdentity ?? provider?.providerName ?? "context-digest"
         self.diagnosticSink = diagnosticSink
     }
@@ -211,7 +212,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             return
         }
 
-        if inventory.isProtectedOnly {
+        if inventory.isProtectedOnly || inventory.unprotectedEventCount == 0 {
             if let snapshot = try? eventStore.pendingFullSnapshot(),
                (try? eventStore.archivePendingEvents(matching: snapshot)) != nil {
                 rescheduleAfterLocalArchive(now: now)
@@ -261,6 +262,9 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             return
         case .staleGeneration:
             invalidateProviderRuntimeState(forGeneration: requestGeneration, identity: requestIdentity)
+            if providerRegistry != nil {
+                digestRerunRequested = true
+            }
             return
         }
         guard isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) else {
@@ -331,17 +335,25 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
                 try persistSuccess()
             }
 
-            recordDigestSuccess(at: nowProvider())
-            emitArchiveDiagnostic(archiveResult)
+            if archiveResult.archived {
+                recordDigestSuccess(at: nowProvider())
+                emitArchiveDiagnostic(archiveResult)
+            } else {
+                rescheduleAfterLocalArchive(now: nowProvider())
+            }
         } catch is ProviderRequestBudgetError {
             scheduleDeadline(at: now.addingTimeInterval(minimumInterval))
         } catch ProviderRuntimeRegistryError.staleGeneration, ProviderRequestGateError.staleGeneration {
             invalidateProviderRuntimeState(forGeneration: requestGeneration, identity: requestIdentity)
+            if providerRegistry != nil {
+                digestRerunRequested = true
+            }
         } catch ProviderRequestGateError.cooldown(let deadline, _) {
             deferForGate(identity: requestIdentity, generation: requestGeneration, deadline: deadline, inventory: inventory, now: now)
         } catch ProviderRequestGateError.busy {
             deferForGate(identity: requestIdentity, generation: requestGeneration, deadline: nil, inventory: inventory, now: now)
         } catch TypingEventStoreError.pendingContentChanged {
+            digestRerunRequested = true
             return
         } catch is CancellationError {
             if !isCurrentProviderAttempt(identity: requestIdentity, generation: requestGeneration) {
@@ -349,7 +361,7 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
             }
             return
         } catch {
-            await markDigestFailure(at: now, providerIdentity: requestIdentity, generation: requestGeneration)
+            await markDigestFailure(at: nowProvider(), providerIdentity: requestIdentity, generation: requestGeneration)
         }
     }
 
@@ -360,9 +372,14 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
         scheduleStateLoaded = true
         do {
             guard let state = try environmentStore.loadDigestScheduleState() else { return }
+            let maxAcceptedTimestamp = now.addingTimeInterval(Self.backwardClockSkewTolerance)
             let timestampsValid = state.successfulDigestTimestamps.count <= 64
-                && state.successfulDigestTimestamps.allSatisfy { $0.timeIntervalSince1970.isFinite && $0 <= now }
-            let lastDigestValid = state.lastDigestAt.map { $0.timeIntervalSince1970.isFinite && $0 <= now } ?? true
+                && state.successfulDigestTimestamps.allSatisfy {
+                    $0.timeIntervalSince1970.isFinite && $0 <= maxAcceptedTimestamp
+                }
+            let lastDigestValid = state.lastDigestAt.map {
+                $0.timeIntervalSince1970.isFinite && $0 <= maxAcceptedTimestamp
+            } ?? true
             guard timestampsValid && lastDigestValid else {
                 resetScheduleState(reason: "invalid_or_future_timestamp")
                 return
@@ -411,8 +428,8 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     private func digestEligibility(for inventory: TypingEventInventory, now: Date) -> DigestEligibility {
         let recentDigests = normalizedSuccessfulDigestHistory(successfulDigestTimestamps, relativeTo: now)
         var constraints: [(deadline: Date, reason: DigestDeferralReason)] = []
-        if inventory.eventCount < batchSize {
-            let pendingAnchor = Self.boundedPendingTimestamp(inventory.oldestEventTimestamp, noLaterThan: now) ?? now
+        if inventory.eventCount < batchSize, let oldestEventTimestamp = inventory.oldestEventTimestamp {
+            let pendingAnchor = Self.boundedPendingTimestamp(oldestEventTimestamp, noLaterThan: now) ?? now
             constraints.append((pendingAnchor.addingTimeInterval(maximumPendingAge), .maximumPendingAge))
         }
         if let lastSuccessful = recentDigests.last ?? lastDigestAt {
@@ -430,7 +447,10 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
 
     private func normalizedSuccessfulDigestHistory(_ timestamps: [Date], relativeTo now: Date) -> [Date] {
         let cutoff = now.addingTimeInterval(-digestBudgetWindow)
-        return timestamps.filter { $0.timeIntervalSince1970.isFinite && $0 > cutoff && $0 <= now }.sorted()
+        let maxAccepted = now.addingTimeInterval(Self.backwardClockSkewTolerance)
+        return timestamps.filter {
+            $0.timeIntervalSince1970.isFinite && $0 > cutoff && $0 <= maxAccepted
+        }.sorted()
     }
 
     // MARK: - Provider Generation & Cooldown Scheduling
@@ -650,17 +670,31 @@ public actor AIContextMemoryRuntime: AIContextEventRecording {
     }
 
     private func emitDeferredDiagnostic(inventory: TypingEventInventory, cooldownRemaining: TimeInterval, reason: DigestDeferralReason) {
-        let deadline = nowProvider().addingTimeInterval(max(0, cooldownRemaining))
-        let key = "\(reason.rawValue):\(Int(deadline.timeIntervalSince1970.rounded()))"
+        let safeRemaining: TimeInterval = if cooldownRemaining.isFinite {
+            min(max(0, cooldownRemaining), Double(Int.max / 2))
+        } else {
+            cooldownRemaining > 0 ? Double(Int.max / 2) : 0
+        }
+        let deadline = nowProvider().addingTimeInterval(safeRemaining)
+        let deadlineSeconds = Self.clampedSeconds(deadline.timeIntervalSince1970.rounded())
+        let key = "\(reason.rawValue):\(deadlineSeconds)"
         guard deferredDiagnosticKey != key else { return }
         deferredDiagnosticKey = key
+        let cooldownRemainingSeconds = Self.clampedSeconds(ceil(safeRemaining))
         emitDiagnostic(stage: "context_digest_deferred", fields: [
             .init(.eventCount, inventory.eventCount),
             .init(.byteCount, inventory.byteCount),
             .init(.probeCount, successfulDigestTimestamps.count),
             .init(.reason, reason.rawValue),
-            .init(.cooldownRemainingSeconds, Int(ceil(cooldownRemaining)))
+            .init(.cooldownRemainingSeconds, cooldownRemainingSeconds)
         ])
+    }
+
+    private static func clampedSeconds(_ value: Double) -> Int {
+        guard value.isFinite else {
+            return value > 0 ? Int.max / 2 : 0
+        }
+        return Int(min(max(0, value), Double(Int.max / 2)))
     }
 
     private func emitArchiveDiagnostic(_ result: TypingEventArchiveResult) {

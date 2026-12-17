@@ -406,8 +406,6 @@ public final class AIAcceptedLearningStore:
     private let fileManager: FileManager
     private let diagnosticSink: any AIRecommendationDiagnosticSink
     private let summaryDelayNanoseconds: UInt64
-    private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
     private let lock = NSLock()
     private var records: [AIAcceptedLearningRecord] = []
     private var summary: AIAcceptedLanguageSummary?
@@ -418,6 +416,8 @@ public final class AIAcceptedLearningStore:
     private var hasLoadedDiskState: Bool
     private var lastDiskStateStamp: DiskStateStamp?
     private var lastLoadHadCorruptedRows = false
+    private var stateGeneration: UInt64 = 0
+    private var beforeSyncCommitHook: (@Sendable () -> Void)?
 
     public init(
         historyURL: URL? = AIAcceptedLearningStore.defaultHistoryURL(),
@@ -428,11 +428,6 @@ public final class AIAcceptedLearningStore:
         summaryDelayNanoseconds: UInt64 = 2_000_000_000,
         maxRecordCount: Int = AIAcceptedLearningStore.defaultMaxRecordCount
     ) {
-        let configuredEncoder = JSONEncoder()
-        configuredEncoder.dateEncodingStrategy = .iso8601
-        let configuredDecoder = JSONDecoder()
-        configuredDecoder.dateDecodingStrategy = .iso8601
-
         self.maxRecordCount = max(1, maxRecordCount)
         self.historyURL = historyURL
         self.summaryURL = summaryURL
@@ -440,8 +435,6 @@ public final class AIAcceptedLearningStore:
         self.fileManager = fileManager
         self.diagnosticSink = diagnosticSink
         self.summaryDelayNanoseconds = summaryDelayNanoseconds
-        self.encoder = configuredEncoder
-        self.decoder = configuredDecoder
         self.hasLoadedDiskState = (historyURL == nil)
         LiveAcceptedLearningStoreRegistry.shared.register(self, historyURL: historyURL)
     }
@@ -559,6 +552,12 @@ public final class AIAcceptedLearningStore:
         lock.unlock()
     }
 
+    func setBeforeSyncCommitHookForTesting(_ hook: (@Sendable () -> Void)?) {
+        lock.lock()
+        beforeSyncCommitHook = hook
+        lock.unlock()
+    }
+
     fileprivate func synchronizeWithDiskState() {
         syncFromDiskIfNeeded(notifyOnChange: true)
     }
@@ -570,16 +569,15 @@ public final class AIAcceptedLearningStore:
         let currentStamp = Self.diskStateStamp(historyURL: historyURL)
         lock.lock()
         let isUpToDate = hasLoadedDiskState && lastDiskStateStamp == currentStamp
+        let observedGeneration = stateGeneration
+        let hook = beforeSyncCommitHook
         lock.unlock()
         guard !isUpToDate else { return }
 
+        let decoder = Self.makeDecoder()
         let loaded: DecodedJSONLRecords<AIAcceptedLearningRecord>
         do {
-            loaded = try Self.loadRecordsFailOpen(
-                from: historyURL,
-                decoder: decoder,
-                fileManager: fileManager
-            )
+            loaded = try Self.loadRecordsFailOpen(from: historyURL, decoder: decoder)
         } catch {
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
@@ -612,8 +610,15 @@ public final class AIAcceptedLearningStore:
         }
         let nextSchemaSummaries = Self.buildSchemaSummaries(records: boundedRecords, generatedAt: generatedAt)
 
+        hook?()
+
         let events: [AIAcceptedLearningSummaryReadyEvent]
         lock.lock()
+        guard stateGeneration == observedGeneration else {
+            lock.unlock()
+            return
+        }
+        stateGeneration &+= 1
         let wasLoaded = hasLoadedDiskState
         let previousRecords = records
         let previousSchemaSummaries = schemaSummaries
@@ -683,8 +688,7 @@ public final class AIAcceptedLearningStore:
                 } else {
                     let loaded = try Self.loadRecordsFailOpen(
                         from: historyURL,
-                        decoder: decoder,
-                        fileManager: fileManager
+                        decoder: Self.makeDecoder()
                     )
                     hadCorruptedRows = loaded.corruptedLineCount > 0
                     if loaded.corruptedLineCount > 0 {
@@ -722,6 +726,7 @@ public final class AIAcceptedLearningStore:
             }
 
             if let historyURL {
+                let encoder = Self.makeEncoder()
                 if didCompact {
                     try Self.writeRecords(
                         nextRecords,
@@ -737,6 +742,7 @@ public final class AIAcceptedLearningStore:
 
             let updatedStamp = historyURL.map(Self.diskStateStamp(historyURL:))
             lock.lock()
+            stateGeneration &+= 1
             records = nextRecords
             hasLoadedDiskState = true
             lastDiskStateStamp = updatedStamp
@@ -777,6 +783,7 @@ public final class AIAcceptedLearningStore:
         let nextSchemaSummaries = Self.buildSchemaSummaries(records: reloadedRecords, generatedAt: generatedAt)
 
         lock.lock()
+        stateGeneration &+= 1
         let wasLoaded = hasLoadedDiskState
         let previousRecords = records
         let previousSchemaSummaries = schemaSummaries
@@ -862,8 +869,7 @@ public final class AIAcceptedLearningStore:
                     } else {
                         let loaded = try Self.loadRecordsFailOpen(
                             from: historyURL,
-                            decoder: decoder,
-                            fileManager: fileManager
+                            decoder: Self.makeDecoder()
                         )
                         if loaded.corruptedLineCount > 0 {
                             diagnosticSink.record(
@@ -880,7 +886,7 @@ public final class AIAcceptedLearningStore:
                             try Self.writeRecords(
                                 currentRecords,
                                 to: historyURL,
-                                encoder: encoder,
+                                encoder: Self.makeEncoder(),
                                 fileManager: fileManager
                             )
                             updatedStamp = Self.diskStateStamp(historyURL: historyURL)
@@ -900,6 +906,7 @@ public final class AIAcceptedLearningStore:
                 let nextSchemaSummaries = Self.buildSchemaSummaries(records: currentRecords, generatedAt: generatedAt)
 
                 lock.lock()
+                stateGeneration &+= 1
                 let previousRecords = records
                 let previousSchemaSummaries = schemaSummaries
                 var changedSchemaIDs = pendingSummarySchemaIDs.union(changedSchemaIDsForRetry)
@@ -935,9 +942,12 @@ public final class AIAcceptedLearningStore:
             notifySummaryReady(events)
             synchronizePeerAcceptedLearningStores(for: historyURL, excluding: self)
         } catch {
-            lock.lock()
-            pendingSummarySchemaIDs.formUnion(changedSchemaIDsForRetry)
-            lock.unlock()
+            if !changedSchemaIDsForRetry.isEmpty {
+                lock.lock()
+                pendingSummarySchemaIDs.formUnion(changedSchemaIDsForRetry)
+                stateGeneration &+= 1
+                lock.unlock()
+            }
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
                     stage: .lexicalProfileFallback,
@@ -1066,14 +1076,14 @@ public final class AIAcceptedLearningStore:
         _ summary: AIAcceptedLanguageSummary?,
         matches records: [AIAcceptedLearningRecord]
     ) -> Bool {
-        guard let rebuilt = buildSummary(records: records, generatedAt: Date()) else {
+        guard !records.isEmpty else {
             return summary == nil
         }
         guard let summary else {
             return false
         }
         return summary.acceptedCount == records.count
-            && summary.historyHash == rebuilt.historyHash
+            && summary.historyHash == historyHash(records)
     }
 
     private static func boundedCommit(_ text: String) -> String? {
@@ -1154,16 +1164,27 @@ public final class AIAcceptedLearningStore:
 
     // MARK: - Persistence Helpers
 
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
     private static func loadRecordsFailOpen(
         from url: URL,
-        decoder: JSONDecoder,
-        fileManager: FileManager
+        decoder: JSONDecoder
     ) throws -> DecodedJSONLRecords<AIAcceptedLearningRecord> {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try readBoundedData(at: url, limit: maximumAcceptedStoreFileByteCount)
         } catch {
-            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
+            if isStorageNoSuchFileError(error) {
                 return DecodedJSONLRecords(records: [], corruptedLineCount: 0)
             }
             throw error
@@ -1175,7 +1196,8 @@ public final class AIAcceptedLearningStore:
         from url: URL?,
         decoder: JSONDecoder
     ) -> AIAcceptedLanguageSummary? {
-        guard let url, let data = try? Data(contentsOf: url) else {
+        guard let url,
+              let data = try? readBoundedData(at: url, limit: maximumAcceptedStoreFileByteCount) else {
             return nil
         }
         return try? decoder.decode(AIAcceptedLanguageSummary.self, from: data)
@@ -1206,7 +1228,7 @@ public final class AIAcceptedLearningStore:
     private func persistSummary(_ summary: AIAcceptedLanguageSummary?) throws {
         if let summary {
             if let summaryURL {
-                try secureAtomicWrite(try encoder.encode(summary), to: summaryURL, fileManager: fileManager)
+                try secureAtomicWrite(try Self.makeEncoder().encode(summary), to: summaryURL, fileManager: fileManager)
             }
             if let mirrorURL {
                 try secureAtomicWrite(

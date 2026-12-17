@@ -590,11 +590,10 @@ public struct AIAcceptedLearningMaintenance {
             jsonURL: lexicalJSONURL,
             markdownURL: lexicalMarkdownURL
         )
-        let hasLexicalFiles = pathExistsOrIsSymlink(lexicalJSONURL)
-            || pathExistsOrIsSymlink(lexicalMarkdownURL)
-        guard hasLexicalFiles else { return }
-
         try withLexicalProfileFileLock(lockURL: lexicalLockURL, fileManager: fileManager) {
+            let hasLexicalFiles = pathExistsOrIsSymlink(lexicalJSONURL)
+                || pathExistsOrIsSymlink(lexicalMarkdownURL)
+            guard hasLexicalFiles else { return }
             var firstError: (any Swift.Error)?
             do {
                 try removeIfExists(lexicalJSONURL)

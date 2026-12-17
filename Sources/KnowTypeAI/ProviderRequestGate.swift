@@ -155,28 +155,44 @@ private enum ProviderRequestTimeoutOwnership: Sendable {
     case transportStarted
 }
 
+private enum ProviderRequestAttemptAbortReason: Sendable, Equatable {
+    case cancellation
+    case invalidation
+}
+
+private enum ProviderRequestTransportStartResult: Sendable, Equatable {
+    case started
+    case abortedByCancellation
+    case abortedByInvalidation
+    case unavailable
+}
+
 private final class ProviderRequestAttemptFence: @unchecked Sendable {
     private enum Phase: Equatable {
         case admitted
         case transportStarted
         case timeoutOwnedBeforeTransport
         case timeoutOwnedTransport
-        case aborted
+        case abortedByCancellation
+        case abortedByInvalidation
     }
 
     private let lock = NSLock()
     private var phase = Phase.admitted
 
-    func beginTransport() -> Bool {
+    func beginTransport() -> ProviderRequestTransportStartResult {
         lock.lock()
         defer { lock.unlock() }
         switch phase {
         case .admitted:
             phase = .transportStarted
-            return true
-        case .transportStarted, .timeoutOwnedBeforeTransport,
-             .timeoutOwnedTransport, .aborted:
-            return false
+            return .started
+        case .abortedByCancellation:
+            return .abortedByCancellation
+        case .abortedByInvalidation:
+            return .abortedByInvalidation
+        case .transportStarted, .timeoutOwnedBeforeTransport, .timeoutOwnedTransport:
+            return .unavailable
         }
     }
 
@@ -194,19 +210,22 @@ private final class ProviderRequestAttemptFence: @unchecked Sendable {
             guard claimingTimeout() else { return nil }
             phase = .timeoutOwnedTransport
             return .transportStarted
-        case .timeoutOwnedBeforeTransport, .timeoutOwnedTransport, .aborted:
+        case .timeoutOwnedBeforeTransport, .timeoutOwnedTransport,
+             .abortedByCancellation, .abortedByInvalidation:
             return nil
         }
     }
 
-    func abortBeforeTransportIfPossible() -> Bool {
+    func abortBeforeTransportIfPossible(
+        reason: ProviderRequestAttemptAbortReason = .cancellation
+    ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         switch phase {
         case .admitted:
-            phase = .aborted
+            phase = reason == .invalidation ? .abortedByInvalidation : .abortedByCancellation
             return true
-        case .timeoutOwnedBeforeTransport, .aborted:
+        case .timeoutOwnedBeforeTransport, .abortedByCancellation, .abortedByInvalidation:
             return true
         case .transportStarted, .timeoutOwnedTransport:
             return false
@@ -385,25 +404,11 @@ public actor ProviderRequestGate {
         var state = state(for: key)
         guard expectedGeneration >= state.generation else { return }
 
-        var abortedCompletions: [ProviderRequestAttemptCompletion] = []
-        for lane in ProviderRequestLane.allCases {
-            let laneKey = LaneKey(identityHash: key, lane: lane)
-            if let activeAttempt = activeAttempts[laneKey] {
-                var laneState = state.lanes[lane, default: LaneState()]
-                if let completion = closePreTransportAttemptIfMatching(
-                    activeAttempt,
-                    laneState: &laneState
-                ) {
-                    abortedCompletions.append(completion)
-                }
-                state.lanes[lane] = laneState
-            }
-        }
-
-        Self.resetForGenerationChange(&state, newGeneration: newGeneration)
-        states[key] = state
-        clearAllPersistedEntries(for: key)
-        resumeAllAvailabilityWaiters(for: key)
+        let abortedCompletions = applyGenerationChange(
+            for: key,
+            state: &state,
+            newGeneration: newGeneration
+        )
         for completion in abortedCompletions {
             await completion.run()
         }
@@ -437,10 +442,9 @@ public actor ProviderRequestGate {
         adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         if generation < state.generation { return .staleGeneration }
         if generation > state.generation {
-            Self.resetForGenerationChange(&state, newGeneration: generation)
-            states[key] = state
-            clearAllPersistedEntries(for: key)
-            resumeAllAvailabilityWaiters(for: key)
+            scheduleAbortedCompletions(
+                applyGenerationChange(for: key, state: &state, newGeneration: generation)
+            )
         }
         if state.lanes[lane]?.inFlight == true { return .busy }
         if let active = Self.activeCooldown(in: state, lane: lane, at: now()) {
@@ -509,7 +513,14 @@ public actor ProviderRequestGate {
             do {
                 await afterAttemptAdmission?()
                 try Task.checkCancellation()
-                guard attempt.fence.beginTransport() else { throw CancellationError() }
+                switch attempt.fence.beginTransport() {
+                case .started:
+                    break
+                case .abortedByInvalidation:
+                    throw ProviderRequestGateError.staleGeneration
+                case .abortedByCancellation, .unavailable:
+                    throw CancellationError()
+                }
                 return try await perform(attempt: attempt, operation: operation)
             } catch {
                 if Self.isCancellation(error) {
@@ -567,7 +578,14 @@ public actor ProviderRequestGate {
                     }
                 ) {
                     await afterAttemptAdmission?()
-                    guard attempt.fence.beginTransport() else {
+                    switch attempt.fence.beginTransport() {
+                    case .started:
+                        break
+                    case .abortedByInvalidation:
+                        testProbe?.recordRejectedTransportStart()
+                        await completion.run()
+                        throw ProviderRequestGateError.staleGeneration
+                    case .abortedByCancellation, .unavailable:
                         testProbe?.recordRejectedTransportStart()
                         throw CancellationError()
                     }
@@ -611,10 +629,9 @@ public actor ProviderRequestGate {
         adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         if generation < state.generation { throw ProviderRequestGateError.staleGeneration }
         if generation > state.generation {
-            Self.resetForGenerationChange(&state, newGeneration: generation)
-            states[key] = state
-            clearAllPersistedEntries(for: key)
-            resumeAllAvailabilityWaiters(for: key)
+            scheduleAbortedCompletions(
+                applyGenerationChange(for: key, state: &state, newGeneration: generation)
+            )
         }
         var laneState = state.lanes[lane, default: LaneState()]
         if laneState.inFlight { throw ProviderRequestGateError.busy }
@@ -645,6 +662,22 @@ public actor ProviderRequestGate {
         attempt: Attempt,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
+        if var currentState = states[attempt.identityHash],
+           currentState.generation != attempt.generation {
+            if var laneState = currentState.lanes[attempt.lane],
+               laneState.activeAttemptID == attempt.id {
+                laneState.activeAttemptID = nil
+                if laneState.timedOutAttemptID == attempt.id {
+                    laneState.timedOutAttemptID = nil
+                }
+                currentState.lanes[attempt.lane] = laneState
+                states[attempt.identityHash] = currentState
+                removeActiveAttemptIfMatching(attempt)
+                resumeAvailabilityWaiters(for: attempt.laneKey)
+            }
+            testProbe?.recordRejectedTransportStart()
+            throw ProviderRequestGateError.staleGeneration
+        }
         let result: Result<T, Error>
         do {
             result = .success(try await operation())
@@ -659,13 +692,50 @@ public actor ProviderRequestGate {
         }
     }
 
+    private func applyGenerationChange(
+        for key: String,
+        state: inout IdentityState,
+        newGeneration: UInt64
+    ) -> [ProviderRequestAttemptCompletion] {
+        var abortedCompletions: [ProviderRequestAttemptCompletion] = []
+        for lane in ProviderRequestLane.allCases {
+            let laneKey = LaneKey(identityHash: key, lane: lane)
+            if let activeAttempt = activeAttempts[laneKey] {
+                var laneState = state.lanes[lane, default: LaneState()]
+                if let completion = closePreTransportAttemptIfMatching(
+                    activeAttempt,
+                    laneState: &laneState,
+                    reason: .invalidation
+                ) {
+                    abortedCompletions.append(completion)
+                }
+                state.lanes[lane] = laneState
+            }
+        }
+        Self.resetForGenerationChange(&state, newGeneration: newGeneration)
+        states[key] = state
+        clearAllPersistedEntries(for: key)
+        resumeAllAvailabilityWaiters(for: key)
+        return abortedCompletions
+    }
+
+    private func scheduleAbortedCompletions(_ completions: [ProviderRequestAttemptCompletion]) {
+        guard !completions.isEmpty else { return }
+        Task.detached {
+            for completion in completions {
+                await completion.run()
+            }
+        }
+    }
+
     private func closePreTransportAttemptIfMatching(
         _ attempt: Attempt,
-        laneState: inout LaneState
+        laneState: inout LaneState,
+        reason: ProviderRequestAttemptAbortReason
     ) -> ProviderRequestAttemptCompletion? {
         guard laneState.activeAttemptID == attempt.id,
               activeAttempts[attempt.laneKey]?.id == attempt.id,
-              attempt.fence.abortBeforeTransportIfPossible() else { return nil }
+              attempt.fence.abortBeforeTransportIfPossible(reason: reason) else { return nil }
         laneState.activeAttemptID = nil
         if laneState.timedOutAttemptID == attempt.id {
             laneState.timedOutAttemptID = nil
@@ -683,7 +753,7 @@ public actor ProviderRequestGate {
         var state = states[attempt.identityHash, default: IdentityState()]
         var laneState = state.lanes[attempt.lane, default: LaneState()]
         guard laneState.timedOutAttemptID != attempt.id else { return }
-        guard closePreTransportAttemptIfMatching(attempt, laneState: &laneState) != nil else { return }
+        guard closePreTransportAttemptIfMatching(attempt, laneState: &laneState, reason: .cancellation) != nil else { return }
         state.lanes[attempt.lane] = laneState
         states[attempt.identityHash] = state
         resumeAvailabilityWaiters(for: attempt.laneKey)
@@ -696,7 +766,11 @@ public actor ProviderRequestGate {
         var state = states[attempt.identityHash, default: IdentityState()]
         var laneState = state.lanes[attempt.lane, default: LaneState()]
         guard state.generation == attempt.generation else {
-            let completion = closePreTransportAttemptIfMatching(attempt, laneState: &laneState)
+            let completion = closePreTransportAttemptIfMatching(
+                attempt,
+                laneState: &laneState,
+                reason: .invalidation
+            )
             if completion != nil {
                 state.lanes[attempt.lane] = laneState
                 states[attempt.identityHash] = state
@@ -710,7 +784,7 @@ public actor ProviderRequestGate {
               let ownership = attempt.fence.claimTimeoutOwnership(claimingTimeout) else { return nil }
 
         let currentDate = now()
-        _ = Self.applyFailure(
+        let updatedCooldown = Self.applyFailure(
             to: &state,
             lane: attempt.lane,
             failureClass: .timeout,
@@ -728,7 +802,9 @@ public actor ProviderRequestGate {
         }
         state.lanes[attempt.lane] = laneState
         states[attempt.identityHash] = state
-        persist(state, for: attempt.identityHash, lane: attempt.lane)
+        if updatedCooldown {
+            persist(state, for: attempt.identityHash, lane: attempt.lane)
+        }
         if case .beforeTransport = ownership {
             resumeAvailabilityWaiters(for: attempt.laneKey)
         }
@@ -753,7 +829,6 @@ public actor ProviderRequestGate {
         }
         if timedOut {
             states[attempt.identityHash] = state
-            persist(state, for: attempt.identityHash, lane: attempt.lane)
             resumeAvailabilityWaiters(for: attempt.laneKey)
             throw TimeoutError()
         }
@@ -801,7 +876,6 @@ public actor ProviderRequestGate {
         }
         if timedOut {
             states[attempt.identityHash] = state
-            persist(state, for: attempt.identityHash, lane: attempt.lane)
             resumeAvailabilityWaiters(for: attempt.laneKey)
             return TimeoutError()
         }
@@ -858,10 +932,9 @@ public actor ProviderRequestGate {
         adoptPersistedGenerationIfNeeded(for: key, state: &state, generation: generation)
         guard state.generation <= generation else { return }
         if generation > state.generation {
-            Self.resetForGenerationChange(&state, newGeneration: generation)
-            states[key] = state
-            clearAllPersistedEntries(for: key)
-            resumeAllAvailabilityWaiters(for: key)
+            scheduleAbortedCompletions(
+                applyGenerationChange(for: key, state: &state, newGeneration: generation)
+            )
         }
         let failureClass = forcedClass ?? Self.classify(failure)
         let updatedCooldown = Self.applyFailure(
@@ -1033,8 +1106,15 @@ public actor ProviderRequestGate {
                 retryableBackoff.count - 1,
                 laneState.consecutiveRetryableFailures - retryableFailureThreshold
             )
-            laneState.failureClass = failureClass
-            laneState.cooldownUntil = now.addingTimeInterval(retryableBackoff[index])
+            let candidateDeadline = now.addingTimeInterval(retryableBackoff[index])
+            if let existing = laneState.cooldownUntil,
+               existing > now,
+               existing > candidateDeadline {
+                laneState.cooldownUntil = existing
+            } else {
+                laneState.failureClass = failureClass
+                laneState.cooldownUntil = candidateDeadline
+            }
             state.lanes[lane] = laneState
             return true
         }
@@ -1112,11 +1192,22 @@ public actor ProviderRequestGate {
                 clearPersistedEntry(for: PersistedEntryKey(identityHash: key, lane: nil))
             }
         }
-        if let escalationExpiresAt = state.rateLimitEscalationExpiresAt,
-           currentDate >= escalationExpiresAt {
-            state.rateLimitWithoutHintCount = 0
-            state.rateLimitEscalationExpiresAt = nil
-            mutated = true
+        if let escalationExpiresAt = state.rateLimitEscalationExpiresAt {
+            let maxEscalationInterval = Self.maximumCooldownInterval + Self.rateLimitWithoutHintDecayWindow
+            if let bounded = Self.boundedCooldownDeadline(
+                escalationExpiresAt,
+                relativeTo: currentDate,
+                maximumInterval: maxEscalationInterval
+            ) {
+                if bounded != escalationExpiresAt {
+                    state.rateLimitEscalationExpiresAt = bounded
+                    mutated = true
+                }
+            } else {
+                state.rateLimitWithoutHintCount = 0
+                state.rateLimitEscalationExpiresAt = nil
+                mutated = true
+            }
         }
         for lane in ProviderRequestLane.allCases {
             guard var laneState = state.lanes[lane], let deadline = laneState.cooldownUntil else {
@@ -1285,9 +1376,9 @@ public actor ProviderRequestGate {
                 throw CocoaError(.fileReadCorruptFile)
             }
 
-            let boundedDeadline = currentDate.addingTimeInterval(
-                min(interval, Self.maximumCooldownInterval)
-            )
+            let boundedDeadline = interval <= Self.maximumCooldownInterval
+                ? entry.deadline
+                : currentDate.addingTimeInterval(Self.maximumCooldownInterval)
             if boundedDeadline != entry.deadline {
                 entry.deadline = boundedDeadline
                 needsRewrite = true
@@ -1532,11 +1623,15 @@ public actor ProviderRequestGate {
 
     private static func boundedCooldownDeadline(
         _ deadline: Date,
-        relativeTo now: Date
+        relativeTo now: Date,
+        maximumInterval: TimeInterval = maximumCooldownInterval
     ) -> Date? {
         let interval = deadline.timeIntervalSince(now)
         guard interval.isFinite, interval > 0 else { return nil }
-        return now.addingTimeInterval(min(interval, maximumCooldownInterval))
+        if interval <= maximumInterval {
+            return deadline
+        }
+        return now.addingTimeInterval(maximumInterval)
     }
 
     private func registerAvailabilityWaiter(

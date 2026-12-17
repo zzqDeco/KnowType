@@ -7,6 +7,9 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+#if canImport(Security)
+import Security
+#endif
 
 public struct ProviderRuntimeLoadResult: Sendable {
     public var revision: UInt64
@@ -60,7 +63,6 @@ final class StatCachedProviderRevisionReader: @unchecked Sendable {
     private var resolvedStore: FileProviderProfileStore?
     private var cachedSignature: CombinedSignature?
     private var cachedRevision: UInt64?
-    private var hasCachedValue = false
     private var fullLoads = 0
 
     init(store: FileProviderProfileStore) {
@@ -82,28 +84,21 @@ final class StatCachedProviderRevisionReader: @unchecked Sendable {
             return nil
         }
         let preSignature = Self.combinedSignature(for: store)
-        let hit: (matched: Bool, value: UInt64?) = lock.withLock {
-            guard hasCachedValue, cachedSignature == preSignature else {
-                return (false, nil)
-            }
-            return (true, cachedRevision)
-        }
-        if hit.matched {
-            return hit.value
+        if let preSignature,
+           let cached = lock.withLock({ cachedSignature == preSignature ? cachedRevision : nil }) {
+            return cached
         }
 
         let revision = try? store.loadProfiles().revision
-        let postSignature = Self.combinedSignature(for: store)
+        let postSignature = preSignature != nil ? Self.combinedSignature(for: store) : nil
         lock.withLock {
             fullLoads += 1
-            if postSignature == preSignature {
+            if let revision, let preSignature, postSignature == preSignature {
                 cachedSignature = preSignature
                 cachedRevision = revision
-                hasCachedValue = true
             } else {
                 cachedSignature = nil
                 cachedRevision = nil
-                hasCachedValue = false
             }
         }
         return revision
@@ -124,20 +119,29 @@ final class StatCachedProviderRevisionReader: @unchecked Sendable {
         return store
     }
 
-    private static func combinedSignature(for store: FileProviderProfileStore) -> CombinedSignature {
-        CombinedSignature(
-            canonical: fileSignature(at: store.fileURL),
-            legacy: store.legacyFileURL.map(fileSignature(at:)) ?? .missing
-        )
+    private static func combinedSignature(for store: FileProviderProfileStore) -> CombinedSignature? {
+        guard let canonical = fileSignature(at: store.fileURL) else {
+            return nil
+        }
+        let legacy: FileSignature
+        if let legacyFileURL = store.legacyFileURL {
+            guard let resolvedLegacy = fileSignature(at: legacyFileURL) else {
+                return nil
+            }
+            legacy = resolvedLegacy
+        } else {
+            legacy = .missing
+        }
+        return CombinedSignature(canonical: canonical, legacy: legacy)
     }
 
-    private static func fileSignature(at url: URL) -> FileSignature {
+    private static func fileSignature(at url: URL) -> FileSignature? {
         var metadata = stat()
         let result = url.path.withCString { cPath in
             stat(cPath, &metadata)
         }
         guard result == 0 else {
-            return .missing
+            return errno == ENOENT ? .missing : nil
         }
         #if canImport(Darwin)
         let mtimeSec = metadata.st_mtimespec.tv_sec
@@ -242,7 +246,7 @@ public struct ProviderRuntimeLoader: Sendable {
                     revision: revision,
                     fingerprint: Self.fingerprint(for: profileForFingerprint),
                     provider: nil,
-                    isUnconfigured: false
+                    isUnconfigured: Self.isMissingCredentialError(error)
                 )
             }
         } catch {
@@ -337,6 +341,18 @@ public struct ProviderRuntimeLoader: Sendable {
             secretStore: DictionarySecretStore(values: [:])
         )
         #endif
+    }
+
+    private static func isMissingCredentialError(_ error: Error) -> Bool {
+        if case ProviderError.missingAPIKey = error {
+            return true
+        }
+        #if canImport(Security)
+        if case KeychainError.osStatus(let status) = error, status == errSecItemNotFound {
+            return true
+        }
+        #endif
+        return false
     }
 
     private static func fingerprint(for configuration: ProviderConfiguration?) -> String {

@@ -11,10 +11,16 @@ import Foundation
 //     ├─▶ acceptedFeedbackFileLock (+ flock) ─▶ AIAcceptedFeedbackStore.lock
 //     └─▶ lexicalProfileFileLock (+ flock)   ─▶ LexicalProfileStore.lock ─▶ LexicalProfileRefreshGate.lock
 //
+//   typingEventFileLock (+ flock, events/typing-events.lock)
+//     └─▶ (disjoint from the accepted-learning DAG; wraps TypingEventStore I/O and
+//          may invoke EnvironmentDocumentStore.replaceGeneratedSection via beforeArchive)
+//
 
 let acceptedLearningFileLock = NSLock()
 let acceptedFeedbackFileLock = NSLock()
 let lexicalProfileFileLock = NSLock()
+let typingEventFileLock = NSLock()
+let maximumAcceptedStoreFileByteCount = 8 * 1_024 * 1_024
 
 func lexicalProfileLockURL(jsonURL: URL?, markdownURL: URL?) -> URL? {
     (jsonURL ?? markdownURL)?
@@ -144,6 +150,7 @@ func isStorageNoSuchFileError(_ error: Error) -> Bool {
 // MARK: - Lightweight File Stat & Bounded Reads
 
 struct FileStatStamp: Sendable, Equatable {
+    var device: UInt64
     var inode: UInt64
     var size: Int64
     var mtimeSeconds: Int
@@ -157,6 +164,7 @@ func fileStatStamp(at url: URL) -> FileStatStamp? {
         return nil
     }
     return FileStatStamp(
+        device: UInt64(bitPattern: Int64(metadata.st_dev)),
         inode: metadata.st_ino,
         size: metadata.st_size,
         mtimeSeconds: metadata.st_mtimespec.tv_sec,
@@ -174,7 +182,8 @@ func readBoundedData(from handle: FileHandle, limit: Int) throws -> Data {
     let maxBytes = max(0, limit)
     var data = Data()
     while data.count <= maxBytes {
-        let chunkSize = min(64 * 1_024, maxBytes + 1 - data.count)
+        let remaining = maxBytes - data.count
+        let chunkSize = remaining >= 64 * 1_024 ? 64 * 1_024 : remaining + 1
         guard chunkSize > 0 else { break }
         let chunk = try handle.read(upToCount: chunkSize) ?? Data()
         if chunk.isEmpty { break }
@@ -192,7 +201,8 @@ func readFilePrefix(at url: URL, maxBytes: Int) throws -> (data: Data, truncated
     defer { try? handle.close() }
     var data = Data()
     while data.count <= limit {
-        let chunkSize = min(64 * 1_024, limit + 1 - data.count)
+        let remaining = limit - data.count
+        let chunkSize = remaining >= 64 * 1_024 ? 64 * 1_024 : remaining + 1
         guard chunkSize > 0 else { break }
         let chunk = try handle.read(upToCount: chunkSize) ?? Data()
         if chunk.isEmpty { break }
@@ -210,7 +220,7 @@ func appendPrivateData(
     fileManager: FileManager = .default
 ) throws {
     guard !data.isEmpty else { return }
-    let fd = openWithEINTR(url.path, flags: O_WRONLY | O_APPEND | O_CLOEXEC, mode: 0o600)
+    let fd = openWithEINTR(url.path, flags: O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW, mode: 0o600)
     if fd < 0 {
         let err = errno
         if err == ENOENT {
@@ -349,7 +359,7 @@ func withExclusiveFileLock<T>(
     )
     let fd = openWithEINTR(
         lockURL.path,
-        flags: O_CREAT | O_RDWR | O_CLOEXEC,
+        flags: O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
         mode: mode_t(0o600)
     )
     guard fd >= 0 else {
@@ -390,7 +400,7 @@ func withExistingExclusiveFileLock<T, R>(
         throw posixError(from: err)
     }
 
-    if let fd = try openExistingReadOnlyLockFD() {
+    func runLocked(_ fd: Int32) throws -> R {
         defer { _ = Darwin.close(fd) }
         guard flockWithEINTR(fd, operation: LOCK_EX) == 0 else {
             throw posixError()
@@ -399,14 +409,21 @@ func withExistingExclusiveFileLock<T, R>(
         return try commit(body())
     }
 
-    let initialResult = try body()
     if let fd = try openExistingReadOnlyLockFD() {
-        defer { _ = Darwin.close(fd) }
-        guard flockWithEINTR(fd, operation: LOCK_EX) == 0 else {
-            throw posixError()
+        return try runLocked(fd)
+    }
+
+    let initialResult: T
+    do {
+        initialResult = try body()
+    } catch {
+        if let fd = try? openExistingReadOnlyLockFD() {
+            return try runLocked(fd)
         }
-        defer { _ = flockWithEINTR(fd, operation: LOCK_UN) }
-        return try commit(body())
+        throw error
+    }
+    if let fd = try openExistingReadOnlyLockFD() {
+        return try runLocked(fd)
     }
     return try commit(initialResult)
 }
@@ -461,11 +478,12 @@ func splitJSONLLines(in data: Data) -> [Data] {
     return rows
 }
 
+@discardableResult
 func appendJSONLLine(
     _ encodedJSON: Data,
     to url: URL,
     fileManager: FileManager = .default
-) throws {
+) throws -> Int {
     try fileManager.createDirectory(
         at: url.deletingLastPathComponent(),
         withIntermediateDirectories: true
@@ -473,16 +491,21 @@ func appendJSONLLine(
     var line = encodedJSON
     line.append(0x0A)
 
-    let fd = openWithEINTR(url.path, flags: O_RDWR | O_CLOEXEC, mode: 0)
+    let fd = openWithEINTR(url.path, flags: O_RDWR | O_CLOEXEC | O_NOFOLLOW, mode: 0)
     if fd < 0 {
         let err = errno
         if err == ENOENT {
             try secureAtomicWrite(line, to: url, fileManager: fileManager)
-            return
+            return line.count
         }
         throw posixError(from: err)
     }
-    defer { _ = Darwin.close(fd) }
+    var closed = false
+    defer {
+        if !closed {
+            _ = Darwin.close(fd)
+        }
+    }
 
     var metadata = stat()
     guard Darwin.fstat(fd, &metadata) == 0 else {
@@ -500,6 +523,11 @@ func appendJSONLLine(
         throw posixError()
     }
     try writeAllWithEINTR(fd, data: line)
+    closed = true
+    if Darwin.close(fd) != 0, errno != EINTR {
+        throw posixError()
+    }
+    return line.count
 }
 
 struct DecodedJSONLRecords<T: Decodable> {

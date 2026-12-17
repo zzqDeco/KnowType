@@ -191,6 +191,9 @@ public final class LexicalProfileStore: @unchecked Sendable {
     private let lock = NSLock()
     private var profile: PersistentLexicalProfile?
     private var hasLoadedFromDisk: Bool
+    private var lastDiskStamp: FileStatStamp?
+    private var stateGeneration: UInt64 = 0
+    private var beforeLoadCommitHook: (@Sendable () -> Void)?
 
     public init(
         jsonURL: URL = LexicalProfileStore.defaultJSONURL(),
@@ -230,23 +233,29 @@ public final class LexicalProfileStore: @unchecked Sendable {
     }
 
     public func currentProfile() -> PersistentLexicalProfile? {
-        lock.lock()
-        if hasLoadedFromDisk {
+        guard let jsonURL else {
+            lock.lock()
             let current = profile
             lock.unlock()
             return current
         }
+        let currentStamp = fileStatStamp(at: jsonURL)
+        lock.lock()
+        if hasLoadedFromDisk && lastDiskStamp == currentStamp {
+            let current = profile
+            lock.unlock()
+            return current
+        }
+        let observedGeneration = stateGeneration
+        let hook = beforeLoadCommitHook
         lock.unlock()
 
-        let loaded = jsonURL.flatMap { Self.loadProfile(from: $0, fileManager: fileManager) }
-        lock.lock()
-        if !hasLoadedFromDisk {
-            profile = loaded
-            hasLoadedFromDisk = true
-        }
-        let current = profile
-        lock.unlock()
-        return current
+        return loadAndCommitFromDisk(
+            jsonURL: jsonURL,
+            beforeStamp: currentStamp,
+            observedGeneration: observedGeneration,
+            beforeCommitHook: hook
+        )
     }
 
     public func currentSnapshot() -> LexicalContextSnapshot? {
@@ -257,12 +266,24 @@ public final class LexicalProfileStore: @unchecked Sendable {
         guard let jsonURL else {
             return currentProfile()
         }
-        let loaded = Self.loadProfile(from: jsonURL, fileManager: fileManager)
+        let currentStamp = fileStatStamp(at: jsonURL)
         lock.lock()
-        profile = loaded
-        hasLoadedFromDisk = true
+        let observedGeneration = stateGeneration
+        let hook = beforeLoadCommitHook
         lock.unlock()
-        return loaded
+
+        return loadAndCommitFromDisk(
+            jsonURL: jsonURL,
+            beforeStamp: currentStamp,
+            observedGeneration: observedGeneration,
+            beforeCommitHook: hook
+        )
+    }
+
+    func setBeforeLoadCommitHookForTesting(_ hook: (@Sendable () -> Void)?) {
+        lock.lock()
+        beforeLoadCommitHook = hook
+        lock.unlock()
     }
 
     @discardableResult
@@ -325,13 +346,36 @@ public final class LexicalProfileStore: @unchecked Sendable {
             }
             profile = next
             hasLoadedFromDisk = true
+            lastDiskStamp = jsonURL.flatMap(fileStatStamp(at:))
+            stateGeneration &+= 1
             return next
         }
     }
 
-    private static func loadProfile(from url: URL, fileManager: FileManager) -> PersistentLexicalProfile? {
-        guard fileManager.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url) else {
+    private func loadAndCommitFromDisk(
+        jsonURL: URL,
+        beforeStamp: FileStatStamp?,
+        observedGeneration: UInt64,
+        beforeCommitHook: (@Sendable () -> Void)?
+    ) -> PersistentLexicalProfile? {
+        let loaded = beforeStamp != nil ? Self.loadProfile(from: jsonURL) : nil
+        let afterStamp = fileStatStamp(at: jsonURL)
+        beforeCommitHook?()
+        lock.lock()
+        if stateGeneration == observedGeneration {
+            profile = loaded
+            let stampUnchanged = (afterStamp == beforeStamp)
+            hasLoadedFromDisk = stampUnchanged
+            lastDiskStamp = stampUnchanged ? beforeStamp : nil
+            stateGeneration &+= 1
+        }
+        let current = profile
+        lock.unlock()
+        return current
+    }
+
+    private static func loadProfile(from url: URL) -> PersistentLexicalProfile? {
+        guard let data = try? readBoundedData(at: url, limit: maximumAcceptedStoreFileByteCount) else {
             return nil
         }
         let decoder = JSONDecoder()
