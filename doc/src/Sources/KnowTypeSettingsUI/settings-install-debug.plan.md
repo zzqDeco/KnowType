@@ -21,14 +21,16 @@ The view uses top-level native sidebar sections:
 The AI Provider tab preserves the existing profile editing flow. The API key
 field remains a write-only `SecureField`: leaving it blank keeps a resolvable
 secret only for the same provider kind and endpoint scope, while entering a new
-value writes a new immutable reference through `SecretStore`. On macOS, the
+value writes to the stable per-profile Keychain account
+`knowtype.provider.<profileID>.apiKey` inside `transactProfiles` (rolling back
+to the previous value or deleting on commit failure). On macOS, the
 default path uses Keychain. Provider profile JSON stores `secretName` references
 only.
 
 The connection test uses the current draft profile and may use a typed API key
-for one request, but it does not save metadata or mutate `SecretStore`. Stale
-provider-file baselines fail closed and refresh saved profiles without replacing
-the draft.
+for one request, resolving saved credentials under `profileStore.withSharedLock`
+without writing metadata or mutating `SecretStore`, and without aborting on
+unrelated background baseline changes.
 
 Provider display decisions that are easy to regress live in testable presenter structs:
 

@@ -87,7 +87,7 @@ fi
 [[ "$CONFIGURATION" == "debug" || "$CONFIGURATION" == "release" ]] ||
   die "--configuration must be debug or release"
 [[ -x "$PLIST_BUDDY" ]] || die "PlistBuddy is unavailable at $PLIST_BUDDY"
-[[ -x "$PYTHON3" ]] || die "python3 is unavailable"
+[[ -n "$PYTHON3" && -x "$PYTHON3" ]] && "$PYTHON3" -c '' 2>/dev/null || die "python3 is unavailable"
 command -v hdiutil >/dev/null 2>&1 || die "hdiutil is unavailable"
 command -v shasum >/dev/null 2>&1 || die "shasum is unavailable"
 command -v codesign >/dev/null 2>&1 || die "codesign is unavailable"
@@ -121,9 +121,17 @@ artifact_stem="KnowType-v${VERSION}-macos-dev-preview"
 staging_dir="$RELEASE_DIR/${artifact_stem}-dmg-root"
 dmg_path="$RELEASE_DIR/${artifact_stem}.dmg"
 checksum_path="$RELEASE_DIR/${artifact_stem}.dmg.sha256"
-manifest_path="$RELEASE_DIR/release-manifest.json"
+manifest_path="$RELEASE_DIR/release-manifest-dmg.json"
 
-rm -rf "$staging_dir" "$dmg_path" "$checksum_path"
+cleanup_dmg_staging() {
+  local exit_code=$?
+  set +e
+  [[ -n "${staging_dir:-}" && -d "$staging_dir" ]] && rm -rf "$staging_dir"
+  exit "$exit_code"
+}
+trap cleanup_dmg_staging EXIT
+
+rm -rf "$staging_dir" "$dmg_path" "$checksum_path" "$manifest_path"
 mkdir -p "$staging_dir/Payload" "$staging_dir/Resources" "$staging_dir/Scripts/lib" "$staging_dir/Scripts/bin"
 cp -R "$bundle_path" "$staging_dir/Payload/"
 cp "$ROOT_DIR/scripts/install-inputmethod.sh" "$staging_dir/Scripts/"
@@ -153,12 +161,20 @@ dmg_name="$(basename "$dmg_path")"
 checksum_name="$(basename "$checksum_path")"
 input_plist="$staging_dir/Payload/KnowType.app/Contents/Info.plist"
 
+sign_identity="${CODESIGN_IDENTITY:--}"
+if [[ "$sign_identity" == "-" ]]; then
+  distribution="developer-preview-dmg-ad-hoc-signed-not-notarized"
+else
+  distribution="developer-preview-dmg-signed-not-notarized"
+fi
+
 MANIFEST_PATH="$manifest_path" \
 RELEASE_TAG="$release_tag" \
 RELEASE_COMMIT="$release_commit" \
 SWIFT_VERSION="$swift_version" \
 DMG_NAME="$dmg_name" \
 CHECKSUM_NAME="$checksum_name" \
+DISTRIBUTION="$distribution" \
 APP_BUNDLE_ID="$(plist_read ":CFBundleIdentifier" "$input_plist")" \
 APP_SHORT_VERSION="$(plist_read ":CFBundleShortVersionString" "$input_plist")" \
 APP_BUILD_VERSION="$(plist_read ":CFBundleVersion" "$input_plist")" \
@@ -184,7 +200,7 @@ payload = {
             "buildVersion": os.environ["APP_BUILD_VERSION"],
         }
     ],
-    "distribution": "developer-preview-dmg-ad-hoc-signed-not-notarized",
+    "distribution": os.environ["DISTRIBUTION"],
 }
 with open(os.environ["MANIFEST_PATH"], "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2)
@@ -219,12 +235,20 @@ cat >"$staging_dir/Install KnowType.command" <<'EOF'
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export KNOWTYPE_INPUTSOURCE_TOOL="$HERE/Scripts/bin/knowtype-inputsource-tool"
+set +e
 "$HERE/Scripts/install-inputmethod.sh" --from-dmg-payload "$HERE" "$@"
+rc=$?
+set -e
 echo
-echo "KnowType install command finished."
+if (( rc == 0 )); then
+  echo "KnowType install command finished."
+else
+  echo "KnowType install command failed (exit $rc)." >&2
+fi
 if [[ -t 0 ]]; then
   read -r -p "Press Return to close this window. " _
 fi
+exit "$rc"
 EOF
 
 cat >"$staging_dir/Uninstall KnowType.command" <<'EOF'
@@ -232,12 +256,20 @@ cat >"$staging_dir/Uninstall KnowType.command" <<'EOF'
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export KNOWTYPE_INPUTSOURCE_TOOL="$HERE/Scripts/bin/knowtype-inputsource-tool"
+set +e
 "$HERE/Scripts/uninstall-inputmethod.sh" "$@"
+rc=$?
+set -e
 echo
-echo "KnowType uninstall command finished."
+if (( rc == 0 )); then
+  echo "KnowType uninstall command finished."
+else
+  echo "KnowType uninstall command failed (exit $rc)." >&2
+fi
 if [[ -t 0 ]]; then
   read -r -p "Press Return to close this window. " _
 fi
+exit "$rc"
 EOF
 
 chmod +x \
@@ -259,6 +291,7 @@ hdiutil verify "$dmg_path" >/dev/null
 
 (cd "$RELEASE_DIR" && shasum -a 256 "$(basename "$dmg_path")" >"$(basename "$checksum_path")")
 rm -rf "$staging_dir"
+staging_dir=""
 
 echo "$dmg_path"
 echo "$checksum_path"

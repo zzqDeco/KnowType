@@ -43,8 +43,9 @@ the locked prefix into another sentence.
 
 - Chinese input first: the production IMK hot path uses bundled `librime` for
   synchronous pinyin conversion, Space commit, number selection, and paging.
-- Local candidate learning: recent prefix choices can boost local ranking across
-  input-method restarts without being sent to providers.
+- Local candidate learning: recent prefix selections stay in memory for the
+  active session and feed summarized lexical context without being sent raw to
+  providers.
 - Prefix-locked AI recommendation: the first candidate stays Rime conversion,
   the second slot is reserved for AI, and locked prefixes are never rewritten.
 - macOS input method flow: marked text, candidate selection, paging,
@@ -56,22 +57,24 @@ the locked prefix into another sentence.
 - Privacy guardrails: correction protects URLs, emails, paths, commands,
   code-like text, and protected app contexts from rewrite; real-time AI is hard
   disabled only for suspected secrets and filters secret-like candidate hints.
-- Local lexicons: bundled seed lexicon plus user-owned JSON/TSV resources and a
-  managed Rime Pinyin Simplified install path.
+- Rime schemas and dictionaries: prepared via
+  `scripts/prepare-rime-artifacts.sh` (including pinned `rime-prelude` and
+  `rime-pinyin-simp`); the earlier clean-room seed lexicon and
+  `knowtype-lexicon-tool` have been retired.
 
 ## Status
 
 KnowType is currently a local MVP for development and manual testing. It
 includes a Swift package, unit tests, a local InputMethodKit app bundle,
 SwiftUI settings hosts, provider profile storage, Keychain-backed API keys, and
-local dictionary tooling.
+Rime artifact preparation scripts.
 
 It is not yet a notarized installer, auto-updater, or App Store package.
 
 GitHub Releases provide a Developer Preview DMG named
 `KnowType-vX.Y.Z-macos-dev-preview.dmg` together with a separate sidecar
 `KnowType-vX.Y.Z-macos-dev-preview.dmg.sha256` checksum asset. The DMG contains
-`KnowType.app`, a command-file installer, and a release manifest. The DMG is not
+`KnowType.app`, a command-file installer, and a release manifest. Sidecar manifests `release-manifest-dmg.json` and `release-manifest-zip.json` are published separately alongside each asset's `.sha256`. The DMG is not
 Developer ID signed or notarized; macOS may require Control-click > Open or
 Privacy & Security > Open Anyway before installation. The local MVP zip remains
 available as a developer/debug asset.
@@ -93,9 +96,9 @@ swift test
 Try the package-level flow without installing the input method:
 
 ```bash
-swift run knowtype-demo --locale zh-CN --action tab wo jue de zhege fagnan
-swift run knowtype-demo --locale mixed --action tab zhege api latnecy youdian gao
-swift run knowtype-demo --locale en-US --action tab I thikn this approch
+swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
+swift run knowtype-demo --locale mixed --action space nihao
+swift run knowtype-demo --locale en-US --action tab "I think this approach"
 ```
 
 ## Install Local IME
@@ -249,7 +252,8 @@ generation-fenced; cancellation-resistant transports remain tracked on their
 gate lane until they actually finish. A caller-visible hard timeout returns
 immediately, and the ordinary key path never polls provider files. Runtime
 profile loading stays strictly read-only (any retired default-model migration
-is applied in memory until an explicit settings save).
+is applied in memory; `KnowTypeSettingsUI` runs transactional retired-model
+migration when loading profiles or on save).
 
 ```text
 ~/Library/Application Support/KnowType/providers.v2.json
@@ -263,12 +267,6 @@ forward to `providers.v2.json`. If `providers.v2.json` becomes unreadable, the
 AI settings page provides explicit reload and backup-and-reset recovery
 (`.corrupt.<timestamp>.bak`).
 
-Local candidate-learning history:
-
-```text
-~/Library/Application Support/KnowType/user-selection-history.json
-```
-
 Rime user data directory (managed by native `librime`; third-party bulk
 dictionary data is not committed to this repository):
 
@@ -276,7 +274,7 @@ dictionary data is not committed to this repository):
 ~/Library/Application Support/KnowType/Rime
 ```
 
-When `providers.v2.json` is missing on a genuinely new install or is empty, KnowType seeds a local
+When `providers.v2.json` is uninitialized (`isUninitializedEmpty`, i.e. missing or `revision == 0 && profiles.isEmpty`), KnowType seeds a local
 OpenAI-compatible profile at `http://127.0.0.1:8317/v1` with no embedded API
 key. Remote OpenAI-compatible profiles require an explicit model ID; local
 OpenAI-compatible profiles may leave the model blank for `/v1/models`
@@ -284,7 +282,8 @@ discovery.
 
 New Anthropic and Gemini profiles use `claude-haiku-4-5-20251001` and
 `gemini-3.5-flash`. Saved profiles using the exact retired template IDs are
-updated once only on the matching official API endpoint; custom proxy endpoints
+updated once only on the matching official API endpoint (Anthropic root and `/v1`;
+Gemini root, `/v1`, and `/v1beta`); custom proxy endpoints
 keep their configured model. Custom HTTP body placeholders are expanded in one
 pass, so placeholder-like text inside user input is preserved. Unknown or
 unclosed `{{...}}` placeholders fail the connection request as an invalid
@@ -602,7 +601,7 @@ run `swift test`; for input-method hot-path changes also run
 Current non-goals:
 
 - signed installer, notarization, auto-update, or App Store distribution
-- complete real-world pinyin dictionary coverage without licensed local lexicons
+- complete real-world pinyin dictionary coverage beyond the bundled pinned Rime schemas
 - universal compatibility claims for every macOS host app
 - using local fallback continuation as fake configured-provider output
 - rewriting locked prefixes

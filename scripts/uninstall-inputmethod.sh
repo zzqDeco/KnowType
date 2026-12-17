@@ -17,6 +17,9 @@ Usage: scripts/uninstall-inputmethod.sh [--dry-run] [--no-backup] [--purge-backu
 
 Removes all local KnowType input method bundles from ~/Library/Input Methods
 and safely cleans up any leftover retired KnowType.prefPane if present.
+Before removing bundles, uninstall sends SIGTERM to KnowTypeInputMethodApp and,
+if the process does not exit after waiting briefly, escalates to SIGKILL
+(unlike install/rollback, which require --force-stop-host).
 
 Options:
   --dry-run        Print removal actions without changing files or preferences.
@@ -62,12 +65,16 @@ if (( BACKUP_ENABLED == 1 && PURGE_BACKUPS == 0 )); then
 fi
 
 if (( DRY_RUN == 0 )); then
-  INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
-  "$INPUTSOURCE_TOOL" switch-away \
-    --prefix "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
-    --fallback-id "$KNOWTYPE_FALLBACK_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
-  "$INPUTSOURCE_TOOL" disable \
-    --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
+  if INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR" 2>/dev/null)"; then
+    "$INPUTSOURCE_TOOL" switch-away \
+      --prefix "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
+      --fallback-id "$KNOWTYPE_FALLBACK_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
+    "$INPUTSOURCE_TOOL" disable \
+      --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" >/dev/null 2>&1 || true
+  else
+    INPUTSOURCE_TOOL=""
+    echo "warning: input-source helper is unavailable; continuing uninstall without switch-away/disable" >&2
+  fi
   knowtype_stop_input_method_host 1
 fi
 
@@ -102,18 +109,26 @@ if (( PURGE_BACKUPS == 1 )); then
     fi
   fi
 elif [[ -d "$BACKUP_ROOT" ]]; then
+  if (( BACKUP_ENABLED == 1 )); then
+    knowtype_prune_install_backups "$KNOWTYPE_DEFAULT_BACKUP_RETENTION" "$DRY_RUN"
+  fi
   echo "Preserved KnowType install backups: $BACKUP_ROOT"
 fi
 
 if (( DRY_RUN == 0 )); then
   if [[ -z "$INPUTSOURCE_TOOL" ]]; then
-    INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+    if ! INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR" 2>/dev/null)"; then
+      INPUTSOURCE_TOOL=""
+      echo "warning: input-source helper is unavailable; skipping post-uninstall preference cleanup" >&2
+    fi
   fi
-  "$INPUTSOURCE_TOOL" repair-preferences \
-    --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
-    --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
-    --include-history \
-    --remove-parent-anchor >/dev/null 2>&1 || true
+  if [[ -n "$INPUTSOURCE_TOOL" ]]; then
+    "$INPUTSOURCE_TOOL" repair-preferences \
+      --bundle-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
+      --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
+      --include-history \
+      --remove-parent-anchor >/dev/null 2>&1 || true
+  fi
   killall cfprefsd 2>/dev/null || true
   killall TextInputMenuAgent 2>/dev/null || true
   killall TextInputSwitcher 2>/dev/null || true

@@ -113,7 +113,7 @@ For docs-only cleanup, keep prose concise and current-state focused. Do not turn
 
 - Prefix candidates and continuation candidates remain separate.
 - Continuation candidates do not repeat or rewrite the locked prefix.
-- Level 0 inputs do not call cloud providers.
+- Cloud continuation and local AI learning/memory only block high-confidence secret-like content (`TextProtection.containsSecretLikeContent`); Level 0 text protection remains a local no-rewrite guard for URLs, emails, paths, commands, code-like snippets, and protected app contexts.
 - Technical tokens such as `API`, `JSON`, `macOS`, `InputMethodKit`, `snake_case`, and `camelCase` are preserved.
 - Adapter tests cover request mapping and response parsing when provider behavior changes.
 - Input-method behavior tests cover shortcut, candidate, paging, or punctuation changes.

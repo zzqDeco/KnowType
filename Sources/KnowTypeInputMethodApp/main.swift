@@ -33,27 +33,31 @@ private enum RimeRuntimeSmoke {
             try? FileManager.default.removeItem(at: sandbox)
         }
 
-        var engine = RimeConversionEngine(configuration: configuration)
-        guard engine.process(.text("w")).handled else {
-            fputs("rime.smoke=session-unavailable\n", stderr)
-            return 1
+        let exitCode: Int32
+        do {
+            var engine = RimeConversionEngine(configuration: configuration)
+            guard engine.process(.text("w")).handled else {
+                fputs("rime.smoke=session-unavailable\n", stderr)
+                return 1
+            }
+            guard engine.isNativeActive else {
+                fputs("rime.smoke=session-unavailable\n", stderr)
+                return 1
+            }
+            _ = engine.process(.text("o"))
+            guard !engine.snapshot.candidates.isEmpty else {
+                fputs("rime.smoke=no-candidates\n", stderr)
+                return 1
+            }
+            let result = engine.process(.space)
+            guard result.commitText?.isEmpty == false else {
+                fputs("rime.smoke=no-commit\n", stderr)
+                return 1
+            }
+            print("rime.smoke=ok")
+            exitCode = 0
         }
-        guard engine.isNativeActive else {
-            fputs("rime.smoke=session-unavailable\n", stderr)
-            return 1
-        }
-        _ = engine.process(.text("o"))
-        guard !engine.snapshot.candidates.isEmpty else {
-            fputs("rime.smoke=no-candidates\n", stderr)
-            return 1
-        }
-        let result = engine.process(.space)
-        guard result.commitText?.isEmpty == false else {
-            fputs("rime.smoke=no-commit\n", stderr)
-            return 1
-        }
-        print("rime.smoke=ok")
-        return 0
+        return exitCode
     }
 }
 
@@ -63,7 +67,9 @@ final class KnowTypeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bundle = Bundle.main
         let bundleIdentifier = bundle.bundleIdentifier ?? KnowTypeInputSourceIDs.parent
-        let connectionName = bundle.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String
+        let rawConnectionName = (bundle.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let connectionName = (rawConnectionName?.isEmpty == false ? rawConnectionName : nil)
             ?? KnowTypeInputSourceIDs.connectionName
         server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier)
         guard server != nil else {

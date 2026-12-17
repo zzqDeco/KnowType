@@ -147,6 +147,7 @@ if [[ ! "$KEEP_BACKUPS" =~ ^[0-9]+$ ]]; then
   echo "error: --keep-backups must be a non-negative integer" >&2
   exit 2
 fi
+KEEP_BACKUPS=$((10#$KEEP_BACKUPS))
 
 LOCAL_BUILD_VERSION="${KNOWTYPE_BUNDLE_BUILD_VERSION:-}"
 LOCAL_SHORT_VERSION="${KNOWTYPE_BUNDLE_SHORT_VERSION:-}"
@@ -204,6 +205,34 @@ provider_storage_generation_for_bundle() {
     "$bundle_path/Contents/Info.plist"
 }
 
+run_provider_storage_downgrade() {
+  local provider_tool="$1"
+  local output=""
+  local status=""
+  if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
+    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
+    echo "error: provider storage downgrade failed; refusing to install a pre-v2 input method" >&2
+    return 1
+  fi
+  [[ -n "$output" ]] && printf '%s\n' "$output"
+  status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
+  case "$status" in
+    downgraded)
+      PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE=1
+      PROVIDER_MIGRATION_STATUS="skipped-pre-v2-downgraded"
+      return 0
+      ;;
+    already_legacy|unmanaged)
+      PROVIDER_MIGRATION_STATUS="skipped-pre-v2-$status"
+      return 0
+      ;;
+    *)
+      echo "error: provider storage downgrade returned an unknown status" >&2
+      return 1
+      ;;
+  esac
+}
+
 prepare_provider_storage_for_source_bundle() {
   if [[ "$SOURCE_PROVIDER_STORAGE_GENERATION" =~ ^[0-9]+$ ]] &&
      (( SOURCE_PROVIDER_STORAGE_GENERATION >= 2 )); then
@@ -214,40 +243,26 @@ prepare_provider_storage_for_source_bundle() {
   local current_generation=""
   current_generation="$(provider_storage_generation_for_bundle "$TARGET_PATH" || true)"
   if [[ "$current_generation" =~ ^[0-9]+$ ]] && (( current_generation >= 2 )); then
-    local provider_tool=""
-    local output=""
-    local status=""
     if ! ensure_inputsource_tool; then
       echo "error: provider profile helper is unavailable for provider storage downgrade" >&2
       return 1
     fi
-    provider_tool="$INPUTSOURCE_TOOL"
-    if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
-      [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-      echo "error: provider storage downgrade failed; refusing to install a pre-v2 input method" >&2
-      return 1
-    fi
-    [[ -n "$output" ]] && printf '%s\n' "$output"
-    status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
-    case "$status" in
-      downgraded|already_legacy|unmanaged)
-        PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE=1
-        PROVIDER_MIGRATION_STATUS="skipped-pre-v2-$status"
-        return 0
-        ;;
-      *)
-        echo "error: provider storage downgrade returned an unknown status" >&2
-        return 1
-        ;;
-    esac
+    run_provider_storage_downgrade "$INPUTSOURCE_TOOL"
+    return $?
   fi
 
-  if ! knowtype_provider_storage_is_pre_v2_compatible; then
-    echo "error: provider storage is not compatible with the pre-v2 source bundle and no generation-2 installed app can downgrade it" >&2
-    return 1
+  if knowtype_provider_storage_is_pre_v2_compatible; then
+    PROVIDER_MIGRATION_STATUS="skipped-pre-v2-compatible"
+    return 0
   fi
-  PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE=1
-  PROVIDER_MIGRATION_STATUS="skipped-pre-v2-compatible"
+
+  if ensure_inputsource_tool; then
+    run_provider_storage_downgrade "$INPUTSOURCE_TOOL"
+    return $?
+  fi
+
+  echo "error: provider storage is not compatible with the pre-v2 source bundle and no helper is available to downgrade it" >&2
+  return 1
 }
 
 rollback_provider_storage_after_failed_install() {
@@ -351,86 +366,86 @@ rollback_failed_install() {
   if (( INSTALL_SUCCEEDED == 1 || DRY_RUN == 1 )); then
     return 0
   fi
-  if [[ -n "$BACKUP_DIR" ]] && knowtype_backup_has_app_artifact "$BACKUP_DIR"; then
-    echo "Install failed; restoring previous KnowType backup: $BACKUP_ID" >&2
-    local backup_materialized_dir=""
-    backup_materialized_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-failed-install.backup.XXXXXX")" || return 0
-    if ! knowtype_validate_install_backup_for_restore "$BACKUP_DIR" "$backup_materialized_dir"; then
-      rm -rf "$backup_materialized_dir"
-      echo "error: failed-install rollback refused an invalid backup; current artifacts were left in place" >&2
-      return 0
-    fi
-    local app_stage=""
-    local current_stage=""
-    local restored_app=0
-    if [[ -d "$backup_materialized_dir/KnowType.app" ]]; then
-      app_stage="$(mktemp -d "$TARGET_DIR/.KnowType.failed-install.app.XXXXXX")" || {
-        rm -rf "$backup_materialized_dir"
-        return 0
-      }
-      if ! cp -R "$backup_materialized_dir/KnowType.app" "$app_stage/KnowType.app"; then
-        rm -rf "$app_stage" "$backup_materialized_dir"
-        return 0
-      fi
-      if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]] &&
-         ! knowtype_is_safe_local_inputmethod_bundle_path "$TARGET_PATH"; then
-        rm -rf "$app_stage" "$backup_materialized_dir"
-        return 0
-      fi
-      local new_executable="$TARGET_PATH/Contents/MacOS/KnowTypeInputMethodApp"
-      if ! rollback_provider_storage_after_failed_install "$new_executable" "$backup_materialized_dir/KnowType.app"; then
-        rm -rf "$app_stage" "$backup_materialized_dir"
-        return 0
-      fi
-      if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]]; then
-        current_stage="$(mktemp -d "$TARGET_DIR/.KnowType.failed-install.current.XXXXXX")" || {
-          reapply_provider_migration_best_effort "$TARGET_PATH"
-          rm -rf "$app_stage" "$backup_materialized_dir"
-          return 0
-        }
-        if ! mv "$TARGET_PATH" "$current_stage/KnowType.app"; then
-          reapply_provider_migration_best_effort "$TARGET_PATH"
-          rm -rf "$app_stage" "$current_stage" "$backup_materialized_dir"
-          return 0
+  if (( TARGET_REPLACED == 1 )); then
+    if [[ -n "$BACKUP_DIR" ]] && knowtype_backup_has_app_artifact "$BACKUP_DIR"; then
+      echo "Install failed; restoring previous KnowType backup: $BACKUP_ID" >&2
+      local backup_materialized_dir=""
+      local app_stage=""
+      local current_stage=""
+      local restored_app=0
+      backup_materialized_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-failed-install.backup.XXXXXX")" || backup_materialized_dir=""
+      if [[ -n "$backup_materialized_dir" ]]; then
+        if ! knowtype_validate_install_backup_for_restore "$BACKUP_DIR" "$backup_materialized_dir"; then
+          echo "error: failed-install rollback refused an invalid backup; current artifacts were left in place" >&2
+        elif [[ -d "$backup_materialized_dir/KnowType.app" ]]; then
+          app_stage="$(mktemp -d "$TARGET_DIR/.KnowType.failed-install.app.XXXXXX")" || app_stage=""
+          if [[ -n "$app_stage" ]] && cp -R "$backup_materialized_dir/KnowType.app" "$app_stage/KnowType.app"; then
+            if [[ ! -e "$TARGET_PATH" && ! -L "$TARGET_PATH" ]] ||
+               knowtype_is_safe_local_inputmethod_bundle_path "$TARGET_PATH"; then
+              local new_executable="$TARGET_PATH/Contents/MacOS/KnowTypeInputMethodApp"
+              if rollback_provider_storage_after_failed_install "$new_executable" "$backup_materialized_dir/KnowType.app"; then
+                local staged_current_ok=1
+                if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]]; then
+                  current_stage="$(mktemp -d "$TARGET_DIR/.KnowType.failed-install.current.XXXXXX")" || current_stage=""
+                  if [[ -z "$current_stage" ]] || ! mv "$TARGET_PATH" "$current_stage/KnowType.app"; then
+                    staged_current_ok=0
+                    reapply_provider_migration_best_effort "$TARGET_PATH"
+                  fi
+                fi
+                if (( staged_current_ok == 1 )); then
+                  if mv "$app_stage/KnowType.app" "$TARGET_PATH"; then
+                    restored_app=1
+                  else
+                    if [[ -n "$current_stage" && -d "$current_stage/KnowType.app" && ! -e "$TARGET_PATH" && ! -L "$TARGET_PATH" ]]; then
+                      if ! mv "$current_stage/KnowType.app" "$TARGET_PATH" 2>/dev/null; then
+                        echo "error: failed to restore previous KnowType.app during rollback; preserved at: $current_stage/KnowType.app" >&2
+                        current_stage=""
+                      fi
+                    fi
+                    reapply_provider_migration_best_effort "$TARGET_PATH"
+                  fi
+                fi
+              fi
+            fi
+          fi
         fi
+        [[ -n "$app_stage" ]] && rm -rf -- "$app_stage"
+        [[ -n "$current_stage" ]] && rm -rf -- "$current_stage"
+        rm -rf -- "$backup_materialized_dir"
       fi
-      if ! mv "$app_stage/KnowType.app" "$TARGET_PATH"; then
-        if [[ -n "$current_stage" && -d "$current_stage/KnowType.app" && ! -e "$TARGET_PATH" ]]; then
-          mv "$current_stage/KnowType.app" "$TARGET_PATH" 2>/dev/null || true
+      if (( restored_app == 1 )); then
+        TARGET_REPLACED=0
+        if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
+          reapply_provider_migration_best_effort "$TARGET_PATH"
         fi
-        reapply_provider_migration_best_effort "$TARGET_PATH"
-        rm -rf "$app_stage" "$current_stage" "$backup_materialized_dir"
-        return 0
+        knowtype_register_launchservices_path "$TARGET_PATH" 0
+        restore_existing_input_source_after_failed_quiesce
       fi
-      rm -rf "$app_stage" "$current_stage"
-      restored_app=1
-      if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
-        reapply_provider_migration_best_effort "$TARGET_PATH"
-      fi
-    fi
-    rm -rf "$backup_materialized_dir"
-    if (( restored_app == 1 )); then
-      TARGET_REPLACED=0
-      knowtype_register_launchservices_path "$TARGET_PATH" 0
-      restore_existing_input_source_after_failed_quiesce
-    fi
-  else
-    if (( TARGET_REPLACED == 1 )); then
+    else
       echo "Install failed after replacing $TARGET_PATH without a backup; refusing to register the unverified new input method" >&2
-      return 0
     fi
-    if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
-      reapply_provider_migration_best_effort "$TARGET_PATH"
-    fi
-    restore_existing_input_source_after_failed_quiesce
+    return 0
   fi
+
+  if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
+    reapply_provider_migration_best_effort "$TARGET_PATH"
+  fi
+  restore_existing_input_source_after_failed_quiesce
 }
 
-trap 'rollback_failed_install; cleanup_source_temp' EXIT
+on_install_exit() {
+  local exit_code=$?
+  set +e
+  rollback_failed_install
+  cleanup_source_temp
+  exit "$exit_code"
+}
+
+trap on_install_exit EXIT
 
 ensure_inputsource_tool() {
   if [[ -z "$INPUTSOURCE_TOOL" ]]; then
-    INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")" || return 1
+    INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR")" || return 1
   fi
   [[ -x "$INPUTSOURCE_TOOL" ]]
 }
@@ -483,7 +498,7 @@ switch_away_before_replace() {
     --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID"
   )
   local legacy_id
-  for legacy_id in "${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"; do
+  for legacy_id in ${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]+"${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"}; do
     args+=(--legacy-mode-id "$legacy_id")
   done
   "$tool" "${args[@]}" >/dev/null 2>&1 || true
@@ -704,23 +719,46 @@ validate_release_manifest_metadata() {
   require_release_manifest_match "$manifest_path" "$app_index" "buildVersion" "$app_build" "buildVersion"
 }
 
-validate_release_zip_checksum_if_available() {
-  local manifest_path="$1"
-  local zip_path="$2"
-  local checksum_name checksum_path expected actual
-  checksum_name="$(release_manifest_field "$manifest_path" "artifacts.checksum")"
-  [[ -n "$checksum_name" ]] || return 0
-  checksum_path="$(dirname "$zip_path")/$checksum_name"
-  if [[ ! -f "$checksum_path" ]]; then
-    echo "warning: release checksum file listed by manifest was not found: $checksum_path" >&2
-    return 0
-  fi
+verify_release_zip_sha256_file() {
+  local zip_path="$1"
+  local checksum_path="$2"
+  local expected actual
   expected="$(awk 'NF {print $1; exit}' "$checksum_path")"
   actual="$(shasum -a 256 "$zip_path" | awk '{print $1}')"
   if [[ -z "$expected" || "$expected" != "$actual" ]]; then
     echo "error: release zip checksum does not match $checksum_path" >&2
     exit 1
   fi
+}
+
+validate_release_zip_checksum_if_available() {
+  local manifest_path="$1"
+  local zip_path="$2"
+  local sibling_verified="${3:-0}"
+  local sibling_name checksum_name checksum_path
+  sibling_name="$(basename "$zip_path").sha256"
+  checksum_name="$(release_manifest_field "$manifest_path" "artifacts.checksum")"
+  [[ -n "$checksum_name" ]] || return 0
+  if [[ "$checksum_name" == "." || "$checksum_name" == ".." ||
+        "$checksum_name" == *"/"* || "$checksum_name" == *".."* ||
+        "$checksum_name" == *$'\n'* || "$checksum_name" == *$'\r'* ||
+        "$(basename "$checksum_name")" != "$checksum_name" ]]; then
+    echo "error: release manifest checksum filename is unsafe: $checksum_name" >&2
+    exit 1
+  fi
+  checksum_path="$(dirname "$zip_path")/$checksum_name"
+  if [[ "$checksum_name" == "$sibling_name" && "$sibling_verified" == "1" ]]; then
+    return 0
+  fi
+  if [[ ! -f "$checksum_path" ]]; then
+    if [[ "$sibling_verified" == "1" ]]; then
+      echo "error: release manifest checksum '$checksum_name' does not exist while sibling '$sibling_name' is present" >&2
+      exit 1
+    fi
+    echo "warning: release checksum file listed by manifest was not found: $checksum_path" >&2
+    return 0
+  fi
+  verify_release_zip_sha256_file "$zip_path" "$checksum_path"
 }
 
 prepare_source_artifacts() {
@@ -750,6 +788,20 @@ prepare_source_artifacts() {
         echo "error: ditto is required for --from-release-zip" >&2
         exit 2
       }
+      if [[ ! -f "$FROM_RELEASE_ZIP" ]]; then
+        echo "error: release zip was not found: $FROM_RELEASE_ZIP" >&2
+        exit 1
+      fi
+      local sibling_checksum sibling_checksum_verified=0
+      sibling_checksum="$(dirname "$FROM_RELEASE_ZIP")/$(basename "$FROM_RELEASE_ZIP").sha256"
+      if [[ -e "$sibling_checksum" || -L "$sibling_checksum" ]]; then
+        if [[ ! -f "$sibling_checksum" ]]; then
+          echo "error: sibling release checksum is not a regular file: $sibling_checksum" >&2
+          exit 1
+        fi
+        verify_release_zip_sha256_file "$FROM_RELEASE_ZIP" "$sibling_checksum"
+        sibling_checksum_verified=1
+      fi
       SOURCE_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-release-install.XXXXXX")"
       ditto -x -k "$FROM_RELEASE_ZIP" "$SOURCE_TEMP_DIR"
       local source_bundle_count=0
@@ -768,7 +820,7 @@ prepare_source_artifacts() {
       if [[ -n "$SOURCE_RELEASE_MANIFEST" ]]; then
         SOURCE_RELEASE_MANIFEST_DIGEST="$(shasum -a 256 "$SOURCE_RELEASE_MANIFEST" | awk '{print $1}')"
         validate_release_manifest_metadata "$SOURCE_RELEASE_MANIFEST" "$SOURCE_BUNDLE_PATH"
-        validate_release_zip_checksum_if_available "$SOURCE_RELEASE_MANIFEST" "$FROM_RELEASE_ZIP"
+        validate_release_zip_checksum_if_available "$SOURCE_RELEASE_MANIFEST" "$FROM_RELEASE_ZIP" "$sibling_checksum_verified"
         SOURCE_GIT_COMMIT="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "releaseCommit")"
         SOURCE_GIT_TAG="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "tag")"
       else
@@ -823,8 +875,14 @@ if (( DRY_RUN == 1 )); then
   echo "Backup root: $(knowtype_backup_root_dir)"
   knowtype_archive_legacy_unpacked_backups 1
   if (( BACKUP_ENABLED == 1 )); then
+    dry_run_keep="$KEEP_BACKUPS"
+    if [[ -d "$TARGET_PATH" && ! -L "$TARGET_PATH" ]] &&
+       [[ "$(knowtype_bundle_identifier "$TARGET_PATH")" == "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" ]] &&
+       (( dry_run_keep > 0 )); then
+      dry_run_keep=$((dry_run_keep - 1))
+    fi
     knowtype_create_install_backup "$TARGET_PATH" 1 "$KEEP_BACKUPS"
-    knowtype_prune_install_backups "$KEEP_BACKUPS" 1
+    knowtype_prune_install_backups "$dry_run_keep" 1
   fi
   echo
   echo "Local KnowType bundles that would be replaced or removed:"
@@ -908,16 +966,11 @@ STALE_LAUNCHSERVICES_CLEANUP_COUNT="$(printf '%s\n' "$launchservices_cleanup_out
 knowtype_register_launchservices_path "$TARGET_PATH" 0
 
 purge_legacy_best_effort
-repair_preferences_best_effort
 bootstrap_input_source_best_effort
 repair_preferences_best_effort
 
 sleep 0.75
 killall cfprefsd 2>/dev/null || true
-killall TextInputMenuAgent 2>/dev/null || true
-killall TextInputSwitcher 2>/dev/null || true
-sleep 0.5
-repair_preferences_best_effort
 killall TextInputMenuAgent 2>/dev/null || true
 killall TextInputSwitcher 2>/dev/null || true
 sleep 0.5
@@ -940,13 +993,8 @@ fi
 installed_version="$(knowtype_bundle_short_version "$TARGET_PATH")"
 installed_build="$(knowtype_bundle_build_version "$TARGET_PATH")"
 postflight_result="ok"
-postflight_json=""
-if ! postflight_json="$("$SCRIPTS_DIR/diagnose-inputmethod.sh" --json --path "$TARGET_PATH" 2>/dev/null)"; then
+if ! "$SCRIPTS_DIR/diagnose-inputmethod.sh" --strict --json --path "$TARGET_PATH" >/dev/null 2>&1; then
   postflight_result="warning"
-elif command -v "$KNOWTYPE_PYTHON3" >/dev/null 2>&1; then
-  if ! "$KNOWTYPE_PYTHON3" -c 'import json,sys; data=json.load(sys.stdin); sys.exit(1 if data.get("failures") else 0)' <<<"$postflight_json"; then
-    postflight_result="warning"
-  fi
 fi
 
 INSTALL_SUCCEEDED=1

@@ -254,9 +254,11 @@ Default file-backed profile storage writes canonical `providers.v2.json` under
 the user's Application Support `KnowType` directory only on explicit save,
 publishing mode-`0600` temp files via atomic rename so no `0644` window occurs.
 During upgrade, numeric legacy `providers.json` is copied exactly to
-`providers.legacy.json`, available credentials are rekeyed, and the legacy path
-becomes an incompatible tombstone via exclusive rename (`renamex_np(..., RENAME_EXCL)`
-with hard-link fallback). Schema-v1 files decode at revision `0`;
+`providers.legacy.json` (`0600`), available credentials are rekeyed (when using
+`migrate-provider-profiles`), canonical `providers.v2.json` is written atomically,
+and the legacy `providers.json` file is removed. Fresh installs write only
+`providers.v2.json` without creating a `providers.json` tombstone, and leftover
+tombstones from older installs are ignored and cleaned up. Schema-v1 files decode at revision `0`;
 unknown future schemas fail closed. Read-only `loadProfiles()` joins an existing
 sidecar lock with `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` (double-checked on `ENOENT`)
 without creating `.lock`, allowing reads in `0500` read-only directories.
@@ -294,35 +296,38 @@ It fences old lease results before UI,
 ENV, or archive writes; started transport remains tracked by the shared
 provider gate until it actually finishes. A caller-visible hard timeout returns
 immediately without releasing a lease held by cancellation-resistant transport.
-Unmigrated legacy or missing post-migration canonical state fails closed. The
-install migration first publishes a recoverable provisional tombstone and only
-marks canonical metadata expected after the canonical file is durable.
+When canonical `providers.v2.json` is absent, `loadProfiles()` reads an existing
+v1 `providers.json` transparently (and the first write or install-time migration
+promotes it to `providers.v2.json` while saving `providers.legacy.json`). Deleting
+`providers.v2.json` resets the store cleanly to uninitialized empty.
 Install and rollback invoke these explicit migration, rollback, and downgrade
-operations through `knowtype-inputsource-tool`. The input-method app keeps
-compatible command-line aliases, but shell tooling does not execute the
+operations through `knowtype-inputsource-tool`. Shell tooling does not execute the
 installed bundle's main IMK executable because macOS may terminate that process
 outside its normal host launch context.
 
 `secretName` resolves through `SecretStore`. On macOS, `KeychainSecretStore`
-stores API keys under the `KnowType` service. New key writes use immutable
-`knowtype.provider.<profileID>.credential.<UUID>` references. The secret is
-written before metadata; failed metadata commits delete the new secret, while
-successful commits clean old unreferenced secrets afterward. Existing legacy
-references remain readable until the next secret change. Tests and non-UI code
+stores API keys under the `KnowType` service. Settings writes use the stable
+per-profile account `knowtype.provider.<profileID>.apiKey` inside
+`transactProfiles(expectedRevision:_:onCommitFailure:)`, serialized under the
+store's exclusive `flock`; failed metadata commits restore the previous Keychain
+value (or delete a newly written key), while old unreferenced legacy references
+are cleaned up afterward via `deleteSecretIfUnreferenced`. Runtime loads and
+read-only connection tests resolve metadata and Keychain credentials together
+under `withSharedLock`. Tests and non-UI code
 can use in-memory or read-only dictionary stores.
 
-When canonical `providers.v2.json` is missing in a genuinely new store or is
-empty, settings and runtime loading share seeded defaults. The default profile
+When canonical `providers.v2.json` is uninitialized (`isUninitializedEmpty`, i.e.
+missing or `revision == 0 && profiles.isEmpty`), settings and runtime loading share seeded defaults. The default profile
 is local OpenAI-compatible at `http://127.0.0.1:8317/v1`, may leave `model`
 blank for discovery, and does not embed an API key.
 New Anthropic and Gemini templates use `claude-haiku-4-5-20251001` and
 `gemini-3.5-flash`. Exact retired IDs `claude-3-5-haiku-latest` and
 `gemini-1.5-flash` migrate only when the provider kind and official HTTPS
-endpoint also match (Anthropic accepts root and `/v1`; Gemini remains
-root-only). Read-only runtime loading (`ProviderRuntimeLoader.loadDefaultProviderRuntime`)
+endpoint also match (Anthropic accepts root and `/v1`; Gemini accepts root,
+`/v1`, and `/v1beta`). Read-only runtime loading (`ProviderRuntimeLoader.loadDefaultProviderRuntime`)
 applies this retired-model migration strictly in memory without writing
-`providers.v2.json` or posting revision notifications; persistent transactional
-migration remains on explicit settings/storage save paths. Custom proxy paths,
+`providers.v2.json` or posting revision notifications; `KnowTypeSettingsUI`
+runs transactional retired-model migration on profile load and explicit save paths. Custom proxy paths,
 hosts, queries, userinfo, fragments, nonstandard ports, and non-exact model IDs
 are preserved.
 
@@ -358,10 +363,7 @@ Settings connection tests:
 - keep transient diagnostic failures out of the persistent save/load error slot
 - preserve existing save/load errors after diagnostic success
 - avoid reusing a saved remote secret when a blank-key draft switches to a local endpoint, another remote endpoint, or another provider protocol
-- compare the provider-file baseline before sending and before publishing the
-  result; stale baselines refresh saved profiles and preserve the draft
-- immutable secret references ensure an E1 snapshot cannot resolve a newer K2
-  reference committed for E2
+- resolve stored Keychain credentials under `profileStore.withSharedLock` (verifying profile existence, matching `secretName`, compatible protocol kind, and same `scheme://host:port` origin for draft tests) without aborting or discarding results on unrelated background baseline changes
 
 ## Local Install State
 
@@ -438,7 +440,7 @@ Core candidate types:
 - `AIAcceptedLearningRecord`: local-only JSONL record for an AI recommendation the user explicitly accepted.
 - `AIAcceptedLanguageSummary`: bounded accepted-AI term, style, and recent-commit summary used by lexical profile merging.
 - `RimeUserDBTextSnapshot`: text export snapshot from Rime user data sync.
-- `RimeMaintenanceService`: background owner of explicit `sync_user_data`, userdb snapshot discovery, and idle/manual maintenance policy.
+- `RimeMaintenanceService`: read-only provider for discovering existing exported `*.userdb.txt` snapshots without invoking `sync_user_data`.
 - `LexicalProfileRuntime`: input-method runtime that merges persisted profile terms with recent commits and selection history, schedules background profile refresh from existing userdb snapshots, and clears summary-ready observer state when refreshes are cancelled during controller close.
 - `InputLexicalCommitRuntime`: input-method runtime that owns local lexical
   commit/selection side effects, including bounded recent commits,
@@ -1002,18 +1004,18 @@ the input-method menu as the primary user entry point. The localized settings
 menu item maps to `showPreferences(_:)`, which creates or reuses
 `KnowTypePreferencesWindowController` and hosts the shared SwiftUI settings root.
 The opened window uses a macOS-native sidebar/detail layout with grouped form
-rows. Settings ViewModels are constructed lazily via `@StateObject(wrappedValue:)`
-autoclosures, with `ProviderProfilesViewModel` and `RuntimePreferencesViewModel`
-owned by `KnowTypeSettingsRootView` and shared via `@ObservedObject`. Overview
+rows. Default Settings ViewModels are owned by `KnowTypeSettingsRootView`'s internal `OwnedSettingsRootView` via plain default-initialized `@StateObject` properties and passed into `ProviderProfilesView` via `@ObservedObject` (avoiding `@StateObject(wrappedValue:)` autoclosures around injected objects). Overview
 and Advanced Diagnostics share one `InstallationDiagnosticsViewModel` that loads
 `InstallationDiagnosticsStatus` off the main thread (`Task.detached` with a
 generation guard). The Input Experience page's Restore Defaults action resets
 only `InputModePreferences` (punctuation and character-width preferences) and
 leaves `InputMethodRuntimePreferences` (AI continuation and candidate settings)
-unchanged. Settings resources resolve through `SettingsLocalization`, which locates a
-`KnowType_KnowTypeSettingsUI.bundle` containing `zh-Hans.lproj` (gating
-`#filePath`/`.build` scanning behind `#if DEBUG && SWIFT_PACKAGE` and omitting
-framework-tree walks). The
+unchanged. Settings resources are Simplified Chinese only (`zh-Hans.lproj`;
+`Package.swift` sets `defaultLocalization: "zh-Hans"` and `en.lproj` is removed
+from `KnowTypeSettingsUI`) and resolve through `SettingsLocalization`, which
+locates a `KnowType_KnowTypeSettingsUI.bundle` containing `zh-Hans.lproj`
+(gating `#filePath`/`.build` scanning behind `#if DEBUG && SWIFT_PACKAGE` and
+omitting framework-tree walks). The
 input-method menu also exposes localized AI continuation, log/support folder
 shortcuts, the Rime user folder, and About. The standalone settings app
 target is a developer preview host (`KnowTypePreferencePane` is retired). The
@@ -1022,15 +1024,13 @@ treated as a custom settings host.
 
 ## CLI And Script Contracts
 
-`knowtype-demo` is a package-level executable for exercising correction and
-commit behavior without installing the input method. It is useful for smoke
-checks, but it does not prove IMK host-app behavior.
-
-`knowtype-lexicon-tool install [pack-id] [--directory PATH] [--force]`
-installs managed local lexicon packs. The default pack is `rime-pinyin-simp`.
-The tool delegates download, SHA256 verification, conversion, atomic writes,
-and metadata generation to `ManagedLexiconPackInstaller`. It must not commit
-third-party dictionary data to the repository.
+`knowtype-demo` is a package-level executable for exercising Rime conversion,
+`TextProtection`, prefix-locked continuation, and commit behavior without
+installing the input method (defaulting to a temporary Rime sandbox cleaned up on
+exit when `KNOWTYPE_RIME_USER_DATA_DIR` / `KNOWTYPE_RIME_LOG_DIR` are unset). It
+is useful for smoke checks, but it does not prove IMK host-app behavior.
+The earlier `knowtype-lexicon-tool` and `ManagedLexiconPackInstaller` have been
+retired; Rime schemas are prepared via `scripts/prepare-rime-artifacts.sh`.
 
 `knowtype-inputsource-tool` is the local helper for direct macOS TIS diagnostics,
 registration, and cleanup in KnowType scripts:

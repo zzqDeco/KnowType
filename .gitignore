@@ -2,7 +2,7 @@
 .swiftpm/
 DerivedData/
 dist/
-Vendor/Rime/
+Vendor/Rime
 *.xcodeproj/project.xcworkspace/xcuserdata/
 *.xcworkspace/xcuserdata/
 xcuserdata/

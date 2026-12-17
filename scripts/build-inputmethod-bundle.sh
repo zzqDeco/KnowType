@@ -126,10 +126,20 @@ if [[ -d "$RIME_VENDOR_DIR/share" ]]; then
   rm -rf "$CONTENTS_DIR/Resources/rime-data"
   cp -R "$RIME_VENDOR_DIR/share" "$CONTENTS_DIR/Resources/rime-data"
 fi
+if [[ ! -f "$FRAMEWORKS_DIR/librime.1.dylib" ]]; then
+  echo "error: required librime.1.dylib is missing under $RIME_VENDOR_DIR/dist/lib" >&2
+  echo "Run ./scripts/prepare-rime-artifacts.sh first." >&2
+  exit 1
+fi
+if [[ ! -d "$CONTENTS_DIR/Resources/rime-data" ]]; then
+  echo "error: required Rime shared data directory is missing under $RIME_VENDOR_DIR/share" >&2
+  echo "Run ./scripts/prepare-rime-artifacts.sh first." >&2
+  exit 1
+fi
 chmod +x "$MACOS_DIR/KnowTypeInputMethodApp"
 if [[ -d "$FRAMEWORKS_DIR" ]]; then
   required_rpath="@loader_path/../Frameworks"
-  if ! otool -l "$MACOS_DIR/KnowTypeInputMethodApp" | grep -Fq "$required_rpath"; then
+  if ! otool -l "$MACOS_DIR/KnowTypeInputMethodApp" | awk -v r="$required_rpath" 'index($0, r) { found = 1 } END { exit !found }'; then
     echo "Required Rime rpath is missing from KnowTypeInputMethodApp: $required_rpath" >&2
     echo "Link the executable with the required rpath instead of patching it during packaging." >&2
     exit 1

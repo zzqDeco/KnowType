@@ -326,6 +326,7 @@ final class ProviderProfileTests: XCTestCase {
     func testFileProviderProfileStoreRoundTripsProfiles() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let store = FileProviderProfileStore(fileURL: directory.appendingPathComponent("providers.json"))
         let profiles = ProviderProfilesFile(profiles: [
             ProviderProfileDefaults.openAICompatible()
@@ -1858,8 +1859,90 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertFalse(KeychainError.invalidUTF8Data.localizedDescription.isEmpty)
         XCTAssertTrue(KeychainError.invalidUTF8Data.localizedDescription.contains("UTF-8"))
         XCTAssertTrue(KeychainError.osStatus(errSecAuthFailed).localizedDescription.contains("\(errSecAuthFailed)"))
+
+        // Updating an existing item succeeds without calling add again.
+        let prevAdds = backend.addCalls
+        try store.setSecret("updated-value", named: "api.key")
+        XCTAssertEqual(backend.addCalls, prevAdds)
+        XCTAssertEqual(try store.secret(named: "api.key"), "updated-value")
+
+        // Missing reads return nil, and deleting a missing item succeeds.
+        XCTAssertNil(try store.secret(named: "never.existed"))
+        try store.deleteSecret(named: "never.existed")
+        try store.deleteSecret(named: "api.key")
+        XCTAssertNil(try store.secret(named: "api.key"))
     }
     #endif
+
+    func testBackupCorruptFileSkipsUInt64MaxHintAndDoesNotChmodSymlinkTarget() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-corrupt-edge-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
+        )
+        let fixedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T15:30:00Z"))
+        let maxHintJSON = Data("{\"schemaVersion\":2,\"revision\":\(UInt64.max),\"profiles\":[".utf8)
+        try maxHintJSON.write(to: store.fileURL, options: [.atomic])
+
+        let reset = try store.backupCorruptFileAndReset(to: [], timestamp: fixedDate)
+        XCTAssertEqual(reset.file.revision, UInt64(Int64(fixedDate.timeIntervalSince1970)))
+
+        // Symlink corrupt file: target file permissions must remain untouched (0o644).
+        let targetURL = directory.appendingPathComponent("outside-target.json")
+        try Data("{broken".utf8).write(to: targetURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: targetURL.path)
+        try FileManager.default.removeItem(at: store.fileURL)
+        try FileManager.default.createSymbolicLink(at: store.fileURL, withDestinationURL: targetURL)
+
+        let symReset = try store.backupCorruptFileAndReset(to: [], timestamp: fixedDate)
+        XCTAssertNotNil(symReset.backupURL)
+        let targetAttrs = try FileManager.default.attributesOfItem(atPath: targetURL.path)
+        let targetPerms = try XCTUnwrap(targetAttrs[.posixPermissions] as? NSNumber).uint16Value & 0o777
+        XCTAssertEqual(targetPerms, 0o644)
+    }
+
+    func testDefaultTransactProfilesRunsOnCommitFailureOnlyForMutationOrSave() throws {
+        var failures = 0
+        let failingLoad = StubProfileStore(result: .failure(ProviderError.invalidResponse("boom")))
+        XCTAssertThrowsError(try failingLoad.transactProfiles(expectedRevision: 0, { $0 }, onCommitFailure: { failures += 1 }))
+        XCTAssertEqual(failures, 0)
+
+        let recording = RecordingProfileStore(file: ProviderProfilesFile(revision: 2))
+        XCTAssertThrowsError(try recording.transactProfiles(expectedRevision: 1, { $0 }, onCommitFailure: { failures += 1 }))
+        XCTAssertEqual(failures, 0)
+
+        XCTAssertThrowsError(try recording.transactProfiles(expectedRevision: 2, { _ in
+            throw ProviderError.invalidResponse("mutation failed")
+        }, onCommitFailure: { failures += 1 }))
+        XCTAssertEqual(failures, 1)
+    }
+
+    func testGeminiRetiredModelMigrationAcceptsOfficialV1AndV1BetaPaths() {
+        for urlString in [
+            "https://generativelanguage.googleapis.com",
+            "https://generativelanguage.googleapis.com/",
+            "https://generativelanguage.googleapis.com/v1",
+            "https://generativelanguage.googleapis.com/v1/",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "https://generativelanguage.googleapis.com/v1beta/"
+        ] {
+            let profile = ProviderProfile(
+                displayName: "Gemini",
+                kind: .geminiNative,
+                baseURL: URL(string: urlString)!,
+                model: "gemini-1.5-flash"
+            )
+            XCTAssertEqual(
+                ProviderProfileTemplates.migratingRetiredModels(in: [profile]).first?.model,
+                "gemini-3.5-flash",
+                urlString
+            )
+        }
+    }
 }
 
 #if canImport(Security)

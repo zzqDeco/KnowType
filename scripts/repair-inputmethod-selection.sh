@@ -103,7 +103,7 @@ bootstrap_args=(
   --parent-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID"
   --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID"
 )
-for legacy_mode_id in "${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"; do
+for legacy_mode_id in ${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]+"${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"}; do
   bootstrap_args+=(--legacy-mode-id "$legacy_mode_id")
 done
 if ! "$INPUTSOURCE_TOOL" "${bootstrap_args[@]}"; then

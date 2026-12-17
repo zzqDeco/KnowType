@@ -74,7 +74,7 @@ bootstrap_args=(
   --mode-id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID"
   --select
 )
-for legacy_mode_id in "${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"; do
+for legacy_mode_id in ${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]+"${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"}; do
   bootstrap_args+=(--legacy-mode-id "$legacy_mode_id")
 done
 if (( REQUIRE_SELECTED == 1 )); then

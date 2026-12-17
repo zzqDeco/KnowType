@@ -20,7 +20,7 @@ public enum ProviderProfileTemplates {
         RetiredModelMigration(
             kind: .geminiNative,
             officialHost: "generativelanguage.googleapis.com",
-            officialPaths: ["", "/"],
+            officialPaths: ["", "/", "/v1", "/v1/", "/v1beta", "/v1beta/"],
             retiredModel: "gemini-1.5-flash",
             replacementModel: "gemini-3.5-flash"
         )

@@ -7,11 +7,12 @@ import argparse
 import math
 import re
 import sys
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 
 KEY_VALUE_PATTERN = re.compile(r"([A-Za-z][A-Za-z0-9_]*)=([^ \n]+)")
+DEBUG_PREFIX = "KnowType debug:"
 AI_MARKER = "KnowType debug: category=ai"
 LATENCY_MARKER = "KnowType debug: category=input_latency"
 SAMPLE_STAGES = {
@@ -39,7 +40,11 @@ UNAVAILABLE_REASON_MARKERS = ("unavailable", "暂不可用")
 
 
 def parse_fields(line: str) -> dict[str, str]:
-    return {key: value for key, value in KEY_VALUE_PATTERN.findall(line)}
+    marker_index = line.find(DEBUG_PREFIX)
+    if marker_index == -1:
+        return {}
+    payload = line[marker_index + len(DEBUG_PREFIX):]
+    return {key: value for key, value in KEY_VALUE_PATTERN.findall(payload)}
 
 
 def percentile(values: list[float], quantile: float) -> float:
@@ -66,34 +71,40 @@ def summarize(path: Path, sample_limit: int) -> tuple[int, str]:
 
     stage_counts: Counter[str] = Counter()
     reason_counts: Counter[str] = Counter()
-    cancellation_samples: list[dict[str, str]] = []
+    cancellation_samples: deque[dict[str, str]] = deque(maxlen=sample_limit)
     handle_key_totals: list[float] = []
     ai_event_count = 0
     unavailable_count = 0
 
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if AI_MARKER in line:
-            fields = parse_fields(line)
-            stage = fields.get("stage")
-            if not stage:
-                continue
-            ai_event_count += 1
-            stage_counts[stage] += 1
-            reason = fields.get("reason")
-            if reason:
-                reason_counts[reason] += 1
-            if is_unavailable_event(stage, reason):
-                unavailable_count += 1
-            if stage in SAMPLE_STAGES:
-                cancellation_samples.append(
-                    {key: fields[key] for key in SAMPLE_KEYS if key in fields}
-                )
-        elif LATENCY_MARKER in line and "stage=handle_key_total" in line:
-            fields = parse_fields(line)
-            try:
-                handle_key_totals.append(float(fields["elapsedMs"]))
-            except (KeyError, ValueError):
-                continue
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if AI_MARKER in line:
+                    fields = parse_fields(line)
+                    stage = fields.get("stage")
+                    if not stage:
+                        continue
+                    ai_event_count += 1
+                    stage_counts[stage] += 1
+                    reason = fields.get("reason")
+                    if reason:
+                        reason_counts[reason] += 1
+                    if is_unavailable_event(stage, reason):
+                        unavailable_count += 1
+                    if stage in SAMPLE_STAGES and sample_limit > 0:
+                        cancellation_samples.append(
+                            {key: fields[key] for key in SAMPLE_KEYS if key in fields}
+                        )
+                elif LATENCY_MARKER in line and "stage=handle_key_total" in line:
+                    fields = parse_fields(line)
+                    try:
+                        elapsed = float(fields["elapsedMs"])
+                    except (KeyError, ValueError):
+                        continue
+                    if math.isfinite(elapsed) and elapsed >= 0:
+                        handle_key_totals.append(elapsed)
+    except OSError as exc:
+        return 1, f"error: failed to read log file {path}: {exc}\n"
 
     lines: list[str] = []
     lines.append(f"logFile={path}")
@@ -126,7 +137,7 @@ def summarize(path: Path, sample_limit: int) -> tuple[int, str]:
         )
 
     lines.append("transportSamples:")
-    selected_samples = cancellation_samples[-sample_limit:] if sample_limit > 0 else []
+    selected_samples = list(cancellation_samples) if sample_limit > 0 else []
     for sample in selected_samples:
         lines.append("  " + " ".join(f"{key}={value}" for key, value in sample.items()))
     if not selected_samples:

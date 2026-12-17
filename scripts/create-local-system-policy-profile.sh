@@ -142,9 +142,18 @@ PAYLOAD_UUID="$(uuidgen)"
 RULE_COMMENT="Allow local KnowType input method build at $BUNDLE_PATH ($SIGNING_SUMMARY)"
 ESCAPED_RULE_COMMENT="$(printf '%s' "$RULE_COMMENT" | xml_escape)"
 ESCAPED_REQUIREMENT="$(printf '%s' "$DESIGNATED_REQUIREMENT" | xml_escape)"
-mkdir -p "$(dirname "$OUTPUT_PATH")"
+OUTPUT_DIR="$(dirname "$OUTPUT_PATH")"
+mkdir -p "$OUTPUT_DIR"
+TMP_OUTPUT_PATH="$(mktemp "$OUTPUT_DIR/.KnowTypeLocalSystemPolicy.XXXXXX")"
+cleanup_policy_tmp() {
+  local exit_code=$?
+  set +e
+  [[ -n "${TMP_OUTPUT_PATH:-}" && -e "$TMP_OUTPUT_PATH" ]] && rm -f -- "$TMP_OUTPUT_PATH"
+  exit "$exit_code"
+}
+trap cleanup_policy_tmp EXIT
 
-cat > "$OUTPUT_PATH" <<EOF
+cat > "$TMP_OUTPUT_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -196,7 +205,9 @@ cat > "$OUTPUT_PATH" <<EOF
 </plist>
 EOF
 
-plutil -lint "$OUTPUT_PATH" >/dev/null
+plutil -lint "$TMP_OUTPUT_PATH" >/dev/null
+mv -f "$TMP_OUTPUT_PATH" "$OUTPUT_PATH"
+TMP_OUTPUT_PATH=""
 
 cat <<EOF
 Created: $OUTPUT_PATH

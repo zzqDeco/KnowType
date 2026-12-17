@@ -665,9 +665,12 @@ final class AIStoragePrimitivesTests: XCTestCase {
 
     // MARK: - KnowTypeAcceptedLearningTool CLI
 
+    private static let acceptedLearningToolBuildLock = NSLock()
+
     func testAcceptedLearningToolStrictFlagsAndClearJSONStreams() throws {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
         let candidateURLs = [
-            Bundle(for: Self.self).bundleURL
+            testBundleURL
                 .deletingLastPathComponent()
                 .appendingPathComponent("knowtype-accepted-learning-tool"),
             Bundle.main.bundleURL
@@ -678,35 +681,63 @@ final class AIStoragePrimitivesTests: XCTestCase {
         if let existing = candidateURLs.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
             toolURL = existing
         } else {
-            let repoRoot = URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-            let buildProcess = Process()
-            buildProcess.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            buildProcess.arguments = [
-                "swift", "build", "--package-path", repoRoot.path, "--product", "knowtype-accepted-learning-tool"
-            ]
-            try buildProcess.run()
-            buildProcess.waitUntilExit()
-            guard buildProcess.terminationStatus == 0 else {
-                return XCTFail("swift build --product knowtype-accepted-learning-tool failed with exit \(buildProcess.terminationStatus)")
+            Self.acceptedLearningToolBuildLock.lock()
+            defer { Self.acceptedLearningToolBuildLock.unlock() }
+            if let existing = candidateURLs.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+                toolURL = existing
+            } else {
+                let configuration = testBundleURL.pathComponents.contains(where: {
+                    $0.caseInsensitiveCompare("release") == .orderedSame
+                }) ? "release" : "debug"
+                let repoRoot = URL(fileURLWithPath: #filePath)
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                let swiftCheck = Process()
+                swiftCheck.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                swiftCheck.arguments = ["swift", "--version"]
+                swiftCheck.standardOutput = FileHandle.nullDevice
+                swiftCheck.standardError = FileHandle.nullDevice
+                try swiftCheck.run()
+                swiftCheck.waitUntilExit()
+                guard swiftCheck.terminationStatus == 0 else {
+                    return XCTFail("swift toolchain is unavailable to build knowtype-accepted-learning-tool")
+                }
+                let buildProcess = Process()
+                buildProcess.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                buildProcess.arguments = [
+                    "swift", "build", "--package-path", repoRoot.path,
+                    "--configuration", configuration,
+                    "--product", "knowtype-accepted-learning-tool"
+                ]
+                try buildProcess.run()
+                buildProcess.waitUntilExit()
+                guard buildProcess.terminationStatus == 0 else {
+                    return XCTFail("swift build --configuration \(configuration) --product knowtype-accepted-learning-tool failed with exit \(buildProcess.terminationStatus)")
+                }
+                let binProcess = Process()
+                let binPipe = Pipe()
+                binProcess.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                binProcess.arguments = [
+                    "swift", "build", "--package-path", repoRoot.path,
+                    "--configuration", configuration,
+                    "--show-bin-path"
+                ]
+                binProcess.standardOutput = binPipe
+                try binProcess.run()
+                let binData = binPipe.fileHandleForReading.readDataToEndOfFile()
+                binProcess.waitUntilExit()
+                let binDir = String(decoding: binData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard binProcess.terminationStatus == 0, !binDir.isEmpty else {
+                    return XCTFail("swift build --show-bin-path failed with exit \(binProcess.terminationStatus)")
+                }
+                let builtURL = URL(fileURLWithPath: binDir, isDirectory: true)
+                    .appendingPathComponent("knowtype-accepted-learning-tool")
+                guard FileManager.default.isExecutableFile(atPath: builtURL.path) else {
+                    return XCTFail("knowtype-accepted-learning-tool binary not found in \(candidateURLs.map(\.path)) or \(builtURL.path)")
+                }
+                toolURL = builtURL
             }
-            let binProcess = Process()
-            let binPipe = Pipe()
-            binProcess.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            binProcess.arguments = ["swift", "build", "--package-path", repoRoot.path, "--show-bin-path"]
-            binProcess.standardOutput = binPipe
-            try binProcess.run()
-            let binData = binPipe.fileHandleForReading.readDataToEndOfFile()
-            binProcess.waitUntilExit()
-            let binDir = String(decoding: binData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let builtURL = URL(fileURLWithPath: binDir, isDirectory: true)
-                .appendingPathComponent("knowtype-accepted-learning-tool")
-            guard FileManager.default.isExecutableFile(atPath: builtURL.path) else {
-                return XCTFail("knowtype-accepted-learning-tool binary not found in \(candidateURLs.map(\.path)) or \(builtURL.path)")
-            }
-            toolURL = builtURL
         }
 
         let isolatedHome = makeTempDir()

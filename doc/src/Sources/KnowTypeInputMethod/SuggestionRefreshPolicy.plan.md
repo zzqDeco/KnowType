@@ -3,7 +3,7 @@
 ## Responsibility
 
 `SuggestionRefreshPolicy` decides when the input method should refresh
-suggestions in response to input, settings, lexicon, or async runtime changes.
+suggestions in response to input, settings, or async runtime changes.
 
 ## Boundaries
 
@@ -12,8 +12,6 @@ suggestions in response to input, settings, lexicon, or async runtime changes.
 
 ## Behavior Notes
 
-- Runtime lexicon changes are picked up at safe boundaries and must not rewrite
-  active marked text with stale candidates.
 - Pending provider-backed suggestions should not block local marked-text
   publication.
 

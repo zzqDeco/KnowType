@@ -13,7 +13,7 @@ uninstall scripts.
   profile metadata to the numeric legacy schema without changing profiles or
   Keychain secrets.
 - It does not restore or delete Rime userdb, Keychain secrets, ENV.md,
-  CORRECTION.md, LEXICAL_PROFILE.md, or local lexicons.
+  CORRECTION.md, or LEXICAL_PROFILE.md.
 - It is a local development recovery tool, not a notarized production updater.
 
 ## Behavior Notes

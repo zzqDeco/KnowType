@@ -19,15 +19,14 @@ The script does not mutate macOS input-source state. It reports:
 - current Text Input Source ID plus KnowType parent/mode registration, enabled status, select-capable status, localized display names, exact de-duplicated active-mode count, and legacy `.Mode` count;
 - persisted HIToolbox and third-party enabled preference rows for the parent anchor and `.Hans`, plus strict failures when selected/history still point at the non-selectable parent or legacy `.Mode`;
 - KnowType's `AppleInputSourceHistory` position, because `Ctrl+Space` normally toggles the current and previous input sources and can skip KnowType if it is buried behind ABC or Apple Pinyin in history;
-- Gatekeeper assessment status, stale LaunchServices records outside `~/Library/Input Methods/KnowType.app` (via shared `knowtype_launchservices_paths_for_identity`), `KnowTypeInputMethodApp` process status (via shared `knowtype_input_method_host_is_running` using `ps -axo command=`), privacy-safe provider profile and storage-generation state, Rime user data directory, AI lexical profile files, and ENV/CORRECTION/LEXICAL_PROFILE document presence.
+- Gatekeeper assessment status, stale LaunchServices records outside `~/Library/Input Methods/KnowType.app` (via shared `knowtype_launchservices_paths_for_identity`), `KnowTypeInputMethodApp` process status (via shared `knowtype_input_method_host_is_running` using `ps -xo pid=,comm=` scoped to the current user's executable path), privacy-safe provider profile and storage-generation state, Rime user data directory, AI lexical profile files, and ENV/CORRECTION/LEXICAL_PROFILE document presence.
 
-Provider diagnostics distinguish canonical, unmigrated legacy, legacy-writer
-divergence, tombstone-only, and missing-canonical states. Divergence warnings
-state that both canonical and legacy payloads were preserved; migration may
-also retain a permission-restricted `providers.legacy-conflict.<UUID>.json`
-when three legacy writes overlap the atomic cutover. Provider summaries
-always prefer `providers.v2.json` and never expose credentials or removed URL
-query values.
+Provider diagnostics distinguish canonical (`providers.v2.json` only),
+`legacy-unmigrated` (legacy v1 `providers.json` present without canonical),
+`legacy-diverged` (both canonical and non-tombstone legacy present), and
+`missing` states (ignoring leftover legacy tombstones and symlinks). Provider
+summaries always prefer `providers.v2.json` and never expose credentials or
+removed URL query values.
 
 Strict stale LaunchServices failures are install blockers, not cosmetic
 warnings. Records that still point at `dist/KnowType.app`, release extraction
@@ -36,7 +35,7 @@ while the real macOS input menu still resolves a different bundle path. The
 local installer must quiesce the old host before replacement and register only
 the canonical `~/Library/Input Methods/KnowType.app` target.
 
-`--json` prints the stable machine-readable subset emitted directly by `knowtype-diagnostics-tool` (`InstallationDiagnosticsSnapshot`) and shared with Settings UI diagnostics. It includes `install`, `bundle`, `rime`, `ai`, `userData`, `backups`, `warnings`, and `failures`, and avoids API keys, user text, candidate text, and Rime userdb contents. Combining `--strict --json` exits `1` when `failures` is non-empty. Both text and JSON modes honor `KNOWTYPE_APP_SUPPORT_DIR` via `knowtype_app_support_dir`, redact provider endpoints via `ProviderEndpointURLPolicy.privacySafeSummary(rawValue:)` (stripping userinfo, query, and fragment while appending `[query redacted]` when a query was removed), handle malformed JSON/JSONL tolerantly, and reject dangling `.zip`/`.app` symlinks and dual `.zip` + `.app` backup entries.
+`--json` prints the stable machine-readable subset emitted directly by `knowtype-diagnostics-tool` (`InstallationDiagnosticsSnapshot`) and shared with Settings UI diagnostics. It rejects `--require-selected` and `--logs` with exit code `2`. It includes `install`, `bundle`, `rime`, `ai`, `userData`, `backups`, `warnings`, and `failures` (including `bundle_missing`, `executable_missing`, `info_plist_missing`/`info_plist_invalid`, `rime_dylib_missing`, `rime_data_missing`, and `settings_ui_bundle_missing`), and avoids API keys, user text, candidate text, and Rime userdb contents. Combining `--strict --json` exits `1` when `failures` is non-empty. Both text and JSON modes honor `KNOWTYPE_APP_SUPPORT_DIR` via `knowtype_app_support_dir`, redact provider endpoints via `ProviderEndpointURLPolicy.privacySafeSummary(rawValue:)` (stripping userinfo, query, and fragment while appending `[query redacted]` when a query was removed), handle malformed JSON/JSONL tolerantly, and reject dangling `.zip`/`.app` symlinks, symlinked `manifest.json`, and dual `.zip` + `.app` backup entries.
 
 Use `--strict` only when a failing diagnostic should block a local smoke run. Use `--require-selected` only when this diagnostic process's current TIS context is the thing being checked. Use `--logs` when the visible symptom is "the input source is enabled but cannot be selected"; it prints recent KnowType app logs plus `GatekeeperPolicyScanError` and `user-preference-write com.apple.inputsources` entries from unified logging. For manual typing acceptance after diagnostics have already run, run `scripts/select-inputmethod.sh --require-selected --no-diagnose` while the target text app is active as a selection preflight, then type a real probe in that app.
 
