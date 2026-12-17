@@ -560,7 +560,7 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(events.map(\.rawInput), ["valid1", "valid2"])
     }
 
-    func testTypingEventStoreRespectsCrossProcessFlockAndReportsArchivedFlag() async throws {
+    func testTypingEventStoreRespectsCrossProcessFlockAndReportsArchivedFlag() throws {
         let directory = makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let eventsDir = directory.appendingPathComponent("events", isDirectory: true)
@@ -573,17 +573,27 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(flock(externalFD, LOCK_EX | LOCK_NB), 0)
 
         let store = TypingEventStore(eventsDirectoryURL: eventsDir)
+        let event = makeContextEvent(rawInput: "locked", committedText: "加锁")
         let completed = LockedBoolFlag()
-        let appendTask = Task.detached {
-            try await store.append(Self.makeContextEvent(rawInput: "locked", committedText: "加锁"))
-            completed.setTrue()
+        let appendStarted = DispatchSemaphore(value: 0)
+        let appendFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async { [store, event, completed, appendStarted, appendFinished] in
+            appendStarted.signal()
+            defer { appendFinished.signal() }
+            do {
+                _ = try store.appendBounded(event)
+                completed.setTrue()
+            } catch {
+                XCTFail("Unexpected appendBounded error while verifying cross-process flock: \(error)")
+            }
         }
 
-        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(appendStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(appendFinished.wait(timeout: .now() + .milliseconds(50)), .timedOut)
         XCTAssertFalse(completed.value, "TypingEventStore.append must block while another fd holds typing-events.lock")
 
         XCTAssertEqual(flock(externalFD, LOCK_UN), 0)
-        try await appendTask.value
+        XCTAssertEqual(appendFinished.wait(timeout: .now() + 5), .success)
         XCTAssertTrue(completed.value)
 
         let snapshot = try store.pendingDigestSnapshot()
