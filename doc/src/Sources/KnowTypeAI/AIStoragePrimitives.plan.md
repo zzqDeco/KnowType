@@ -24,16 +24,21 @@
     - `AIAcceptedLearningStore.lock`
     - `acceptedFeedbackFileLock (+ flock)` -> `AIAcceptedFeedbackStore.lock`
     - `lexicalProfileFileLock (+ flock)` -> `LexicalProfileStore.lock` -> `LexicalProfileRefreshGate.lock`
-- `FileStatStamp` / `fileStatStamp(at:)` wraps POSIX `stat(2)` returning inode,
-  size, and nanosecond mtime for lightweight lock-free cache validation on
-  document, event, learning, and feedback read paths.
+  - `typingEventFileLock (+ flock, events/typing-events.lock)` (disjoint from the
+    accepted-learning DAG; wraps `TypingEventStore` I/O and may invoke
+    `EnvironmentDocumentStore.replaceGeneratedSection` via `beforeArchive`)
+- `FileStatStamp` / `fileStatStamp(at:)` wraps POSIX `stat(2)` returning device
+  (`st_dev`), inode, size, and nanosecond mtime for lightweight lock-free cache
+  validation on document, event, learning, feedback, and lexical read paths.
 - `isStorageNoSuchFileError(_:)` unifies missing-file error classification
   (`NSFileReadNoSuchFileError`, `NSFileNoSuchFileError`, `ENOENT`) across all
   `KnowTypeAI` stores and `ProviderRequestGate`.
 - `readBoundedData(at:limit:)` / `readBoundedData(from:limit:)` enforce an
-  explicit byte limit plus one detection byte without allocating unbounded files;
+  explicit byte limit plus one detection byte (guarding `limit + 1` against
+  integer overflow) without allocating unbounded files;
   `readFilePrefix(at:maxBytes:)` reads a bounded prefix for fail-open document
-  truncation.
+  truncation. `maximumAcceptedStoreFileByteCount` (8 MiB) caps persisted reads
+  for accepted-learning, feedback, and lexical-profile stores.
 - `writePrivateTemporaryFile` creates hidden temporary files with
   `open(O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)`, enforces mode `0600`
   with `fchmod`, writes via an `EINTR`-safe partial-write loop, and unlinks the
@@ -45,13 +50,15 @@
   read paths do not call `chmod`.
 - `appendPrivateData(_:to:fileManager:)` creates missing files atomically with
   mode `0600` via `secureAtomicWrite` and appends to existing files with a single
-  `open(O_WRONLY | O_APPEND | O_CLOEXEC)` write without repeated `chmod`.
+  `open(O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW)` write without repeated `chmod`.
 - `withExclusiveFileLock` opens lock files with
-  `O_CREAT | O_RDWR | O_CLOEXEC` (mode `0600`) and retries `flock` on `EINTR`.
+  `O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW` (mode `0600`) and retries `flock`
+  on `EINTR`.
 - `withExistingExclusiveFileLock` opens existing lock files with
   `O_RDONLY | O_CLOEXEC` and double-checks lock appearance after an unlocked
-  read when absent. It never creates directories or lock files and works inside
-  `0500` read-only directories and on `0400` lock files.
+  read (and after an unlocked throw, retrying `body()` under the lock if the
+  lock file now exists) when absent. It never creates directories or lock files
+  and works inside `0500` read-only directories and on `0400` lock files.
 - `splitJSONLLines(in:)` splits strictly on raw `0x0A` bytes (stripping a
   trailing `0x0D` and ignoring ASCII-whitespace-only lines), preserving literal
   `U+2028`, `U+2029`, and `U+0085` inside JSON strings and isolating bad UTF-8
@@ -59,8 +66,10 @@
   collecting decodable records and returning `corruptedLineCount` for any skipped
   undecodable rows.
 - `appendJSONLLine(_:to:fileManager:)` creates missing files atomically with
-  mode `0600`, or opens existing files and checks the final byte via `pread` to
-  prepend `0x0A` whenever a non-empty file lacks a trailing line feed.
+  mode `0600`, or opens existing files with `O_RDWR | O_CLOEXEC | O_NOFOLLOW`,
+  checks the final byte via `pread` to prepend `0x0A` whenever a non-empty file
+  lacks a trailing line feed, checks `Darwin.close(fd)` errors, and returns the
+  written byte count (`@discardableResult`).
 
 ## Tests
 

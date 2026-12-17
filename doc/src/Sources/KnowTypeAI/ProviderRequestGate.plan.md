@@ -24,17 +24,27 @@
   atomically recorded for that id before timeout is visible to the caller.
 - The actor associates each active attempt id and generation with the exact
   phase fence and exactly-once completion callback used by its operation task.
-  Generation invalidation atomically aborts an admitted attempt, clears only
-  that id, wakes waiters, and runs completion without cooldown. A started or
-  started-timeout-owned transport retains the active lane lease until its real
-  stale-fenced completion. Registry invalidation supplies an explicit target
-  generation; phase/state mutation and waiter wake are linearized before an
-  aborted attempt's asynchronous completion callback runs.
-- `beginTransport` succeeds only from the admitted phase. If timeout ownership
-  wins first, the gate records the failure (and enters cooldown once threshold
-  is met), releases that matching attempt, wakes waiters, and runs attempt
-  completion without starting the provider. If transport already started,
-  timeout records once while the lane lease remains until the real operation
+  Generation invalidation (and implicit generation advancement in `preflight`,
+  `beginAttempt`, and `recordFailure` via the shared `applyGenerationChange`
+  helper) atomically aborts an admitted attempt, clears only that id, wakes
+  waiters, and runs completion without cooldown (`invalidate` awaits completion
+  inline; synchronous implicit-advance callers schedule completion via
+  `Task.detached`). A started or started-timeout-owned transport retains the
+  active lane lease until its real stale-fenced completion. Registry
+  invalidation supplies an explicit target generation; phase/state mutation and
+  waiter wake are linearized before an aborted attempt's asynchronous completion
+  callback runs.
+- `ProviderRequestAttemptFence` distinguishes `.abortedByCancellation` from
+  `.abortedByInvalidation`. `beginTransport` succeeds only from the admitted
+  phase; invalidated attempts throw `ProviderRequestGateError.staleGeneration`
+  instead of `CancellationError`, and `perform` re-checks
+  `state.generation == attempt.generation` before invoking `operation()`. If
+  timeout ownership wins first, the gate records the failure (and persists only
+  when cooldown is updated once threshold is met), releases that matching
+  attempt, wakes waiters, and runs attempt completion without starting the
+  provider. If transport already started, timeout records once (without
+  duplicate persistence when `finishSuccess`/`finishFailure` observes
+  `timedOut == true`) while the lane lease remains until the real operation
   completes.
 - Caller cancellation after admission but before transport registration aborts
   only that attempt, wakes availability waiters, and creates no failure or
@@ -46,7 +56,8 @@
 - Failure thresholds and backoffs:
   - Retryable errors (`.timeout`, `.server5xx`, `.transport`): require
     `retryableFailureThreshold = 3` consecutive failures on a lane before
-    starting per-lane cooldown `[15s, 30s, 60s, 180s]`.
+    starting per-lane cooldown `[15s, 30s, 60s, 180s]`, keeping
+    `max(existing, candidate)` when an active lane cooldown is already longer.
   - `.invalidOutput`: diagnostic-only (`provider_gate_invalid_output`); never
     triggers global or lane cooldown.
   - `.auth` (401/403/missingAPIKey): requires `authFailureThreshold = 2`
@@ -73,8 +84,11 @@
   `.available`, `.busy`, `.cooldown(until:)`, or `.staleGeneration` without
   acquiring an attempt.
 - Persisted and in-memory cooldown deadlines are bounded to
-  `maximumCooldownInterval` (30 minutes) before admission or waiter creation;
-  deadline-to-nanosecond conversion is explicit and saturating.
+  `maximumCooldownInterval` (30 minutes) before admission or waiter creation,
+  returning the original `Date` unchanged when `interval <= maximumCooldownInterval`
+  to avoid 1-ULP spurious rewrites; `rateLimitEscalationExpiresAt` is bounded to
+  `maximumCooldownInterval + rateLimitWithoutHintDecayWindow`.
+  Deadline-to-nanosecond conversion is explicit and saturating.
 - `adoptPersistedGenerationIfNeeded` writes the adopted generation back to
   `states[key]` across `preflight`, `beginAttempt`, `recordFailure`, and
   `waitForAvailability` so subsequent stale generations are rejected and higher

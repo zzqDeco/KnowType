@@ -156,9 +156,10 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   periodically summarizes them into the generated section of
   `~/.knowtype/ENV.md`. Registry-backed recording requires a usable provider
   lease before appending, so events entered while a provider is missing or
-  disabled are not retained for a later provider. `TypingEventStore` appends via
-  a single `O_WRONLY | O_APPEND` write (setting `0600` only on file creation or
-  atomic compaction/archive rewrites) and maintains a path-shared
+  disabled are not retained for a later provider. `TypingEventStore` serializes
+  file I/O under the exclusive `events/typing-events.lock` `flock`, appends via
+  `appendJSONLLine` (setting `0600` only on file creation or atomic
+  compaction/archive rewrites), and maintains a path-shared
   `FileStatStamp`-validated inventory so ordinary append and scheduling
   decisions avoid JSONL decoding and track the oldest retained event timestamp
   as the pending-age anchor. Pending data is capped at 500 events/1 MiB
@@ -200,7 +201,7 @@ The seeded default provider is local OpenAI-compatible at `http://127.0.0.1:8317
   `0600` migration backup on the next digest write while keeping full raw
   `User Notes` intact on disk.
 - `LexicalProfileStore` initializes lazily (zero `flock` or disk I/O on startup),
-  serves lock-free reads, and writes canonical JSON (`lexical-profile.json`) plus
+  serves lock-free `FileStatStamp`-validated reads, and writes canonical JSON (`lexical-profile.json`) plus
   the readable `~/.knowtype/LEXICAL_PROFILE.md` mirror via simple atomic `0600`
   writes (`write temp -> rename`).
 - `AIAcceptedLearningStore` and `AIAcceptedFeedbackStore` initialize lazily

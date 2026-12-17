@@ -28,14 +28,18 @@ construction, cache interaction, health reporting, and the final
   final display text, including Chinese and English comma, period, semicolon,
   and colon. A single exact duplicate at the prefix boundary stays removed.
 - Sanitizer repair and rejection reasons are emitted through privacy-safe AI
-  diagnostics without logging candidate text.
+  diagnostics without logging candidate text;
+  `OSLogAIRecommendationDiagnosticSink.record` checks
+  `InputDebugDiagnostics.isEnabled(.ai)` before building diagnostic fields.
 - `LazyDefaultAIRecommendationRuntime` obtains a registry lease only after the
   request passes provider-dispatch eligibility. It caches one recommendation
   runtime per provider generation, so cache and health state do not cross a
   configuration change.
 - The runtime validates UTF-8 budgets before dispatch using `AIRequestBudget`
   (forwarding to `ProviderRequestBudget`): raw input and locked
-  prefix are each at most 4 KiB, the recommendation logical payload is at most
+  prefix are each at most 4 KiB (checked via `.utf8.count` in both
+  `recommendation(for:)` and `isEligibleForProviderDispatch` before loading a
+  provider), the recommendation logical payload is at most
   32 KiB, and the adapter HTTP body is at most 64 KiB. Local budget rejection is
   not a provider failure.
 - Cache keys use the actual budgeted request payload fingerprint (with
@@ -54,7 +58,10 @@ construction, cache interaction, health reporting, and the final
   task is cancelled immediately and tracked per `(requestGate, providerIdentity)`.
   Subsequent misses wait at most `Defaults.cancellingDrainGraceMilliseconds`
   (100 ms by default, instead of stalling up to 10 s for a slow-unwinding HTTP
-  call), relying on generation/requestID fencing to drop late results.
+  call), with millisecond initializer inputs clamped before `* 1_000_000` and
+  `drainDeadlineNanoseconds` computed right before `drainCancellingAttempts`
+  (after debounce and store reads) using saturating addition, relying on
+  generation/requestID fencing to drop late results.
 - `withTimeout` (`TimeoutRace`) uses a 3-state lock machine so its
   `CheckedContinuation` is guaranteed to resume exactly once under any race of
   timeout, cancellation, or error. Single-flight waiters share the owner's
