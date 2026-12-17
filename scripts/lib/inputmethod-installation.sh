@@ -7,10 +7,6 @@ KNOWTYPE_PREFPANE_BUNDLE_ID="com.knowtype.preferencepane"
 KNOWTYPE_DITTO="${KNOWTYPE_DITTO:-/usr/bin/ditto}"
 KNOWTYPE_LSREGISTER="${KNOWTYPE_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 KNOWTYPE_PLIST_BUDDY="${KNOWTYPE_PLIST_BUDDY:-/usr/libexec/PlistBuddy}"
-KNOWTYPE_PYTHON3="${KNOWTYPE_PYTHON3:-/usr/bin/python3}"
-if [[ ! -x "$KNOWTYPE_PYTHON3" ]]; then
-  KNOWTYPE_PYTHON3="$(command -v python3 2>/dev/null || true)"
-fi
 KNOWTYPE_DEFAULT_BACKUP_RETENTION=3
 
 knowtype_inputmethod_target_dir() {
@@ -49,55 +45,49 @@ knowtype_backup_id_timestamp() {
   date -u '+%Y%m%dT%H%M%SZ'
 }
 
+knowtype_resolve_inputsource_tool() {
+  local tool_path="${KNOWTYPE_PROVIDER_PROFILE_TOOL:-${KNOWTYPE_INPUTSOURCE_TOOL:-}}"
+  if [[ -n "$tool_path" ]]; then
+    [[ -x "$tool_path" ]] || return 1
+    printf '%s\n' "$tool_path"
+    return 0
+  fi
+  if declare -F knowtype_inputsource_tool >/dev/null; then
+    local repo_root="${ROOT_DIR:-$(cd "$KNOWTYPE_INSTALLATION_LIB_DIR/../.." && pwd)}"
+    local scripts_dir="${SCRIPTS_DIR:-$(cd "$KNOWTYPE_INSTALLATION_LIB_DIR/.." && pwd)}"
+    knowtype_inputsource_tool "$repo_root" "$scripts_dir"
+    return $?
+  fi
+  return 1
+}
+
+knowtype_json_scalar_field() {
+  local json_path="$1"
+  local key="$2"
+  [[ -f "$json_path" && ! -L "$json_path" ]] || return 1
+  local value_type
+  value_type="$(/usr/bin/plutil -type "$key" "$json_path" 2>/dev/null)" || return 1
+  case "$value_type" in
+    string|integer|float|bool)
+      /usr/bin/plutil -extract "$key" raw -o - "$json_path" 2>/dev/null
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 knowtype_legacy_provider_storage_is_compatible() {
   local legacy_path="${1:-$(knowtype_app_support_dir)/providers.json}"
+  if [[ -L "$legacy_path" && ! -e "$legacy_path" ]]; then
+    return 1
+  fi
   if [[ ! -e "$legacy_path" ]]; then
     return 0
   fi
-  "$KNOWTYPE_PYTHON3" - "$legacy_path" <<'PY'
-import json
-import pathlib
-import sys
-
-try:
-    payload = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-except Exception:
-    raise SystemExit(1)
-if not isinstance(payload, dict) or type(payload.get("schemaVersion")) is not int:
-    raise SystemExit(1)
-if payload["schemaVersion"] != 1 or not isinstance(payload.get("profiles"), list):
-    raise SystemExit(1)
-required_strings = ("id", "displayName", "kind", "baseURL", "model")
-optional_strings = ("secretName", "customBodyTemplate", "customResponsePath")
-allowed_kinds = {
-    "openai_chat", "openai_responses", "anthropic_messages",
-    "gemini_native", "ollama_native", "custom_http",
-}
-for profile in payload["profiles"]:
-    if not isinstance(profile, dict):
-        raise SystemExit(1)
-    if any(not isinstance(profile.get(field), str) for field in required_strings):
-        raise SystemExit(1)
-    if profile["kind"] not in allowed_kinds:
-        raise SystemExit(1)
-    timeout = profile.get("timeoutSeconds")
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        raise SystemExit(1)
-    headers = profile.get("headers")
-    if not isinstance(headers, dict) or any(
-        not isinstance(key, str) or not isinstance(value, str)
-        for key, value in headers.items()
-    ):
-        raise SystemExit(1)
-    if not isinstance(profile.get("isDefault"), bool):
-        raise SystemExit(1)
-    if any(
-        profile.get(field) is not None and not isinstance(profile.get(field), str)
-        for field in optional_strings
-    ):
-        raise SystemExit(1)
-raise SystemExit(0)
-PY
+  local tool_path=""
+  tool_path="$(knowtype_resolve_inputsource_tool 2>/dev/null)" || return 1
+  "$tool_path" check-legacy-provider-storage --path "$legacy_path"
 }
 
 knowtype_provider_storage_is_pre_v2_compatible() {
@@ -125,9 +115,8 @@ knowtype_migrate_provider_storage_for_bundle() {
   local output=""
   local status=""
 
-  if [[ -z "$tool_path" ]] && declare -F knowtype_inputsource_tool >/dev/null; then
-    local repo_root="${ROOT_DIR:-$(cd "$KNOWTYPE_INSTALLATION_LIB_DIR/../.." && pwd)}"
-    tool_path="$(knowtype_inputsource_tool "$repo_root")"
+  if [[ -z "$tool_path" ]]; then
+    tool_path="$(knowtype_resolve_inputsource_tool)" || true
   fi
   if [[ ! -x "$tool_path" ]]; then
     echo "error: provider profile helper is unavailable for generation-2 migration: $bundle_path" >&2
@@ -151,39 +140,31 @@ knowtype_migrate_provider_storage_for_bundle() {
 }
 
 knowtype_input_method_host_pids() {
-  local pid command
-  while read -r pid command; do
-    [[ -n "${pid:-}" && -n "${command:-}" ]] || continue
-    case "$command" in
-      KnowTypeInputMethodApp|KnowTypeInputMethodApp\ *|*/KnowTypeInputMethodApp|*/KnowTypeInputMethodApp\ *)
+  local pid comm
+  while read -r pid comm; do
+    [[ -n "${pid:-}" && -n "${comm:-}" ]] || continue
+    case "$comm" in
+      KnowTypeInputMethodApp|*/KnowTypeInputMethodApp)
         printf '%s\n' "$pid"
         ;;
     esac
-  done < <(ps -axo pid=,command= 2>/dev/null)
+  done < <(ps -xo pid=,comm= 2>/dev/null)
 }
 
 knowtype_input_method_host_is_running() {
-  local command
-  while IFS= read -r command; do
-    case "$command" in
-      KnowTypeInputMethodApp|KnowTypeInputMethodApp\ *|*/KnowTypeInputMethodApp|*/KnowTypeInputMethodApp\ *)
-        return 0
-        ;;
-    esac
-  done < <(ps -axo command= 2>/dev/null)
-  return 1
+  [[ -n "$(knowtype_input_method_host_pids)" ]]
 }
 
 knowtype_settings_host_pids() {
-  local pid command
-  while read -r pid command; do
-    [[ -n "${pid:-}" && -n "${command:-}" ]] || continue
-    case "$command" in
-      KnowTypeSettingsApp|KnowTypeSettingsApp\ *|*/KnowTypeSettingsApp|*/KnowTypeSettingsApp\ *|KnowTypeSettings|KnowTypeSettings\ *|*/KnowTypeSettings|*/KnowTypeSettings\ *)
+  local pid comm
+  while read -r pid comm; do
+    [[ -n "${pid:-}" && -n "${comm:-}" ]] || continue
+    case "$comm" in
+      KnowTypeSettingsApp|*/KnowTypeSettingsApp|KnowTypeSettings|*/KnowTypeSettings)
         printf '%s\n' "$pid"
         ;;
     esac
-  done < <(ps -axo pid=,command= 2>/dev/null)
+  done < <(ps -xo pid=,comm= 2>/dev/null)
 }
 
 knowtype_settings_host_is_running() {
@@ -264,8 +245,21 @@ knowtype_expand_home_path() {
 knowtype_canonical_bundle_path() {
   local path="$1"
   path="$(knowtype_expand_home_path "$(knowtype_strip_lsregister_suffix "$path")")"
+  while [[ "$path" != "/" && "$path" == */ ]]; do
+    path="${path%/}"
+  done
   if [[ -e "$path" ]]; then
-    printf '%s/%s' "$(cd "$(dirname "$path")" && pwd -P)" "$(basename "$path")"
+    if [[ "$path" == "/" ]]; then
+      printf '/'
+      return 0
+    fi
+    local parent_dir
+    parent_dir="$(cd "$(dirname "$path")" && pwd -P)"
+    if [[ "$parent_dir" == "/" ]]; then
+      printf '/%s' "$(basename "$path")"
+    else
+      printf '%s/%s' "$parent_dir" "$(basename "$path")"
+    fi
   else
     printf '%s' "$path"
   fi
@@ -293,11 +287,6 @@ knowtype_bundle_build_version() {
 knowtype_bundle_identifier() {
   local bundle_path="$1"
   knowtype_plist_value "CFBundleIdentifier" "$bundle_path/Contents/Info.plist"
-}
-
-knowtype_bundle_executable() {
-  local bundle_path="$1"
-  knowtype_plist_value "CFBundleExecutable" "$bundle_path/Contents/Info.plist"
 }
 
 KNOWTYPE_REMOVED_STALE_PREFPANE=0
@@ -346,8 +335,10 @@ knowtype_is_valid_backup_id() {
   local backup_id="$1"
   [[ -n "$backup_id" ]] || return 1
   [[ "$backup_id" != "." && "$backup_id" != ".." ]] || return 1
-  [[ "$backup_id" != *"/"* ]] || return 1
-  [[ "$backup_id" == "$(knowtype_sanitize_backup_component "$backup_id")" ]]
+  [[ "$backup_id" != *"/"* && "$backup_id" != *$'\n'* && "$backup_id" != *$'\r'* ]] || return 1
+  local cleaned
+  cleaned="$(printf '%s' "$backup_id" | LC_ALL=C tr -cd 'A-Za-z0-9._+-')"
+  [[ "$backup_id" == "$cleaned" ]]
 }
 
 knowtype_discover_release_manifest() {
@@ -373,9 +364,14 @@ knowtype_discover_release_manifest() {
     return 0
   fi
 
-  local sibling
+  local sibling_zip_manifest sibling
+  sibling_zip_manifest="$(dirname "$zip_path")/release-manifest-zip.json"
+  if [[ -f "$sibling_zip_manifest" && ! -L "$sibling_zip_manifest" ]]; then
+    printf '%s' "$sibling_zip_manifest"
+    return 0
+  fi
   sibling="$(dirname "$zip_path")/release-manifest.json"
-  if [[ -f "$sibling" ]]; then
+  if [[ -f "$sibling" && ! -L "$sibling" ]]; then
     printf '%s' "$sibling"
   fi
   return 0
@@ -396,35 +392,6 @@ knowtype_verify_bundle_codesign() {
   fi
 }
 
-knowtype_json_escape() {
-  local value="$1"
-  KNOWTYPE_JSON_VALUE="$value" "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-print(json.dumps(os.environ.get("KNOWTYPE_JSON_VALUE", ""))[1:-1])
-PY
-}
-
-knowtype_write_json_file() {
-  local output_path="$1"
-  shift
-  local directory
-  directory="$(dirname "$output_path")"
-  mkdir -p "$directory"
-  KNOWTYPE_OUTPUT_PATH="$output_path" "$@" "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-
-payload = json.loads(os.environ.get("KNOWTYPE_JSON_PAYLOAD", "{}"))
-output_path = os.environ["KNOWTYPE_OUTPUT_PATH"]
-tmp_path = f"{output_path}.tmp"
-with open(tmp_path, "w", encoding="utf-8") as handle:
-    json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
-    handle.write("\n")
-os.replace(tmp_path, output_path)
-PY
-}
-
 knowtype_write_install_state() {
   local source="$1"
   local bundle_path="$2"
@@ -435,6 +402,12 @@ knowtype_write_install_state() {
   local state_path
   state_path="$(knowtype_install_state_path)"
 
+  local tool_path
+  if ! tool_path="$(knowtype_resolve_inputsource_tool)"; then
+    echo "error: input-source helper is unavailable to write install-state.json" >&2
+    return 1
+  fi
+
   local version
   local build
   local bundle_id
@@ -442,63 +415,28 @@ knowtype_write_install_state() {
   build="$(knowtype_bundle_build_version "$bundle_path")"
   bundle_id="$(knowtype_bundle_identifier "$bundle_path")"
 
-  KNOWTYPE_JSON_PAYLOAD="$(
-    KNOWTYPE_STATE_SOURCE="$source" \
-    KNOWTYPE_STATE_INSTALLED_AT="$(knowtype_iso_timestamp)" \
-    KNOWTYPE_STATE_VERSION="$version" \
-    KNOWTYPE_STATE_BUILD="$build" \
-    KNOWTYPE_STATE_GIT_COMMIT="$git_commit" \
-    KNOWTYPE_STATE_GIT_TAG="$git_tag" \
-    KNOWTYPE_STATE_BUNDLE_PATH="$bundle_path" \
-    KNOWTYPE_STATE_PREVIOUS_BACKUP_ID="$backup_id" \
-    KNOWTYPE_STATE_BUNDLE_ID="$bundle_id" \
-    KNOWTYPE_STATE_MODE_ID="$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
-    KNOWTYPE_STATE_RELEASE_MANIFEST_DIGEST="$release_manifest_digest" \
-    "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-
-def optional(name):
-    value = os.environ.get(name, "")
-    return value if value else None
-
-payload = {
-    "schemaVersion": 1,
-    "installedAt": os.environ["KNOWTYPE_STATE_INSTALLED_AT"],
-    "source": os.environ["KNOWTYPE_STATE_SOURCE"],
-    "version": os.environ.get("KNOWTYPE_STATE_VERSION", ""),
-    "build": os.environ.get("KNOWTYPE_STATE_BUILD", ""),
-    "gitCommit": optional("KNOWTYPE_STATE_GIT_COMMIT"),
-    "gitTag": optional("KNOWTYPE_STATE_GIT_TAG"),
-    "bundlePath": os.environ["KNOWTYPE_STATE_BUNDLE_PATH"],
-    "previousBackupID": optional("KNOWTYPE_STATE_PREVIOUS_BACKUP_ID"),
-    "bundleIdentifier": os.environ.get("KNOWTYPE_STATE_BUNDLE_ID", ""),
-    "modeID": os.environ.get("KNOWTYPE_STATE_MODE_ID", ""),
-    "releaseManifestDigest": optional("KNOWTYPE_STATE_RELEASE_MANIFEST_DIGEST"),
-}
-print(json.dumps(payload, ensure_ascii=False))
-PY
-  )" knowtype_write_json_file "$state_path" env
+  KNOWTYPE_STATE_SOURCE="$source" \
+  KNOWTYPE_STATE_INSTALLED_AT="$(knowtype_iso_timestamp)" \
+  KNOWTYPE_STATE_VERSION="$version" \
+  KNOWTYPE_STATE_BUILD="$build" \
+  KNOWTYPE_STATE_GIT_COMMIT="$git_commit" \
+  KNOWTYPE_STATE_GIT_TAG="$git_tag" \
+  KNOWTYPE_STATE_BUNDLE_PATH="$bundle_path" \
+  KNOWTYPE_STATE_PREVIOUS_BACKUP_ID="$backup_id" \
+  KNOWTYPE_STATE_BUNDLE_ID="$bundle_id" \
+  KNOWTYPE_STATE_MODE_ID="$KNOWTYPE_ACTIVE_INPUT_MODE_ID" \
+  KNOWTYPE_STATE_RELEASE_MANIFEST_DIGEST="$release_manifest_digest" \
+    "$tool_path" write-install-state --path "$state_path"
 }
 
 knowtype_read_install_state_field() {
   local field="$1"
   local state_path
   state_path="$(knowtype_install_state_path)"
-  [[ -f "$state_path" ]] || return 0
-  KNOWTYPE_INSTALL_STATE_FIELD="$field" KNOWTYPE_INSTALL_STATE_PATH_VALUE="$state_path" "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-path = os.environ["KNOWTYPE_INSTALL_STATE_PATH_VALUE"]
-field = os.environ["KNOWTYPE_INSTALL_STATE_FIELD"]
-try:
-    with open(path, encoding="utf-8") as handle:
-        value = json.load(handle).get(field)
-except Exception:
-    value = None
-if value is not None:
-    print(value)
-PY
+  local value
+  if value="$(knowtype_json_scalar_field "$state_path" "$field")"; then
+    printf '%s\n' "$value"
+  fi
 }
 
 KNOWTYPE_CREATED_BACKUP_ID=""
@@ -572,7 +510,7 @@ knowtype_create_install_backup() {
   KNOWTYPE_CREATED_BACKUP_ID=""
   KNOWTYPE_CREATED_BACKUP_DIR=""
 
-  if [[ ! -d "$app_path" ]]; then
+  if [[ ! -d "$app_path" || -L "$app_path" ]]; then
     return 0
   fi
 
@@ -643,30 +581,15 @@ knowtype_create_install_backup() {
     return 0
   fi
 
-  local manifest_json=""
-  if ! manifest_json="$(
-    KNOWTYPE_BACKUP_ID="$backup_id" \
-    KNOWTYPE_BACKUP_TIMESTAMP="$(knowtype_iso_timestamp)" \
-    KNOWTYPE_BACKUP_VERSION="$version" \
-    KNOWTYPE_BACKUP_BUILD="$build" \
-    KNOWTYPE_BACKUP_SOURCE="$app_path" \
-    KNOWTYPE_BACKUP_BUNDLE_ID="$app_bundle_id" \
-    "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-
-payload = {
-    "backupID": os.environ["KNOWTYPE_BACKUP_ID"],
-    "version": os.environ.get("KNOWTYPE_BACKUP_VERSION", ""),
-    "build": os.environ.get("KNOWTYPE_BACKUP_BUILD", ""),
-    "timestamp": os.environ["KNOWTYPE_BACKUP_TIMESTAMP"],
-    "source": os.environ.get("KNOWTYPE_BACKUP_SOURCE", ""),
-    "bundleIdentifier": os.environ.get("KNOWTYPE_BACKUP_BUNDLE_ID", ""),
-    "appArchive": "KnowType.app.zip",
-}
-print(json.dumps(payload, ensure_ascii=False))
-PY
-  )" || ! KNOWTYPE_JSON_PAYLOAD="$manifest_json" knowtype_write_json_file "$backup_dir/manifest.json" env; then
+  local tool_path=""
+  if ! tool_path="$(knowtype_resolve_inputsource_tool 2>/dev/null)" ||
+     ! KNOWTYPE_BACKUP_ID="$backup_id" \
+       KNOWTYPE_BACKUP_TIMESTAMP="$(knowtype_iso_timestamp)" \
+       KNOWTYPE_BACKUP_VERSION="$version" \
+       KNOWTYPE_BACKUP_BUILD="$build" \
+       KNOWTYPE_BACKUP_SOURCE="$app_path" \
+       KNOWTYPE_BACKUP_BUNDLE_ID="$app_bundle_id" \
+       "$tool_path" write-backup-manifest --path "$backup_dir/manifest.json"; then
     echo "warning: could not write backup manifest; skipping backup: $backup_dir" >&2
     rm -rf -- "$backup_dir"
     return 0
@@ -680,36 +603,21 @@ PY
 knowtype_backup_manifest_field() {
   local manifest_path="$1"
   local field="$2"
-  [[ -f "$manifest_path" ]] || return 0
-  KNOWTYPE_BACKUP_MANIFEST_PATH="$manifest_path" KNOWTYPE_BACKUP_MANIFEST_FIELD="$field" "$KNOWTYPE_PYTHON3" - <<'PY'
-import json
-import os
-
-fallbacks = {
-    "version": ("version", "sourceVersion"),
-    "build": ("build", "sourceBuild"),
-    "timestamp": ("timestamp", "createdAt"),
-}
-field = os.environ["KNOWTYPE_BACKUP_MANIFEST_FIELD"]
-keys = fallbacks.get(field, (field,))
-value = None
-try:
-    with open(os.environ["KNOWTYPE_BACKUP_MANIFEST_PATH"], encoding="utf-8") as handle:
-        manifest = json.load(handle)
-    if isinstance(manifest, dict):
-        for key in keys:
-            candidate = manifest.get(key)
-            if candidate is not None and candidate != "":
-                value = candidate
-                break
-except Exception:
-    value = None
-if value is not None:
-    if isinstance(value, bool):
-        print("true" if value else "false")
-    else:
-        print(value)
-PY
+  [[ -f "$manifest_path" && ! -L "$manifest_path" ]] || return 0
+  local keys=()
+  case "$field" in
+    version) keys=("version" "sourceVersion") ;;
+    build) keys=("build" "sourceBuild") ;;
+    timestamp) keys=("timestamp" "createdAt") ;;
+    *) keys=("$field") ;;
+  esac
+  local key value
+  for key in "${keys[@]}"; do
+    if value="$(knowtype_json_scalar_field "$manifest_path" "$key")" && [[ -n "$value" ]]; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+  done
 }
 
 KNOWTYPE_BACKUP_VALIDATION_STATUS=""
@@ -776,7 +684,7 @@ knowtype_is_managed_backup_dir() {
   knowtype_is_valid_backup_id "$backup_id" || return 1
   [[ "$backup_id" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]{4}- ]] || return 1
   knowtype_backup_has_app_artifact "$backup_dir" || return 1
-  [[ -f "$backup_dir/manifest.json" ]] || return 1
+  [[ -f "$backup_dir/manifest.json" && ! -L "$backup_dir/manifest.json" ]] || return 1
   local manifest_id
   manifest_id="$(knowtype_backup_manifest_field "$backup_dir/manifest.json" "backupID")"
   [[ "$manifest_id" == "$backup_id" ]]
@@ -824,6 +732,7 @@ knowtype_prune_install_backups() {
   local keep_backups="${1:-$KNOWTYPE_DEFAULT_BACKUP_RETENTION}"
   local dry_run="${2:-0}"
   [[ "$keep_backups" =~ ^[0-9]+$ ]] || keep_backups="$KNOWTYPE_DEFAULT_BACKUP_RETENTION"
+  keep_backups=$((10#$keep_backups))
 
   local index=0
   while IFS= read -r backup_dir; do
@@ -894,6 +803,10 @@ knowtype_validate_inputmethod_bundle_for_install() {
     echo "error: input-method executable is missing or not executable in: $bundle_path" >&2
     return 1
   fi
+  if [[ ! -d "$bundle_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle" ]]; then
+    echo "error: SwiftPM settings UI resource bundle is missing in: $bundle_path" >&2
+    return 1
+  fi
   if [[ ! -f "$bundle_path/Contents/Frameworks/librime.1.dylib" ]]; then
     echo "error: bundled Rime dylib is missing in: $bundle_path" >&2
     return 1
@@ -953,11 +866,19 @@ knowtype_replace_local_inputmethod_bundle_atomically() {
   fi
 
   if ! mv "$staged_root/KnowType.app" "$target_path"; then
-    if [[ -n "$previous_root" && -d "$previous_root/KnowType.app" && ! -e "$target_path" ]]; then
-      mv "$previous_root/KnowType.app" "$target_path" 2>/dev/null || true
+    local restore_failed=0
+    if [[ -n "$previous_root" && -d "$previous_root/KnowType.app" && ! -e "$target_path" && ! -L "$target_path" ]]; then
+      if ! mv "$previous_root/KnowType.app" "$target_path" 2>/dev/null; then
+        restore_failed=1
+      fi
     fi
-    rm -rf -- "$staged_root" "$previous_root"
-    echo "error: could not publish staged KnowType.app; restored previous bundle when available" >&2
+    rm -rf -- "$staged_root"
+    if (( restore_failed == 1 )); then
+      echo "error: could not publish staged KnowType.app and failed to restore previous bundle; preserved at: $previous_root/KnowType.app" >&2
+    else
+      rm -rf -- "$previous_root"
+      echo "error: could not publish staged KnowType.app; restored previous bundle when available" >&2
+    fi
     return 1
   fi
 
@@ -1019,7 +940,7 @@ knowtype_bundle_matches_inputmethod_identity() {
   fi
 
   local mode_id
-  for mode_id in "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" "${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"; do
+  for mode_id in "$KNOWTYPE_ACTIVE_INPUT_MODE_ID" ${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]+"${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"}; do
     if [[ "$(knowtype_plistbuddy_value ":ComponentInputModeDict:tsInputModeListKey:$mode_id:TISInputSourceID" "$info_plist")" == "$mode_id" ]]; then
       return 0
     fi
@@ -1050,7 +971,7 @@ knowtype_is_safe_local_inputmethod_bundle_path() {
   canonical_dir="$(knowtype_canonical_bundle_path "$target_dir")"
   canonical_path="$(knowtype_canonical_bundle_path "$bundle_path")"
 
-  [[ -d "$bundle_path" ]] || return 1
+  [[ -d "$bundle_path" && ! -L "$bundle_path" ]] || return 1
   [[ "$(dirname "$canonical_path")" == "$canonical_dir" ]] || return 1
   [[ "$canonical_path" == *.app ]] || return 1
   knowtype_bundle_matches_inputmethod_identity "$bundle_path"
@@ -1141,8 +1062,11 @@ knowtype_unregister_launchservices_path() {
   if [[ "$dry_run" == "1" ]]; then
     echo "[dry-run] Would unregister LaunchServices record: $unregister_path"
   else
-    "$KNOWTYPE_LSREGISTER" -u "$unregister_path" 2>/dev/null || true
-    echo "Unregistered LaunchServices record: $unregister_path"
+    if "$KNOWTYPE_LSREGISTER" -u "$unregister_path" 2>/dev/null; then
+      echo "Unregistered LaunchServices record: $unregister_path"
+    else
+      echo "warning: lsregister -u failed for: $unregister_path" >&2
+    fi
   fi
 }
 

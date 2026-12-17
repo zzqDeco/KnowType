@@ -29,20 +29,32 @@ struct KnowTypeDiagnosticsTool {
             if exitCode != .ok {
                 Foundation.exit(exitCode.rawValue)
             }
+        } catch let error as DiagnosticsToolError {
+            fputs("knowtype-diagnostics-tool: \(error.localizedDescription)\n", stderr)
+            switch error {
+            case .invalidArgument:
+                Foundation.exit(ExitCode.usage.rawValue)
+            case .jsonEncodingFailed:
+                Foundation.exit(ExitCode.failure.rawValue)
+            }
         } catch {
             fputs("knowtype-diagnostics-tool: \(error.localizedDescription)\n", stderr)
-            Foundation.exit(ExitCode.usage.rawValue)
+            Foundation.exit(ExitCode.failure.rawValue)
         }
     }
 
     private static func run(arguments: [String]) throws -> ExitCode {
-        if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
+        if arguments.isEmpty {
             printUsage()
             return .ok
         }
 
         var values = arguments
         let command = values.removeFirst()
+        if command == "--help" || command == "-h" {
+            printUsage()
+            return .ok
+        }
         guard command == "snapshot" else {
             throw DiagnosticsToolError.invalidArgument("unknown command: \(command)")
         }
@@ -87,6 +99,9 @@ struct KnowTypeDiagnosticsTool {
             case "--home-dir":
                 homePath = try nextValue(after: index, in: values, flag: arg)
                 index += 2
+            case "-h", "--help":
+                printUsage()
+                return .ok
             default:
                 throw DiagnosticsToolError.invalidArgument("unknown argument: \(arg)")
             }
@@ -136,7 +151,11 @@ struct KnowTypeDiagnosticsTool {
         guard valueIndex < values.count else {
             throw DiagnosticsToolError.invalidArgument("\(flag) requires a value")
         }
-        return values[valueIndex]
+        let value = values[valueIndex]
+        guard !value.isEmpty else {
+            throw DiagnosticsToolError.invalidArgument("\(flag) must not be empty")
+        }
+        return value
     }
 
     private static func printUsage() {

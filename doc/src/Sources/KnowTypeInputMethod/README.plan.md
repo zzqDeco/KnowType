@@ -63,7 +63,7 @@ Current package-level implementation covers:
   rendering work
 - testable host/client seams for the IMK controller boundary
 - synchronous Rime suggestion publication state
-- Level 0 no-provider routing for protected input
+- Level 0 no-rewrite protection for protected input and secret-only cloud continuation gate
 - minimal InputMethodKit server bootstrap guarded by `canImport(InputMethodKit)`
 - `KnowTypeInputMethodApp` bundle entry assembled by `scripts/build-inputmethod-bundle.sh`
 

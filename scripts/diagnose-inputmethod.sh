@@ -76,6 +76,11 @@ while (($# > 0)); do
   esac
 done
 
+if (( JSON_OUTPUT == 1 && (REQUIRE_SELECTED == 1 || SHOW_LOGS == 1) )); then
+  echo "error: --json cannot be combined with --require-selected or --logs" >&2
+  exit 2
+fi
+
 source "$SCRIPTS_DIR/lib/inputsource-ids.sh"
 source "$SCRIPTS_DIR/lib/inputsource-tool.sh"
 source "$SCRIPTS_DIR/lib/diagnostics-tool.sh"
@@ -340,7 +345,7 @@ echo
 echo "Text Input Source state"
 
 TIS_OUTPUT="$(
-  INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+  INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR")" || exit 1
   "$INPUTSOURCE_TOOL" status --parent-id "$PARENT_ID" --mode-id "$MODE_ID"
 )"
 
@@ -351,7 +356,10 @@ if [[ -z "$TIS_OUTPUT" ]]; then
     warn "could not query Text Input Source state"
   fi
 else
-  while IFS='=' read -r key value; do
+  while IFS= read -r line; do
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    value="${line#*=}"
     case "$key" in
       current.id)
         if [[ -n "$value" ]]; then
@@ -392,10 +400,12 @@ else
         fi
         ;;
       inputSource.raw.count)
-        if [[ "$value" =~ ^[0-9]+$ && "$value" -gt 1 ]]; then
+        if [[ "$value" == "1" ]]; then
+          ok "TIS raw list reports one KnowType input source record"
+        elif [[ "$value" =~ ^[0-9]+$ && "$value" -gt 1 ]]; then
           warn "TIS raw list reports $value KnowType input source records before de-duplication; logout/reboot may still clear stale session cache"
         else
-          ok "TIS raw list reports one KnowType input source record"
+          fail "TIS raw list reports ${value:-0} KnowType input source records"
         fi
         ;;
       inputSource.count)
@@ -504,10 +514,12 @@ else
         fi
         ;;
       active.mode.raw.count)
-        if [[ "$value" =~ ^[0-9]+$ && "$value" -gt 1 ]]; then
+        if [[ "$value" == "1" ]]; then
+          ok "TIS raw list reports one active KnowType mode record"
+        elif [[ "$value" =~ ^[0-9]+$ && "$value" -gt 1 ]]; then
           warn "TIS raw list reports $value active KnowType mode records before de-duplication; mature IMK installers de-duplicate TIS records by input-source id, but logout/reboot may still clear stale session cache"
         else
-          ok "TIS raw list reports one active KnowType mode record"
+          fail "TIS raw list reports ${value:-0} active KnowType mode records"
         fi
         ;;
       legacy.mode.count)
@@ -719,7 +731,9 @@ accepted_feedback_avoid_terms="0"
 accepted_feedback_mirror_exists="no"
 accepted_feedback_invalid_lines="0"
 
+diag_summary_ok=0
 if DIAG_SUMMARY="$(run_diagnostics_tool "--shell-summary")"; then
+  diag_summary_ok=1
   while IFS= read -r line; do
     key="${line%%=*}"
     value="${line#*=}"
@@ -756,33 +770,35 @@ else
   warn "could not collect unified Swift user-data diagnostics snapshot"
 fi
 
-case "$provider_storage_state" in
-  canonical)
-    ok "canonical provider profile file exists: $provider_path"
-    ;;
-  legacy-diverged)
-    warn "canonical provider profiles are active, but providers.json was rewritten by a legacy Settings process; both payloads were preserved, so close legacy Settings and resolve the conflict before reinstalling"
-    ;;
-  legacy-unmigrated)
-    warn "legacy provider profiles require migration before Settings can save changes; rerun the installer"
-    ;;
-  *)
-    warn "provider profile file is missing; runtime will use seeded local defaults"
-    ;;
-esac
+if (( diag_summary_ok == 1 )); then
+  case "$provider_storage_state" in
+    canonical)
+      ok "canonical provider profile file exists: $provider_path"
+      ;;
+    legacy-diverged)
+      warn "canonical provider profiles are active, but providers.json was rewritten by a legacy Settings process; both payloads were preserved, so close legacy Settings and resolve the conflict before reinstalling"
+      ;;
+    legacy-unmigrated)
+      warn "legacy provider profiles require migration before Settings can save changes; rerun the installer"
+      ;;
+    *)
+      warn "provider profile file is missing; runtime will use seeded local defaults"
+      ;;
+  esac
 
-if [[ "$provider_exists" == "yes" ]]; then
-  if [[ -n "$default_provider_summary" ]]; then
-    ok "default AI provider: $default_provider_summary"
-  else
-    warn "provider profile file exists but no default provider is configured"
+  if [[ "$provider_exists" == "yes" ]]; then
+    if [[ -n "$default_provider_summary" ]]; then
+      ok "default AI provider: $default_provider_summary"
+    else
+      warn "provider profile file exists but no default provider is configured"
+    fi
   fi
-fi
 
-if [[ "$rime_user_data_exists" == "yes" ]]; then
-  ok "Rime user data directory exists: $RIME_USER_DATA_DIR"
-else
-  info "Rime user data directory has not been created yet: $RIME_USER_DATA_DIR"
+  if [[ "$rime_user_data_exists" == "yes" ]]; then
+    ok "Rime user data directory exists: $RIME_USER_DATA_DIR"
+  else
+    info "Rime user data directory has not been created yet: $RIME_USER_DATA_DIR"
+  fi
 fi
 
 for profile_path in "$AI_PROFILE_JSON" "$ENV_MD" "$CORRECTION_MD" "$LEXICAL_PROFILE_MD"; do
@@ -793,32 +809,36 @@ for profile_path in "$AI_PROFILE_JSON" "$ENV_MD" "$CORRECTION_MD" "$LEXICAL_PROF
   fi
 done
 
-accepted_records_display="$accepted_records"
-if [[ "$accepted_history_readable" != "yes" ]]; then
-  accepted_records_display="unreadable"
-fi
-accepted_feedback_records_display="$accepted_feedback_records"
-if [[ "$accepted_feedback_history_readable" != "yes" ]]; then
-  accepted_feedback_records_display="unreadable"
-fi
+if (( diag_summary_ok == 1 )); then
+  accepted_records_display="$accepted_records"
+  if [[ "$accepted_history_readable" != "yes" ]]; then
+    accepted_records_display="unreadable"
+  fi
+  accepted_feedback_records_display="$accepted_feedback_records"
+  if [[ "$accepted_feedback_history_readable" != "yes" ]]; then
+    accepted_feedback_records_display="unreadable"
+  fi
 
-info "accepted AI learning: records=$accepted_records_display hash=$accepted_history_hash summary=$accepted_summary_exists terms=$accepted_terms commits=$accepted_commits lexicalInjected=$accepted_lexical_injected mirror=$accepted_mirror_exists"
-info "accepted AI feedback: records=$accepted_feedback_records_display hash=$accepted_feedback_hash summary=$accepted_feedback_summary_exists strong=$accepted_feedback_strong_count avoidTerms=$accepted_feedback_avoid_terms mirror=$accepted_feedback_mirror_exists"
-if [[ "$accepted_history_readable" != "yes" ]]; then
-  warn "could not read accepted AI learning history (${accepted_history_read_error:-unreadable})"
-elif [[ "$accepted_summary_current" != "yes" ]]; then
-  warn "accepted AI learning summary is stale or missing; run ./scripts/accepted-learning.sh rebuild"
-fi
-if [[ "$accepted_feedback_history_readable" != "yes" ]]; then
-  warn "could not read accepted AI feedback history (${accepted_feedback_history_read_error:-unreadable})"
-elif [[ "$accepted_feedback_summary_current" != "yes" ]]; then
-  warn "accepted AI feedback summary is stale or missing; run ./scripts/accepted-learning.sh rebuild"
-fi
-if [[ "${accepted_invalid_lines:-0}" != "0" ]]; then
-  warn "accepted AI learning history has $accepted_invalid_lines invalid line(s)"
-fi
-if [[ "${accepted_feedback_invalid_lines:-0}" != "0" ]]; then
-  warn "accepted AI feedback history has $accepted_feedback_invalid_lines invalid line(s)"
+  info "accepted AI learning: records=$accepted_records_display hash=$accepted_history_hash summary=$accepted_summary_exists terms=$accepted_terms commits=$accepted_commits lexicalInjected=$accepted_lexical_injected mirror=$accepted_mirror_exists"
+  info "accepted AI feedback: records=$accepted_feedback_records_display hash=$accepted_feedback_hash summary=$accepted_feedback_summary_exists strong=$accepted_feedback_strong_count avoidTerms=$accepted_feedback_avoid_terms mirror=$accepted_feedback_mirror_exists"
+  if [[ "$accepted_history_readable" != "yes" ]]; then
+    warn "could not read accepted AI learning history (${accepted_history_read_error:-unreadable})"
+  elif [[ "$accepted_summary_current" != "yes" ]]; then
+    warn "accepted AI learning summary is stale or missing; run ./scripts/accepted-learning.sh rebuild"
+  fi
+  if [[ "$accepted_feedback_history_readable" != "yes" ]]; then
+    warn "could not read accepted AI feedback history (${accepted_feedback_history_read_error:-unreadable})"
+  elif [[ "$accepted_feedback_summary_current" != "yes" ]]; then
+    warn "accepted AI feedback summary is stale or missing; run ./scripts/accepted-learning.sh rebuild"
+  fi
+  if [[ "${accepted_invalid_lines:-0}" != "0" ]]; then
+    warn "accepted AI learning history has $accepted_invalid_lines invalid line(s)"
+  fi
+  if [[ "${accepted_feedback_invalid_lines:-0}" != "0" ]]; then
+    warn "accepted AI feedback history has $accepted_feedback_invalid_lines invalid line(s)"
+  fi
+else
+  info "provider, Rime user-data, and accepted-learning diagnostics are unknown because the snapshot helper failed"
 fi
 
 if (( SHOW_LOGS == 1 )); then

@@ -32,9 +32,12 @@ Runtime provider loading is profile-based:
 
 Profile JSON must not store API key values represented by `secretName`. Custom headers are written to JSON as configured and should not contain secrets in the MVP.
 
-When canonical `providers.v2.json` is empty or genuinely absent, runtime loading
-uses the same seeded templates as settings. Legacy `providers.json` is only a
-migration source/tombstone and is never a runtime authority after cutover. The
+When canonical `providers.v2.json` is uninitialized (`isUninitializedEmpty`, i.e.
+missing or `revision == 0 && profiles.isEmpty`), runtime loading uses the same
+seeded templates as settings. Legacy v1 `providers.json` is read transparently
+only when `providers.v2.json` is absent, and is snapshotted to
+`providers.legacy.json` (`0600`) and removed on migration or first write (no
+`providers.json` tombstone is created). The
 seeded default is a local OpenAI-compatible profile at
 `http://127.0.0.1:8317/v1` with a blank model for `/v1/models` discovery and no
 embedded API key.

@@ -16,7 +16,11 @@ private enum ExitCode: Int32 {
     case failure = 1
 }
 
-private func usage() -> Never {
+private func usage(_ message: String? = nil, exitCode: ExitCode = .usage) -> Never {
+    let stream = exitCode == .ok ? stdout : stderr
+    if let message {
+        fputs("knowtype-inputsource-tool: \(message)\n", stderr)
+    }
     fputs(
         """
         Usage:
@@ -33,6 +37,9 @@ private func usage() -> Never {
           knowtype-inputsource-tool migrate-provider-profiles
           knowtype-inputsource-tool downgrade-provider-profiles
           knowtype-inputsource-tool rollback-provider-profile-migration --expected-revision REVISION
+          knowtype-inputsource-tool check-legacy-provider-storage --path PATH
+          knowtype-inputsource-tool write-install-state --path PATH
+          knowtype-inputsource-tool write-backup-manifest --path PATH
 
         This helper performs KnowType Text Input Source diagnostics and legacy
         cleanup through TIS APIs. switch-away can clear stale KnowType selected
@@ -47,9 +54,9 @@ private func usage() -> Never {
         enabled KnowType rows after the bundle is gone.
 
         """,
-        stderr
+        stream
     )
-    exit(ExitCode.usage.rawValue)
+    exit(exitCode.rawValue)
 }
 
 private struct Arguments {
@@ -69,9 +76,12 @@ private struct Arguments {
         }
         let valueIndex = values.index(after: index)
         guard valueIndex < values.endIndex else {
-            usage()
+            usage("missing value for \(name)")
         }
         let value = values[valueIndex]
+        guard !value.hasPrefix("--") && value != "-h" else {
+            usage("missing value for \(name) (got flag '\(value)')")
+        }
         values.remove(at: valueIndex)
         values.remove(at: index)
         return value
@@ -82,9 +92,13 @@ private struct Arguments {
         while let index = values.firstIndex(of: name) {
             let valueIndex = values.index(after: index)
             guard valueIndex < values.endIndex else {
-                usage()
+                usage("missing value for \(name)")
             }
-            result.append(values[valueIndex])
+            let value = values[valueIndex]
+            guard !value.hasPrefix("--") && value != "-h" else {
+                usage("missing value for \(name) (got flag '\(value)')")
+            }
+            result.append(value)
             values.remove(at: valueIndex)
             values.remove(at: index)
         }
@@ -93,7 +107,7 @@ private struct Arguments {
 
     func ensureConsumed() {
         if !values.isEmpty {
-            usage()
+            usage("unexpected argument(s): \(values.joined(separator: " "))")
         }
     }
 }
@@ -132,8 +146,19 @@ private struct InputSourcePreferenceSnapshot {
     }
 }
 
+private func preferencesDirectoryOverride() -> URL? {
+    guard let override = ProcessInfo.processInfo.environment["KNOWTYPE_PREFERENCES_DIR"],
+          !override.isEmpty else {
+        return nil
+    }
+    return URL(fileURLWithPath: override, isDirectory: true)
+}
+
 private func userPreferencePlistURL(domain: String) -> URL {
-    URL(fileURLWithPath: NSHomeDirectory())
+    if let override = preferencesDirectoryOverride() {
+        return override.appendingPathComponent("\(domain).plist")
+    }
+    return URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Preferences")
         .appendingPathComponent("\(domain).plist")
 }
@@ -160,7 +185,9 @@ private func loadWritableUserPreferenceDictionary(
     domain: String,
     allowCreateIfMissing: Bool
 ) throws -> [String: Any] {
-    CFPreferencesAppSynchronize(domain as CFString)
+    if preferencesDirectoryOverride() == nil {
+        CFPreferencesAppSynchronize(domain as CFString)
+    }
     let url = userPreferencePlistURL(domain: domain)
     switch try KnowTypePreferencePlistSupport.loadDictionary(at: url) {
     case let .loaded(dictionary):
@@ -456,7 +483,14 @@ private func writeUserPreferenceDictionary(_ dictionary: [String: Any], domain: 
     try data.write(to: url, options: .atomic)
 }
 
-private func repairPreferenceArray(
+private struct PreferenceRepairFailure: Error {
+    var domain: String
+    var key: String?
+    var underlying: Error
+}
+
+private func stagePreferenceArrayRepair(
+    in dictionary: inout [String: Any],
     domain: String,
     key: String,
     bundleID: String,
@@ -466,19 +500,13 @@ private func repairPreferenceArray(
     addParent: Bool,
     activePlacement: ActivePreferencePlacement = .append,
     addActive: Bool
-) -> PreferenceRepairResult {
+) throws -> PreferenceRepairResult {
     let url = userPreferencePlistURL(domain: domain)
-    var dictionary: [String: Any]
     let current: [[String: Any]]
     do {
-        dictionary = try loadWritableUserPreferenceDictionary(
-            domain: domain,
-            allowCreateIfMissing: domain == "com.apple.inputsources"
-        )
         current = try KnowTypePreferencePlistSupport.arrayValue(in: dictionary, key: key, url: url)
     } catch {
-        fputs("Failed to repair \(domain) \(key): \(error.localizedDescription)\n", stderr)
-        exit(ExitCode.failure.rawValue)
+        throw PreferenceRepairFailure(domain: domain, key: key, underlying: error)
     }
 
     var repair = repairPreferenceEntries(
@@ -497,17 +525,23 @@ private func repairPreferenceArray(
        repair.entries.isEmpty,
        !current.isEmpty {
         let modeIDs = Set([modeID] + legacyModeIDs)
-        let liveSelected = CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? [[String: Any]] ?? []
+        let liveSelected: [[String: Any]] = preferencesDirectoryOverride() == nil
+            ? (CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? [[String: Any]] ?? [])
+            : []
         let history = (try? KnowTypePreferencePlistSupport.arrayValue(
             in: dictionary,
             key: "AppleInputSourceHistory",
             url: url
-        )) ?? (CFPreferencesCopyAppValue("AppleInputSourceHistory" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+        )) ?? (preferencesDirectoryOverride() == nil
+            ? (CFPreferencesCopyAppValue("AppleInputSourceHistory" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+            : [])
         let enabled = (try? KnowTypePreferencePlistSupport.arrayValue(
             in: dictionary,
             key: "AppleEnabledInputSources",
             url: url
-        )) ?? (CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+        )) ?? (preferencesDirectoryOverride() == nil
+            ? (CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, domain as CFString) as? [[String: Any]] ?? [])
+            : [])
         let safe = KnowTypePreferencePlistSupport.safeSelectedInputSources(
             currentEntries: current,
             liveSelectedEntries: liveSelected,
@@ -519,9 +553,11 @@ private func repairPreferenceArray(
             }
         )
         if safe.refusedEmpty {
-            let error = KnowTypePreferencePlistError.refusedEmptySelectedInputSources(path: url.path)
-            fputs("Failed to repair \(domain) \(key): \(error.localizedDescription)\n", stderr)
-            exit(ExitCode.failure.rawValue)
+            throw PreferenceRepairFailure(
+                domain: domain,
+                key: key,
+                underlying: KnowTypePreferencePlistError.refusedEmptySelectedInputSources(path: url.path)
+            )
         }
         repair = (
             entries: safe.entries,
@@ -533,13 +569,6 @@ private func repairPreferenceArray(
 
     if repair.changed {
         dictionary[key] = repair.entries
-        do {
-            try writeUserPreferenceDictionary(dictionary, domain: domain)
-            CFPreferencesAppSynchronize(domain as CFString)
-        } catch {
-            fputs("Failed to repair \(domain) \(key): \(error)\n", stderr)
-            exit(ExitCode.failure.rawValue)
-        }
     }
 
     return PreferenceRepairResult(
@@ -562,59 +591,116 @@ private func repairPreferences(
 ) {
     let addParentAnchor = addActive && modeID != bundleID
     let removeEnabledParentAnchor = removeParentAnchor && !addActive
-    var results = [
-        repairPreferenceArray(
-            domain: "com.apple.HIToolbox",
-            key: "AppleEnabledInputSources",
-            bundleID: bundleID,
-            modeID: modeID,
-            legacyModeIDs: legacyModeIDs,
-            removeParent: removeEnabledParentAnchor,
-            addParent: addParentAnchor,
-            addActive: addActive
-        ),
-        repairPreferenceArray(
-            domain: "com.apple.inputsources",
-            key: "AppleEnabledThirdPartyInputSources",
-            bundleID: bundleID,
-            modeID: modeID,
-            legacyModeIDs: legacyModeIDs,
-            removeParent: removeEnabledParentAnchor,
-            addParent: addParentAnchor,
-            addActive: addActive
-        )
-    ]
+    let hitoolboxDomain = "com.apple.HIToolbox"
+    let thirdPartyDomain = "com.apple.inputsources"
 
-    if includeHistory {
+    var hitoolboxDict: [String: Any]
+    var thirdPartyDict: [String: Any]
+    var results: [PreferenceRepairResult] = []
+    do {
+        do {
+            hitoolboxDict = try loadWritableUserPreferenceDictionary(
+                domain: hitoolboxDomain,
+                allowCreateIfMissing: false
+            )
+        } catch {
+            throw PreferenceRepairFailure(domain: hitoolboxDomain, key: nil, underlying: error)
+        }
+        do {
+            thirdPartyDict = try loadWritableUserPreferenceDictionary(
+                domain: thirdPartyDomain,
+                allowCreateIfMissing: true
+            )
+        } catch {
+            throw PreferenceRepairFailure(domain: thirdPartyDomain, key: nil, underlying: error)
+        }
+
         results.append(
-            repairPreferenceArray(
-                domain: "com.apple.HIToolbox",
-                key: "AppleInputSourceHistory",
+            try stagePreferenceArrayRepair(
+                in: &hitoolboxDict,
+                domain: hitoolboxDomain,
+                key: "AppleEnabledInputSources",
                 bundleID: bundleID,
                 modeID: modeID,
                 legacyModeIDs: legacyModeIDs,
-                removeParent: true,
-                addParent: false,
-                activePlacement: includeSelected ? .prepend : .afterFirstRetained,
+                removeParent: removeEnabledParentAnchor,
+                addParent: addParentAnchor,
                 addActive: addActive
             )
         )
+        results.append(
+            try stagePreferenceArrayRepair(
+                in: &thirdPartyDict,
+                domain: thirdPartyDomain,
+                key: "AppleEnabledThirdPartyInputSources",
+                bundleID: bundleID,
+                modeID: modeID,
+                legacyModeIDs: legacyModeIDs,
+                removeParent: removeEnabledParentAnchor,
+                addParent: addParentAnchor,
+                addActive: addActive
+            )
+        )
+
+        if includeHistory {
+            results.append(
+                try stagePreferenceArrayRepair(
+                    in: &hitoolboxDict,
+                    domain: hitoolboxDomain,
+                    key: "AppleInputSourceHistory",
+                    bundleID: bundleID,
+                    modeID: modeID,
+                    legacyModeIDs: legacyModeIDs,
+                    removeParent: true,
+                    addParent: false,
+                    activePlacement: includeSelected ? .prepend : .afterFirstRetained,
+                    addActive: addActive
+                )
+            )
+        }
+
+        if includeSelected {
+            results.append(
+                try stagePreferenceArrayRepair(
+                    in: &hitoolboxDict,
+                    domain: hitoolboxDomain,
+                    key: "AppleSelectedInputSources",
+                    bundleID: bundleID,
+                    modeID: modeID,
+                    legacyModeIDs: legacyModeIDs,
+                    removeParent: true,
+                    addParent: false,
+                    activePlacement: .prepend,
+                    addActive: addActive
+                )
+            )
+        }
+    } catch let failure as PreferenceRepairFailure {
+        let target = failure.key.map { "\(failure.domain) \($0)" } ?? failure.domain
+        fputs("Failed to repair \(target): \(failure.underlying.localizedDescription)\n", stderr)
+        exit(ExitCode.failure.rawValue)
+    } catch {
+        fputs("Failed to repair preferences: \(error.localizedDescription)\n", stderr)
+        exit(ExitCode.failure.rawValue)
     }
 
-    if includeSelected {
-        results.append(
-            repairPreferenceArray(
-                domain: "com.apple.HIToolbox",
-                key: "AppleSelectedInputSources",
-                bundleID: bundleID,
-                modeID: modeID,
-                legacyModeIDs: legacyModeIDs,
-                removeParent: true,
-                addParent: false,
-                activePlacement: .prepend,
-                addActive: addActive
-            )
-        )
+    let hitoolboxChanged = results.contains { $0.domain == hitoolboxDomain && $0.changed }
+    let thirdPartyChanged = results.contains { $0.domain == thirdPartyDomain && $0.changed }
+    let pendingWrites: [(String, [String: Any])] = [
+        hitoolboxChanged ? (hitoolboxDomain, hitoolboxDict) : nil,
+        thirdPartyChanged ? (thirdPartyDomain, thirdPartyDict) : nil
+    ].compactMap { $0 }
+
+    for (domain, dictionary) in pendingWrites {
+        do {
+            try writeUserPreferenceDictionary(dictionary, domain: domain)
+            if preferencesDirectoryOverride() == nil {
+                CFPreferencesAppSynchronize(domain as CFString)
+            }
+        } catch {
+            fputs("Failed to repair \(domain): \(error)\n", stderr)
+            exit(ExitCode.failure.rawValue)
+        }
     }
 
     for result in results {
@@ -630,9 +716,11 @@ private func repairPreferences(
     print("preference.repair.add.active=\(addActive)")
     print("preference.repair.add.parent.anchor=\(addParentAnchor)")
     print("preference.repair.remove.parent.anchor=\(removeEnabledParentAnchor)")
-    TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
-    if includeSelected {
-        TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
+    if preferencesDirectoryOverride() == nil {
+        TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
+        if includeSelected {
+            TISSupport.postNotification(kTISNotifySelectedKeyboardInputSourceChanged)
+        }
     }
 }
 
@@ -644,8 +732,8 @@ private func printStatus(parentID: String, modeID: String, legacyModeIDs: [Strin
     let rawModeSources = usesSingleInputSource ? rawParentSources : TISSupport.inputSources(id: modeID)
     let parentSources = TISSupport.deduplicatedDiagnosticSources(rawParentSources)
     let modeSources = usesSingleInputSource ? parentSources : TISSupport.deduplicatedDiagnosticSources(rawModeSources)
-    let parent = parentSources.first
-    let mode = modeSources.first
+    let parent = TISSupport.bestActivationTarget(rawParentSources)
+    let mode = TISSupport.bestSelectionTarget(rawModeSources)
     let activeModeCount = modeSources.count
     let legacySourcesByID = legacyModeIDs.map { ($0, TISSupport.deduplicatedDiagnosticSources(TISSupport.inputSources(id: $0))) }
     let userVisibleModeCount = TISSupport.visibleUserModeCount(
@@ -822,7 +910,7 @@ private func switchAway(
 ) {
     let beforeID = TISSupport.currentInputSourceID() ?? ""
     var selectStatus: OSStatus?
-    let fallbackSource = TISSupport.inputSource(id: fallbackID)
+    let fallbackSource = TISSupport.bestSelectionTarget(TISSupport.inputSources(id: fallbackID))
     if beforeID.hasPrefix(prefix), let fallback = fallbackSource {
         selectStatus = TISSelectInputSource(fallback)
         if selectStatus == noErr {
@@ -885,13 +973,16 @@ private func bootstrap(
     TISSupport.postNotification(kTISNotifyEnabledKeyboardInputSourcesChanged)
 
     var selectStatus = noErr
+    var selected = false
     if select {
-        selectStatus = selectMode(
+        let outcome = selectMode(
             parentID: parentID,
             modeID: modeID,
             requireSelected: requireSelected,
             exitOnFailure: false
         )
+        selectStatus = outcome.status
+        selected = outcome.selected
     }
 
     print("bootstrap.path=\(path)")
@@ -901,7 +992,7 @@ private func bootstrap(
     print("bootstrap.parent.enabled=\(parentEnabled)")
     print("bootstrap.mode.enabled=\(modeEnabled)")
     print("bootstrap.legacy.disabled=\(legacyDisabled)")
-    print("bootstrap.selected=\(select)")
+    print("bootstrap.selected=\(selected)")
     if !parentEnabled || !modeEnabled {
         exit(ExitCode.failure.rawValue)
     }
@@ -932,7 +1023,8 @@ private func disableLegacyModes(_ legacyModeIDs: [String]) -> Int {
 }
 
 private func purgeLegacy(path: String, parentID: String, modeID: String, legacyModeIDs: [String]) {
-    let disabled = disableLegacyModes(legacyModeIDs)
+    let filteredLegacyModeIDs = legacyModeIDs.filter { $0 != parentID && $0 != modeID }
+    let disabled = disableLegacyModes(filteredLegacyModeIDs)
     let unregistered = LSSupport.unregisterStaleLaunchServices(
         path: path,
         bundleID: parentID,
@@ -951,20 +1043,25 @@ private func register(path: String, parentID: String, modeID: String, select: Bo
 }
 
 @discardableResult
-private func selectMode(parentID: String, modeID: String, requireSelected: Bool, exitOnFailure: Bool = true) -> OSStatus {
+private func selectMode(
+    parentID: String,
+    modeID: String,
+    requireSelected: Bool,
+    exitOnFailure: Bool = true
+) -> (status: OSStatus, selected: Bool) {
     guard let parent = TISSupport.bestActivationTarget(TISSupport.inputSources(id: parentID)) else {
         fputs("KnowType input source was not found. Run ./scripts/install-inputmethod.sh first.\n", stderr)
         if exitOnFailure {
             exit(ExitCode.failure.rawValue)
         }
-        return OSStatus(paramErr)
+        return (OSStatus(paramErr), false)
     }
     guard let mode = TISSupport.bestSelectionTarget(TISSupport.inputSources(id: modeID)) else {
         fputs("KnowType active input source was not found. Run ./scripts/install-inputmethod.sh first.\n", stderr)
         if exitOnFailure {
             exit(ExitCode.failure.rawValue)
         }
-        return OSStatus(paramErr)
+        return (OSStatus(paramErr), false)
     }
 
     enableInputSource(parent, label: "parent")
@@ -982,41 +1079,164 @@ private func selectMode(parentID: String, modeID: String, requireSelected: Bool,
         if exitOnFailure {
             exit(ExitCode.failure.rawValue)
         }
-        return selectStatus
+        return (selectStatus, false)
     }
 
-    let deadline = Date().addingTimeInterval(2.0)
-    var currentID = TISSupport.currentInputSourceID()
-    while currentID != modeID && Date() < deadline {
-        Thread.sleep(forTimeInterval: 0.1)
-        currentID = TISSupport.currentInputSourceID()
-    }
+    let currentID = TISSupport.waitForCurrentInputSourceID(modeID, timeout: 2.0)
     print("select.current=\(currentID ?? "")")
 
     if currentID == modeID {
         print("Verified KnowType only in this helper-local TIS context: \(modeID)")
         print("The macOS menu bar or another app may still use a different input source.")
         print("Select KnowType in the target text app, then type a real probe before accepting manual typing.")
-    } else {
-        let observed = currentID ?? "<unavailable>"
-        fputs("Warning: this preflight TIS context is \(observed), not \(modeID). Activate the target text app, rerun this helper, then type a real probe in that app.\n", stderr)
-        if requireSelected {
-            if exitOnFailure {
-                exit(ExitCode.failure.rawValue)
-            }
-            return OSStatus(paramErr)
-        }
+        return (selectStatus, true)
     }
 
-    return selectStatus
+    let observed = currentID ?? "<unavailable>"
+    fputs("Warning: this preflight TIS context is \(observed), not \(modeID). Activate the target text app, rerun this helper, then type a real probe in that app.\n", stderr)
+    if requireSelected {
+        if exitOnFailure {
+            exit(ExitCode.failure.rawValue)
+        }
+        return (OSStatus(paramErr), false)
+    }
+
+    return (selectStatus, false)
+}
+
+private func isJSONBoolean(_ value: Any) -> Bool {
+    if type(of: value) == Bool.self {
+        return true
+    }
+    if let number = value as? NSNumber {
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+    return false
+}
+
+private func checkLegacyProviderStorage(path: String) -> Int32 {
+    guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
+        return 0
+    }
+    guard (attributes[.type] as? FileAttributeType) != .typeSymbolicLink
+        || FileManager.default.fileExists(atPath: path) else {
+        return 1
+    }
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let rawSchemaVersion = payload["schemaVersion"],
+          !isJSONBoolean(rawSchemaVersion),
+          let schemaNumber = rawSchemaVersion as? NSNumber,
+          !CFNumberIsFloatType(schemaNumber),
+          schemaNumber.intValue == 1,
+          let profiles = payload["profiles"] as? [Any] else {
+        return 1
+    }
+    let requiredStrings = ["id", "displayName", "kind", "baseURL", "model"]
+    let optionalStrings = ["secretName", "customBodyTemplate", "customResponsePath"]
+    let allowedKinds = Set([
+        "openai_chat", "openai_responses", "anthropic_messages",
+        "gemini_native", "ollama_native", "custom_http"
+    ])
+    for item in profiles {
+        guard let profile = item as? [String: Any] else { return 1 }
+        if requiredStrings.contains(where: { !(profile[$0] is String) }) { return 1 }
+        guard let kind = profile["kind"] as? String, allowedKinds.contains(kind) else { return 1 }
+        guard let rawTimeout = profile["timeoutSeconds"],
+              !isJSONBoolean(rawTimeout),
+              let timeoutNumber = rawTimeout as? NSNumber,
+              timeoutNumber.doubleValue.isFinite else { return 1 }
+        guard let rawHeaders = profile["headers"] as? [String: Any],
+              rawHeaders.values.allSatisfy({ $0 is String }) else { return 1 }
+        guard let rawDefault = profile["isDefault"], isJSONBoolean(rawDefault) else { return 1 }
+        for field in optionalStrings {
+            if let value = profile[field], !(value is NSNull), !(value is String) {
+                return 1
+            }
+        }
+    }
+    return 0
+}
+
+private func writeJSONObject(_ object: [String: Any], to path: String) -> Int32 {
+    do {
+        let url = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var data = try JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )
+        data.append(0x0A)
+        try data.write(to: url, options: .atomic)
+        return 0
+    } catch {
+        fputs("knowtype-inputsource-tool: failed to write JSON to \(path): \(error.localizedDescription)\n", stderr)
+        return ExitCode.failure.rawValue
+    }
+}
+
+private func writeInstallState(path: String) -> Int32 {
+    let env = ProcessInfo.processInfo.environment
+    func optional(_ key: String) -> Any {
+        if let value = env[key], !value.isEmpty {
+            return value
+        }
+        return NSNull()
+    }
+    guard let installedAt = env["KNOWTYPE_STATE_INSTALLED_AT"],
+          let source = env["KNOWTYPE_STATE_SOURCE"],
+          let bundlePath = env["KNOWTYPE_STATE_BUNDLE_PATH"] else {
+        fputs("knowtype-inputsource-tool: missing required KNOWTYPE_STATE_* environment variables\n", stderr)
+        return ExitCode.usage.rawValue
+    }
+    let payload: [String: Any] = [
+        "schemaVersion": 1,
+        "installedAt": installedAt,
+        "source": source,
+        "version": env["KNOWTYPE_STATE_VERSION"] ?? "",
+        "build": env["KNOWTYPE_STATE_BUILD"] ?? "",
+        "gitCommit": optional("KNOWTYPE_STATE_GIT_COMMIT"),
+        "gitTag": optional("KNOWTYPE_STATE_GIT_TAG"),
+        "bundlePath": bundlePath,
+        "previousBackupID": optional("KNOWTYPE_STATE_PREVIOUS_BACKUP_ID"),
+        "bundleIdentifier": env["KNOWTYPE_STATE_BUNDLE_ID"] ?? "",
+        "modeID": env["KNOWTYPE_STATE_MODE_ID"] ?? "",
+        "releaseManifestDigest": optional("KNOWTYPE_STATE_RELEASE_MANIFEST_DIGEST")
+    ]
+    return writeJSONObject(payload, to: path)
+}
+
+private func writeBackupManifest(path: String) -> Int32 {
+    let env = ProcessInfo.processInfo.environment
+    guard let backupID = env["KNOWTYPE_BACKUP_ID"],
+          let timestamp = env["KNOWTYPE_BACKUP_TIMESTAMP"] else {
+        fputs("knowtype-inputsource-tool: missing required KNOWTYPE_BACKUP_* environment variables\n", stderr)
+        return ExitCode.usage.rawValue
+    }
+    let payload: [String: Any] = [
+        "backupID": backupID,
+        "version": env["KNOWTYPE_BACKUP_VERSION"] ?? "",
+        "build": env["KNOWTYPE_BACKUP_BUILD"] ?? "",
+        "timestamp": timestamp,
+        "source": env["KNOWTYPE_BACKUP_SOURCE"] ?? "",
+        "bundleIdentifier": env["KNOWTYPE_BACKUP_BUNDLE_ID"] ?? "",
+        "appArchive": "KnowType.app.zip"
+    ]
+    return writeJSONObject(payload, to: path)
 }
 
 private var arguments = Arguments(values: Array(CommandLine.arguments.dropFirst()))
 guard !arguments.values.isEmpty else {
-    usage()
+    usage("missing command")
 }
 
 let command = arguments.values.removeFirst()
+if command == "-h" || command == "--help" {
+    usage(exitCode: .ok)
+}
 switch command {
 case "status":
     let parentID = arguments.option("--parent-id", default: defaultParentID) ?? defaultParentID
@@ -1071,8 +1291,8 @@ case "switch-away":
         legacyModeIDs: legacyModeIDs
     )
 case "register":
-    guard let path = arguments.option("--path") else {
-        usage()
+    guard let path = arguments.option("--path"), !path.isEmpty else {
+        usage("register requires --path")
     }
     let parentID = arguments.option("--parent-id", default: defaultParentID) ?? defaultParentID
     let modeID = arguments.option("--mode-id", default: defaultModeID) ?? defaultModeID
@@ -1080,14 +1300,17 @@ case "register":
     arguments.ensureConsumed()
     register(path: path, parentID: parentID, modeID: modeID, select: select)
 case "bootstrap":
-    guard let path = arguments.option("--path") else {
-        usage()
+    guard let path = arguments.option("--path"), !path.isEmpty else {
+        usage("bootstrap requires --path")
     }
     let parentID = arguments.option("--parent-id", default: defaultParentID) ?? defaultParentID
     let modeID = arguments.option("--mode-id", default: defaultModeID) ?? defaultModeID
     let legacyModeIDs = legacyModeIDs(from: &arguments)
     let select = arguments.flag("--select")
     let requireSelected = arguments.flag("--require-selected")
+    if requireSelected && !select {
+        usage("bootstrap --require-selected requires --select")
+    }
     arguments.ensureConsumed()
     bootstrap(
         path: path,
@@ -1098,8 +1321,8 @@ case "bootstrap":
         requireSelected: requireSelected
     )
 case "purge-legacy":
-    guard let path = arguments.option("--path") else {
-        usage()
+    guard let path = arguments.option("--path"), !path.isEmpty else {
+        usage("purge-legacy requires --path")
     }
     let parentID = arguments.option("--parent-id", default: defaultParentID) ?? defaultParentID
     let modeID = arguments.option("--mode-id", default: defaultModeID) ?? defaultModeID
@@ -1111,7 +1334,7 @@ case "select":
     let modeID = arguments.option("--mode-id", default: defaultModeID) ?? defaultModeID
     let requireSelected = arguments.flag("--require-selected")
     arguments.ensureConsumed()
-    selectMode(parentID: parentID, modeID: modeID, requireSelected: requireSelected)
+    _ = selectMode(parentID: parentID, modeID: modeID, requireSelected: requireSelected)
 case "migrate-provider-profiles":
     arguments.ensureConsumed()
     exit(ProviderProfileStorageCommand.migrate())
@@ -1121,10 +1344,28 @@ case "downgrade-provider-profiles":
 case "rollback-provider-profile-migration":
     guard let rawRevision = arguments.option("--expected-revision"),
           let revision = UInt64(rawRevision) else {
-        usage()
+        usage("rollback-provider-profile-migration requires a valid unsigned integer --expected-revision")
     }
     arguments.ensureConsumed()
     exit(ProviderProfileStorageCommand.rollback(expectedCanonicalRevision: revision))
+case "check-legacy-provider-storage":
+    guard let path = arguments.option("--path"), !path.isEmpty else {
+        usage("check-legacy-provider-storage requires --path")
+    }
+    arguments.ensureConsumed()
+    exit(checkLegacyProviderStorage(path: path))
+case "write-install-state":
+    guard let path = arguments.option("--path"), !path.isEmpty else {
+        usage("write-install-state requires --path")
+    }
+    arguments.ensureConsumed()
+    exit(writeInstallState(path: path))
+case "write-backup-manifest":
+    guard let path = arguments.option("--path"), !path.isEmpty else {
+        usage("write-backup-manifest requires --path")
+    }
+    arguments.ensureConsumed()
+    exit(writeBackupManifest(path: path))
 default:
-    usage()
+    usage("unknown command: \(command)")
 }

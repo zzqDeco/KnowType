@@ -81,22 +81,12 @@ public enum ProviderProfileStorageCommand {
             return "revision-overflow"
         case .lockFailed:
             return "lock-failed"
-        case .migrationRequired:
-            return "migration-required"
-        case .canonicalFileMissing:
-            return "canonical-missing"
-        case .legacyWriterDetected:
-            return "legacy-writer-detected"
-        case .legacyChangedDuringMigration:
-            return "legacy-changed"
         case .invalidMigrationCredentialReference:
             return "invalid-credential-reference"
         case .filePermissionUpdateFailed:
             return "permission-update-failed"
         case .migrationRollbackFailed:
             return "migration-rollback-failed"
-        case .metadataRollbackFailed:
-            return "metadata-rollback-failed"
         }
     }
 }

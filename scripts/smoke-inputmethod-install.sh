@@ -31,6 +31,27 @@ while (($# > 0)); do
   esac
 done
 
+SMOKE_TEMP_DIRS=()
+cleanup_smoke_temp_dirs() {
+  local exit_code=$?
+  set +e
+  local dir
+  for dir in ${SMOKE_TEMP_DIRS[@]+"${SMOKE_TEMP_DIRS[@]}"}; do
+    [[ -n "$dir" && -d "$dir" ]] && rm -rf "$dir"
+  done
+  exit "$exit_code"
+}
+trap cleanup_smoke_temp_dirs EXIT
+
+make_smoke_temp_dir() {
+  local prefix="$1"
+  local var_name="$2"
+  local dir
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/${prefix}.XXXXXX")"
+  SMOKE_TEMP_DIRS+=("$dir")
+  printf -v "$var_name" '%s' "$dir"
+}
+
 die() {
   echo "error: $*" >&2
   exit 1
@@ -191,7 +212,12 @@ EOF
 )"
 assert_equals "/Volumes/path:/KnowType.app (0x456)" "$ls_parsed" "lsregister awk parser scoping"
 
-legacy_validation_root="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-legacy-provider-validation.XXXXXX")"
+provider_tool_path="$(CONFIGURATION=debug knowtype_inputsource_tool "$ROOT_DIR" "$ROOT_DIR/scripts")"
+diagnostics_tool_path="$(CONFIGURATION=debug knowtype_diagnostics_tool "$ROOT_DIR" "$ROOT_DIR/scripts")"
+export KNOWTYPE_INPUTSOURCE_TOOL="$provider_tool_path"
+export KNOWTYPE_DIAGNOSTICS_TOOL="$diagnostics_tool_path"
+
+make_smoke_temp_dir "knowtype-legacy-provider-validation" legacy_validation_root
 printf '%s\n' '{"schemaVersion":1,"profiles":[]}' >"$legacy_validation_root/valid.json"
 printf '%s\n' '{"schemaVersion":2,"profiles":[]}' >"$legacy_validation_root/future.json"
 printf '%s\n' '{"schemaVersion":true,"profiles":[]}' >"$legacy_validation_root/bool.json"
@@ -230,7 +256,7 @@ if knowtype_provider_storage_is_pre_v2_compatible "$pre_v2_storage_root"; then
 fi
 rm -rf "$legacy_validation_root"
 
-manifest_smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-manifest-smoke.XXXXXX")"
+make_smoke_temp_dir "knowtype-manifest-smoke" manifest_smoke_root
 mkdir -p "$manifest_smoke_root/one" "$manifest_smoke_root/two"
 printf '{}\n' >"$manifest_smoke_root/one/release-manifest.json"
 printf '{}\n' >"$manifest_smoke_root/two/release-manifest.json"
@@ -301,7 +327,7 @@ assert_equals "2" \
 ) >/dev/null ||
   die "Rime runtime smoke failed"
 
-install_state_tmp="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-install-state-smoke.XXXXXX")"
+make_smoke_temp_dir "knowtype-install-state-smoke" install_state_tmp
 fake_input_dir="$install_state_tmp/Input Methods"
 fake_prefpane_dir="$install_state_tmp/PreferencePanes"
 fake_support_dir="$install_state_tmp/Application Support/KnowType"
@@ -310,10 +336,6 @@ cp -R "$bundle_path" "$fake_input_dir/KnowType.app"
 
 migration_support_dir="$install_state_tmp/provider-migration"
 mkdir -p "$migration_support_dir"
-provider_tool_path="$(CONFIGURATION=debug knowtype_inputsource_tool "$ROOT_DIR")"
-diagnostics_tool_path="$(CONFIGURATION=debug knowtype_diagnostics_tool "$ROOT_DIR" "$ROOT_DIR/scripts")"
-export KNOWTYPE_INPUTSOURCE_TOOL="$provider_tool_path"
-export KNOWTYPE_DIAGNOSTICS_TOOL="$diagnostics_tool_path"
 legacy_provider_fixture='{"schemaVersion":1,"profiles":[]}'
 printf '%s\n' "$legacy_provider_fixture" >"$migration_support_dir/providers.json"
 migration_output="$({
@@ -343,7 +365,7 @@ downgrade_output="$({
 })"
 assert_contains "$downgrade_output" "provider.storage.downgrade.status=downgraded" "provider downgrade CLI output"
 [[ ! -e "$migration_support_dir/providers.v2.json" ]] || die "provider downgrade left canonical metadata"
-"$KNOWTYPE_PYTHON3" - "$migration_support_dir/providers.json" <<'PY'
+python3 - "$migration_support_dir/providers.json" <<'PY'
 import json
 import pathlib
 import sys
@@ -375,6 +397,12 @@ assert_contains "$install_dry_run_output" "Install state: $fake_support_dir/inst
 assert_contains "$install_dry_run_output" "Backup root: $fake_support_dir/Backups" "install dry run output"
 assert_contains "$install_dry_run_output" "Would create install backup" "install dry run output"
 assert_contains "$install_dry_run_output" "migrate provider profiles to providers.v2.json" "install dry run output"
+
+# Leading-zero --keep-backups must be parsed as base-10, not octal.
+KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
+KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run --from-bundle "$bundle_path" --keep-backups 08 >/dev/null
 
 pre_v2_bundle_path="$install_state_tmp/KnowType-pre-v2.app"
 cp -R "$bundle_path" "$pre_v2_bundle_path"
@@ -427,6 +455,21 @@ release_zip_dry_run_output="$(
 assert_contains "$release_zip_dry_run_output" "Source mode: release-zip" "release zip install dry run output"
 assert_contains "$release_zip_dry_run_output" "Source release zip: $release_zip_path" "release zip install dry run output"
 assert_contains "$release_zip_dry_run_output" "Release commit: fixture-commit" "release zip install dry run output"
+
+# Tampered sibling .sha256 must fail before extracting the release zip.
+bad_zip_dir="$install_state_tmp/bad-release-zip"
+mkdir -p "$bad_zip_dir"
+printf 'not-even-a-zip\n' >"$bad_zip_dir/fake.zip"
+printf '0000000000000000000000000000000000000000000000000000000000000000  fake.zip\n' >"$bad_zip_dir/fake.zip.sha256"
+if bad_zip_output="$(
+  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
+  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+    bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run --from-release-zip "$bad_zip_dir/fake.zip" --no-backup 2>&1
+)"; then
+  die "release zip installer accepted a checksum-mismatched zip"
+fi
+assert_contains "$bad_zip_output" "checksum does not match" "pre-extraction release zip checksum check"
 
 dmg_payload_root="$install_state_tmp/dmg-payload"
 mkdir -p "$dmg_payload_root/Payload" "$dmg_payload_root/Resources"
@@ -484,6 +527,12 @@ knowtype_is_valid_backup_id "20260524T100000Z-0.2.0-123.ABCdef" ||
   die "expected safe backup ID to validate"
 if knowtype_is_valid_backup_id "../../outside"; then
   die "traversal backup ID unexpectedly validated"
+fi
+if knowtype_is_valid_backup_id $'20260524T100000Z-0.2.0-1\n'; then
+  die "newline backup ID unexpectedly validated"
+fi
+if knowtype_is_valid_backup_id "20260524T100000Z 0.2.0"; then
+  die "space backup ID unexpectedly validated"
 fi
 
 # Best-effort backup: broken-signature existing bundle warns and skips backup instead of blocking recovery.
@@ -652,7 +701,7 @@ uninstall_dry_run_output="$(
 assert_contains "$uninstall_dry_run_output" "Would create install backup" "uninstall dry run output"
 assert_contains "$uninstall_dry_run_output" "Would remove KnowType install state" "uninstall dry run output"
 assert_contains "$uninstall_dry_run_output" "Preserved KnowType install backups" "uninstall dry run output"
-assert_not_contains "$uninstall_dry_run_output" "Would prune old install backup" "uninstall dry run output"
+assert_contains "$uninstall_dry_run_output" "Would prune old install backup" "uninstall dry run output"
 uninstall_purge_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
   KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
@@ -733,10 +782,50 @@ if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   die "diagnose-inputmethod.sh --strict --json exited 0 when bundle was missing"
 fi
 
+# --json must reject --require-selected and --logs with exit code 2.
+set +e
+bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --json --require-selected >/dev/null 2>&1
+json_req_sel_rc=$?
+bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --json --logs >/dev/null 2>&1
+json_logs_rc=$?
+set -e
+assert_equals "2" "$json_req_sel_rc" "diagnose --json --require-selected exit code"
+assert_equals "2" "$json_logs_rc" "diagnose --json --logs exit code"
+
+# --strict --json must fail when KnowType_KnowTypeSettingsUI.bundle is missing or executable lacks +x.
+broken_diag_bundle="$install_state_tmp/BrokenDiag.app"
+cp -R "$fake_input_dir/KnowType.app" "$broken_diag_bundle"
+rm -rf "$broken_diag_bundle/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
+if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --strict --json --path "$broken_diag_bundle" >/dev/null 2>&1; then
+  die "diagnose-inputmethod.sh --strict --json exited 0 when SettingsUI bundle was missing"
+fi
+cp -R "$fake_input_dir/KnowType.app/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle" \
+  "$broken_diag_bundle/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
+chmod 0644 "$broken_diag_bundle/Contents/MacOS/KnowTypeInputMethodApp"
+if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  bash "$ROOT_DIR/scripts/diagnose-inputmethod.sh" --strict --json --path "$broken_diag_bundle" >/dev/null 2>&1; then
+  die "diagnose-inputmethod.sh --strict --json exited 0 when executable was not executable"
+fi
+
+# Verify knowtype_inputsource_tool auto-discovers Scripts/bin/knowtype-inputsource-tool when unset.
+auto_dmg_root="$install_state_tmp/auto-dmg"
+mkdir -p "$auto_dmg_root/Scripts/bin"
+cp "$provider_tool_path" "$auto_dmg_root/Scripts/bin/knowtype-inputsource-tool"
+discovered_tool="$(unset KNOWTYPE_INPUTSOURCE_TOOL; knowtype_inputsource_tool "$auto_dmg_root")"
+assert_equals "$auto_dmg_root/Scripts/bin/knowtype-inputsource-tool" "$discovered_tool" "auto-discovered DMG inputsource tool"
+
+# Verify install-state write/read works without python3 in PATH.
+no_py_state="$install_state_tmp/no-py-install-state.json"
+KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" \
+  knowtype_write_install_state "dmg-dev-preview" "$fake_input_dir/KnowType.app" "" "abc123" "v1.0.0" ""
+assert_equals "dmg-dev-preview" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "source")" "install-state source without python3"
+assert_equals "abc123" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "gitCommit")" "install-state gitCommit without python3"
+assert_equals "" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "previousBackupID")" "install-state null previousBackupID without python3"
+
 rm -rf "$install_state_tmp"
 
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-profile-smoke.XXXXXX")"
-trap 'rm -rf "$tmp_dir"' EXIT
+make_smoke_temp_dir "knowtype-profile-smoke" tmp_dir
 profile_path="$tmp_dir/KnowTypeLocalSystemPolicy.mobileconfig"
 profile_output="$(bash "$ROOT_DIR/scripts/create-local-system-policy-profile.sh" --path "$bundle_path" --output "$profile_path")"
 

@@ -186,6 +186,110 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         XCTAssertTrue(shellLines.contains { $0.hasPrefix("acceptedFeedback.historyReadError=") && $0 != "acceptedFeedback.historyReadError=" })
     }
 
+    func testCollectReportsCriticalBundleFailuresSanitizesShellSummaryAndValidatesTypes() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnostics-hardening-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
+        let backupsDir = support.appendingPathComponent("Backups", isDirectory: true)
+        let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+        try makeBundle(at: bundle, version: "", build: "")
+
+        // Non-executable binary, corrupt Info.plist, missing dylib, missing rime-data, missing SettingsUI bundle.
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: bundle.appendingPathComponent("Contents/MacOS/KnowTypeInputMethodApp").path
+        )
+        try Data("not-a-plist<<<".utf8).write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("Contents/Frameworks/librime.1.dylib"))
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("Contents/Resources/rime-data"))
+        try FileManager.default.removeItem(
+            at: bundle.appendingPathComponent("Contents/Resources/KnowType_KnowTypeSettingsUI.bundle")
+        )
+
+        // Numeric isDefault: 1 must NOT be treated as default; genuine true with newline in displayName gets sanitized.
+        try Data(
+            """
+            {"schemaVersion":2,"revision":1,"profiles":[
+              {"id":"num","displayName":"Numeric","kind":"openai_chat","baseURL":"https://example.com","model":"m","timeoutSeconds":20,"headers":{},"isDefault":1},
+              {"id":"real","displayName":"Line1\\nprovider.exists=no\\rLine2","kind":"openai_chat","baseURL":"https://example.com","model":"m","timeoutSeconds":20,"headers":{},"isDefault":true}
+            ]}
+            """.utf8
+        ).write(to: support.appendingPathComponent("providers.v2.json"))
+
+        // Symlink providers.json must be ignored (not treated as legacy-diverged).
+        let dummyLegacy = root.appendingPathComponent("external.json")
+        try Data(#"{"schemaVersion":1,"profiles":[]}"#.utf8).write(to: dummyLegacy)
+        try FileManager.default.createSymbolicLink(
+            at: support.appendingPathComponent("providers.json"),
+            withDestinationURL: dummyLegacy
+        )
+
+        // Valid backup with empty primary version/build/timestamp falls back to legacy keys;
+        // backup with spaces in ID and backup with symlink manifest.json are rejected.
+        let validID = "20260524T000000Z-0000-0.1.0-1"
+        let validDir = backupsDir.appendingPathComponent(validID, isDirectory: true)
+        try FileManager.default.createDirectory(at: validDir, withIntermediateDirectories: true)
+        try Data("zip".utf8).write(to: validDir.appendingPathComponent("KnowType.app.zip"))
+        try Data(
+            #"{"backupID":"\#(validID)","version":"","sourceVersion":"0.1.0","build":"","sourceBuild":"9","timestamp":"","createdAt":"2026-05-24T00:00:00Z"}"#.utf8
+        ).write(to: validDir.appendingPathComponent("manifest.json"))
+
+        let spaceID = "20260525T000000Z-0000-bad id"
+        let spaceDir = backupsDir.appendingPathComponent(spaceID, isDirectory: true)
+        try FileManager.default.createDirectory(at: spaceDir, withIntermediateDirectories: true)
+        try Data("zip".utf8).write(to: spaceDir.appendingPathComponent("KnowType.app.zip"))
+        try Data(#"{"backupID":"\#(spaceID)"}"#.utf8).write(to: spaceDir.appendingPathComponent("manifest.json"))
+
+        let symID = "20260526T000000Z-0000-0.2.0-1"
+        let symDir = backupsDir.appendingPathComponent(symID, isDirectory: true)
+        try FileManager.default.createDirectory(at: symDir, withIntermediateDirectories: true)
+        try Data("zip".utf8).write(to: symDir.appendingPathComponent("KnowType.app.zip"))
+        let symManifestTarget = root.appendingPathComponent("sym-manifest.json")
+        try Data(#"{"backupID":"\#(symID)"}"#.utf8).write(to: symManifestTarget)
+        try FileManager.default.createSymbolicLink(
+            at: symDir.appendingPathComponent("manifest.json"),
+            withDestinationURL: symManifestTarget
+        )
+
+        let snapshot = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            inputMethodBundleURL: bundle
+        )
+
+        XCTAssertFalse(snapshot.bundle.executableExists)
+        XCTAssertTrue(snapshot.failures.contains("executable_missing"))
+        XCTAssertTrue(snapshot.failures.contains("info_plist_invalid"))
+        XCTAssertTrue(snapshot.failures.contains("rime_dylib_missing"))
+        XCTAssertTrue(snapshot.failures.contains("rime_data_missing"))
+        XCTAssertTrue(snapshot.failures.contains("settings_ui_bundle_missing"))
+        XCTAssertEqual(snapshot.ai.storageState, .canonical)
+        XCTAssertEqual(snapshot.ai.defaultProfile?.displayName, "Line1\nprovider.exists=no\rLine2")
+        XCTAssertEqual(snapshot.backups.count, 1)
+        XCTAssertEqual(snapshot.backups.latest?.backupID, validID)
+        XCTAssertEqual(snapshot.backups.latest?.versionBuild, "0.1.0 (9)")
+        XCTAssertEqual(snapshot.backups.latest?.timestamp, "2026-05-24T00:00:00Z")
+
+        let shellLines = snapshot.shellSummaryLines()
+        for line in shellLines {
+            XCTAssertFalse(line.contains("\n"), line)
+            XCTAssertFalse(line.contains("\r"), line)
+        }
+        XCTAssertFalse(shellLines.contains("provider.exists=no"))
+        XCTAssertTrue(shellLines.contains("provider.exists=yes"))
+
+        // Empty version/build strings produce nil versionBuild, never " ()".
+        var emptyBundle = snapshot.bundle
+        emptyBundle.version = ""
+        emptyBundle.build = ""
+        XCTAssertNil(emptyBundle.versionBuild)
+    }
+
     private func makeBundle(at url: URL, version: String, build: String) throws {
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -200,7 +304,13 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
             at: contents.appendingPathComponent("Resources/rime-data", isDirectory: true),
             withIntermediateDirectories: true
         )
-        try Data().write(to: contents.appendingPathComponent("MacOS/KnowTypeInputMethodApp"))
+        try FileManager.default.createDirectory(
+            at: contents.appendingPathComponent("Resources/KnowType_KnowTypeSettingsUI.bundle", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let executableURL = contents.appendingPathComponent("MacOS/KnowTypeInputMethodApp")
+        try Data().write(to: executableURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executableURL.path)
         try Data().write(to: contents.appendingPathComponent("Frameworks/librime.1.dylib"))
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",

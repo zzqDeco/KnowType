@@ -13,9 +13,9 @@ macOS development artifacts.
   `InputMethod/zh-Hans.lproj/InfoPlist.strings`: localized input-source display
   metadata.
 
-The bundled clean-room seed lexicon is a SwiftPM target resource under
-`Sources/KnowTypeCore/Resources/TraditionalLexicon/seed.tsv`, not this top-level
-directory.
+Rime shared schemas and dictionaries are prepared outside git under
+`Vendor/Rime/share` via `scripts/prepare-rime-artifacts.sh` (the earlier
+clean-room `seed.tsv` lexicon has been retired).
 
 ## Rules
 

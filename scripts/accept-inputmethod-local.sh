@@ -116,7 +116,7 @@ write_report() {
 - [ ] \`./scripts/diagnose-inputmethod.sh --strict --logs --log-lookback $LOG_LOOKBACK --path "$BUNDLE_PATH"\` passed after install/profile setup.
 - [ ] Gatekeeper accepts the installed bundle.
 - [ ] Input menu visibly shows KnowType / 知键 in the target app.
-- [ ] \`./scripts/select-inputmethod.sh --require-selected --no-diagnose\` was run while the target text app was active.
+- [ ] \`./scripts/select-inputmethod.sh --path "$BUNDLE_PATH" --require-selected --no-diagnose\` was run while the target text app was active.
 
 ## Manual Typing Results
 
@@ -239,7 +239,7 @@ fi
 if (( RUN_SELECT == 1 )); then
   echo
   echo "Activate the target text app before using --select. This is a preflight only; manual typing remains required."
-  run_step "$ROOT_DIR/scripts/select-inputmethod.sh" --require-selected --no-diagnose
+  run_step "$ROOT_DIR/scripts/select-inputmethod.sh" --path "$BUNDLE_PATH" --require-selected --no-diagnose
 fi
 
 if (( WRITE_REPORT == 1 )); then

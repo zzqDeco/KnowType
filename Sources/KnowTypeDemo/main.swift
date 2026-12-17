@@ -13,8 +13,9 @@ struct KnowTypeDemo {
     static func main() async {
         do {
             let options = try parseOptions(CommandLine.arguments.dropFirst())
-            guard !options.rawInput.isEmpty else {
-                printUsage()
+            guard !options.rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                fputs("knowtype-demo: input must not be empty\n", stderr)
+                printUsage(to: stderr)
                 Foundation.exit(2)
             }
 
@@ -76,7 +77,7 @@ struct KnowTypeDemo {
             print("Result: \(describe(commit))")
         } catch {
             fputs("knowtype-demo: \(error)\n", stderr)
-            printUsage()
+            printUsage(to: stderr)
             Foundation.exit(2)
         }
     }
@@ -118,19 +119,38 @@ struct KnowTypeDemo {
             )
         }
 
-        var rime = RimeConversionEngine()
-        var committedPrefix = ""
-        for character in rawInput {
-            let text = String(character)
-            let key: ConversionEngineKey = (character == " " && rime.snapshot.hasComposition)
-                ? .space
-                : .text(text)
-            let result = rime.process(key)
-            if let commitText = result.commitText, !commitText.isEmpty {
-                committedPrefix += commitText
+        let environment = ProcessInfo.processInfo.environment
+        if var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) {
+            let needsUserSandbox = (environment["KNOWTYPE_RIME_USER_DATA_DIR"] ?? "").isEmpty
+            let needsLogSandbox = (environment["KNOWTYPE_RIME_LOG_DIR"] ?? "").isEmpty
+            var sandboxURL: URL?
+            if needsUserSandbox || needsLogSandbox {
+                let sandbox = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("knowtype-demo-rime-\(UUID().uuidString)", isDirectory: true)
+                if needsUserSandbox {
+                    configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
+                }
+                if needsLogSandbox {
+                    configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
+                }
+                sandboxURL = sandbox
             }
-            if rime.isNativeActive, !result.handled {
-                if rime.snapshot.hasComposition {
+            defer {
+                if let sandboxURL {
+                    try? FileManager.default.removeItem(at: sandboxURL)
+                }
+            }
+
+            var rimeResult: ([CorrectionCandidate], String)?
+            do {
+                var rime = RimeConversionEngine(configuration: configuration)
+                var committedPrefix = ""
+                var usedNative = false
+
+                func flushActiveComposition() {
+                    guard rime.snapshot.hasComposition else {
+                        return
+                    }
                     let flushed = rime.process(.commitComposition)
                     if let flushedCommit = flushed.commitText, !flushedCommit.isEmpty {
                         committedPrefix += flushedCommit
@@ -142,39 +162,68 @@ struct KnowTypeDemo {
                         rime.reset()
                     }
                 }
-                committedPrefix += text
-            }
-        }
-        if rime.isNativeActive {
-            let candidates = rime.snapshot.candidates.map { candidate in
-                CorrectionCandidate(
-                    text: committedPrefix + candidate.text,
-                    source: candidate.source,
-                    confidence: candidate.confidence,
-                    correctionLevel: .contextual,
-                    rawRange: TextRange(start: 0, length: rawInput.count)
-                )
-            }
-            if !candidates.isEmpty {
-                return (candidates, "rime")
-            }
-            let trailingComposition = !rime.snapshot.preedit.isEmpty
-                ? rime.snapshot.preedit
-                : rime.snapshot.rawInput
-            let combined = committedPrefix + trailingComposition
-            if !combined.isEmpty {
-                return (
-                    [
+
+                for character in rawInput {
+                    let text = String(character)
+                    if !character.isASCII {
+                        if rime.isNativeActive {
+                            usedNative = true
+                            flushActiveComposition()
+                        }
+                        committedPrefix += text
+                        continue
+                    }
+                    let key: ConversionEngineKey = (character == " " && rime.snapshot.hasComposition)
+                        ? .space
+                        : .text(text)
+                    let result = rime.process(key)
+                    if rime.isNativeActive {
+                        usedNative = true
+                    }
+                    if let commitText = result.commitText, !commitText.isEmpty {
+                        committedPrefix += commitText
+                    }
+                    if rime.isNativeActive, !result.handled {
+                        flushActiveComposition()
+                        committedPrefix += text
+                    }
+                }
+                if rime.isNativeActive || usedNative {
+                    let candidates = rime.snapshot.candidates.map { candidate in
                         CorrectionCandidate(
-                            text: combined,
-                            source: rime.snapshot.engineName,
-                            confidence: 1.0,
+                            text: committedPrefix + candidate.text,
+                            source: candidate.source,
+                            confidence: candidate.confidence,
                             correctionLevel: .contextual,
                             rawRange: TextRange(start: 0, length: rawInput.count)
                         )
-                    ],
-                    "rime"
-                )
+                    }
+                    if !candidates.isEmpty {
+                        rimeResult = (candidates, "rime")
+                    } else {
+                        let trailingComposition = !rime.snapshot.preedit.isEmpty
+                            ? rime.snapshot.preedit
+                            : rime.snapshot.rawInput
+                        let combined = committedPrefix + trailingComposition
+                        if !combined.isEmpty {
+                            rimeResult = (
+                                [
+                                    CorrectionCandidate(
+                                        text: combined,
+                                        source: rime.snapshot.engineName,
+                                        confidence: 1.0,
+                                        correctionLevel: .contextual,
+                                        rawRange: TextRange(start: 0, length: rawInput.count)
+                                    )
+                                ],
+                                "rime"
+                            )
+                        }
+                    }
+                }
+            }
+            if let rimeResult {
+                return rimeResult
             }
         }
 
@@ -239,7 +288,8 @@ struct KnowTypeDemo {
             return .tab
         default:
             if value.lowercased().hasPrefix("option"),
-               let number = Int(value.dropFirst("option".count)) {
+               let number = Int(value.dropFirst("option".count)),
+               number > 0 {
                 return .optionNumber(number)
             }
             return nil
@@ -281,16 +331,20 @@ struct KnowTypeDemo {
         }
     }
 
-    private static func printUsage() {
-        print("""
-        Usage:
-          knowtype-demo [--locale zh-CN|en-US|mixed] [--action space|tab|optionN] [--] <raw input>
+    private static func printUsage(to stream: UnsafeMutablePointer<FILE> = stdout) {
+        fputs(
+            """
+            Usage:
+              knowtype-demo [--locale zh-CN|en-US|mixed] [--action space|tab|optionN] [--] <raw input>
 
-        Examples:
-          swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
-          swift run knowtype-demo --locale mixed --action space nihao
-          swift run knowtype-demo --locale en-US --action tab "I think this approach"
-        """)
+            Examples:
+              swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
+              swift run knowtype-demo --locale mixed --action space nihao
+              swift run knowtype-demo --locale en-US --action tab "I think this approach"
+
+            """,
+            stream
+        )
     }
 }
 

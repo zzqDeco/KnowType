@@ -30,15 +30,11 @@ The MVP is accepted when these flows pass through package-level tests and then t
 
 ## Automated Scenarios
 
-- Chinese typo correction: `wo jue de zhege fagnan -> 我觉得这个方案`
-- Mixed technical input: `zhege api latnecy youdian gao -> 这个 API latency 有点高`
-- English correction: `I thikn this approch -> I think this approach`
-- Level 0 path input: `/Users/zq/project/KnowType` is not rewritten
-- Locked prefixes are not rewritten by any input action
+- Rime pinyin conversion and candidate paging work via bundled `librime` and `rime-pinyin-simp` (when `Vendor/Rime` is prepared).
+- Level 0 path input: `/Users/zq/project/KnowType` is not rewritten.
+- Locked prefixes are not rewritten by any input action.
 - Candidate panel rendering keeps raw input, locked prefix, and continuation as separate semantic rows while presenting a flat native-style list.
 - Candidate panel shortcuts match commit behavior: `⇥` for the first continuation and `⌥2` for the second continuation.
-- Runtime lexicon directory loading can add user-owned JSON/TSV entries without changing Swift source.
-- Settings lexicon status reports the local lexicon directory, loaded entries, and diagnostics.
 - Provider profiles round-trip without API key values.
 - Provider resolution pulls secrets through `SecretStore`.
 
@@ -66,7 +62,7 @@ successful script run as proof of target-app typing behavior.
   - Code-like snippets containing braces, semicolons, or `=>` are treated as Level 0.
 - Terminal:
   - Type `/Users/zq/project/KnowType`, `~/project`, or a command-like line.
-  - Input stays Level 0, does not request cloud suggestions, and commits unchanged.
+  - Input stays Level 0 correction-protected and commits unchanged (cloud continuation is hard-blocked only for high-confidence secrets).
 - WeChat:
   - Type normal chat text and verify the candidate window remains visible and usable in the chat input field.
   - `Space`, `Tab`, and `Option+1` do not conflict with the host app in the tested field.
@@ -107,11 +103,9 @@ successful script run as proof of target-app typing behavior.
   - Local correction still returns a prefix candidate.
   - Continuation rows may be absent; KnowType must not show mock AI continuation text as if it came from the configured provider.
   - Typing and prefix commit remain available.
-- Level 0 protected input still produces no continuation candidates.
-- Level 0 no-cloud:
-  - URLs, emails, paths, command-like input, code-like snippets, Terminal, iTerm, and Xcode contexts must use the no-provider pipeline.
-  - No HTTP request is made for Level 0 input.
-  - The commit result preserves the original protected text.
+- Level 0 correction protection & secret-only cloud gate:
+  - URLs, emails, paths, command-like input, code-like snippets, and Terminal/iTerm/Xcode contexts are protected from rewrite (Level 0) and excluded from local accepted-learning/lexical logs where applicable.
+  - Cloud continuation is hard-blocked only when high-confidence secret-like content is detected (`TextProtection.containsSecretLikeContent`); no HTTP request is made when a secret is present, and the commit result preserves the original text.
 
 ## Release Notes Boundary
 
@@ -122,7 +116,7 @@ MVP release notes may claim:
 - Custom candidate panel model and renderer contract.
 - Runtime provider profile resolution and adapter factory.
 - Keychain-backed API key storage for macOS.
-- Level 0 privacy path for protected text and terminal contexts.
+- Level 0 local no-rewrite protection and secret-only cloud continuation gate.
 
 MVP release notes must not claim:
 

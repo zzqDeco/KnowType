@@ -38,8 +38,8 @@
   `providers.json` tombstone.
 - If `providers.v2.json` is deleted to reset configuration (even if a legacy
   tombstone `providers.json` remains from an older install), `loadProfiles()`
-  treats it cleanly as an empty `ProviderProfilesFile()` instead of throwing
-  `.canonicalFileMissing`.
+  treats it cleanly as an empty `ProviderProfilesFile()` instead of failing
+  closed.
 - Forward-only legacy upgrade: when `providers.v2.json` does not exist and a
   valid v1 `providers.json` exists, `loadProfiles()` transparently reads the v1
   payload without mutating disk. The first save (`transactProfiles`) or explicit
@@ -47,10 +47,12 @@
   (`0600`), writes `providers.v2.json` (`0600`), and removes `providers.json`.
 - `backupCorruptFileAndReset(to:minimumRevision:timestamp:)` supports UI
   recovery from corrupt configuration files by best-effort extracting any
-  `"revision"` integer from the corrupt bytes, computing a strictly monotonic
-  reset revision `max(max(extractedRevision, minimumRevision) + 1, timeFloor)`
-  (guarded against `UInt64.max` overflow), moving the unreadable file to
-  `<filename>.corrupt.<timestamp>.bak` (`0600`), writing default profiles, and
+  `"revision"` integer below `UInt64.max` from the corrupt bytes (ignoring
+  `UInt64.max` hints so corrupt input cannot block reset), computing a strictly
+  monotonic reset revision `max(max(extractedRevision, minimumRevision) + 1, timeFloor)`
+  (guarded against `UInt64.max` overflow on `minimumRevision`), moving the
+  unreadable file to `<filename>.corrupt.<timestamp>.bak` (best-effort `0600`
+  via `O_NOFOLLOW` + `fchmod`, skipping symlinks), writing default profiles, and
   posting the new revision signal so running IMK hosts never ignore the reset.
 - `rollbackLegacyMigration` and `downgradeCanonicalProfilesForLegacyRuntime`
   remain available for `ProviderProfileStorageCommand` and install/rollback

@@ -70,10 +70,23 @@ done
 while [[ "$VENDOR_DIR" != "/" && "$VENDOR_DIR" == */ ]]; do
   VENDOR_DIR="${VENDOR_DIR%/}"
 done
+if [[ -z "$VENDOR_DIR" || "$VENDOR_DIR" == "/" ]]; then
+  echo "error: --vendor-dir / KNOWTYPE_RIME_VENDOR_DIR must not be empty or '/'" >&2
+  exit 2
+fi
 
 die() {
   echo "error: $*" >&2
   exit 1
+}
+
+sha256_matches() {
+  local expected="$1"
+  local file="$2"
+  [[ -f "$file" ]] || return 1
+  local actual
+  actual="$(shasum -a 256 "$file" | awk '{ print $1 }')"
+  [[ "$actual" == "$expected" ]]
 }
 
 verify_sha256() {
@@ -82,6 +95,32 @@ verify_sha256() {
   local actual
   actual="$(shasum -a 256 "$file" | awk '{ print $1 }')"
   [[ "$actual" == "$expected" ]] || die "checksum mismatch for $(basename "$file"): expected $expected got $actual"
+}
+
+download_verified_archive() {
+  local url="$1"
+  local dest="$2"
+  local expected="$3"
+  if sha256_matches "$expected" "$dest"; then
+    return 0
+  fi
+  if [[ -f "$dest" ]]; then
+    echo "warning: cached $(basename "$dest") failed SHA-256; re-downloading" >&2
+    rm -f -- "$dest"
+  fi
+  local part="${dest}.part.$$"
+  rm -f -- "$part"
+  if ! curl --fail --location --output "$part" "$url"; then
+    rm -f -- "$part"
+    die "failed to download $url"
+  fi
+  if ! sha256_matches "$expected" "$part"; then
+    local actual
+    actual="$(shasum -a 256 "$part" | awk '{ print $1 }')"
+    rm -f -- "$part"
+    die "checksum mismatch for $(basename "$dest"): expected $expected got $actual"
+  fi
+  mv -f "$part" "$dest"
 }
 
 canonical_recipe_package() {
@@ -170,6 +209,9 @@ install_unpinned_recipes_with_plum() {
   git -C "$plum_dir" checkout --detach --force FETCH_HEAD
   git -C "$plum_dir" reset --hard FETCH_HEAD
   git -C "$plum_dir" clean -fdx
+  local actual_plum_ref
+  actual_plum_ref="$(git -C "$plum_dir" rev-parse HEAD)"
+  [[ "$actual_plum_ref" == "$RIME_PLUM_REF" ]] || die "plum resolved to $actual_plum_ref, expected $RIME_PLUM_REF"
   rime_dir="$output_dir" bash "$plum_dir/rime-install" "$@"
 }
 
@@ -213,20 +255,15 @@ rime_url="https://github.com/rime/librime/releases/download/${RIME_VERSION}/${ri
 rime_deps_url="https://github.com/rime/librime/releases/download/${RIME_VERSION}/${rime_deps_archive}"
 
 mkdir -p "$DOWNLOAD_DIR"
-if [[ ! -f "$DOWNLOAD_DIR/$rime_archive" ]]; then
-  curl --fail --location --output "$DOWNLOAD_DIR/$rime_archive" "$rime_url"
-fi
-if [[ ! -f "$DOWNLOAD_DIR/$rime_deps_archive" ]]; then
-  curl --fail --location --output "$DOWNLOAD_DIR/$rime_deps_archive" "$rime_deps_url"
-fi
-
-verify_sha256 "$RIME_ARCHIVE_SHA256" "$DOWNLOAD_DIR/$rime_archive"
-verify_sha256 "$RIME_DEPS_ARCHIVE_SHA256" "$DOWNLOAD_DIR/$rime_deps_archive"
+download_verified_archive "$rime_url" "$DOWNLOAD_DIR/$rime_archive" "$RIME_ARCHIVE_SHA256"
+download_verified_archive "$rime_deps_url" "$DOWNLOAD_DIR/$rime_deps_archive" "$RIME_DEPS_ARCHIVE_SHA256"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/knowtype-rime.XXXXXX")"
 swap_stage_dir=""
 backup_vendor_dir=""
 cleanup_prepare_rime() {
+  local exit_code=$?
+  set +e
   rm -rf "$tmp_dir"
   if [[ -n "$swap_stage_dir" && ( -e "$swap_stage_dir" || -L "$swap_stage_dir" ) ]]; then
     rm -rf "$swap_stage_dir"
@@ -234,7 +271,7 @@ cleanup_prepare_rime() {
   if [[ -n "$backup_vendor_dir" && ( -e "$backup_vendor_dir" || -L "$backup_vendor_dir" ) ]]; then
     rm -rf "$backup_vendor_dir"
   fi
-  return 0
+  exit "$exit_code"
 }
 trap cleanup_prepare_rime EXIT
 mkdir -p "$tmp_dir/deps"
@@ -288,9 +325,14 @@ if [[ -e "$VENDOR_DIR" || -L "$VENDOR_DIR" ]]; then
   mv "$VENDOR_DIR" "$backup_vendor_dir"
 fi
 if ! mv "$swap_stage_dir" "$VENDOR_DIR"; then
-  if [[ -n "$backup_vendor_dir" && -e "$backup_vendor_dir" && ! -e "$VENDOR_DIR" ]]; then
-    mv "$backup_vendor_dir" "$VENDOR_DIR" 2>/dev/null || true
-    backup_vendor_dir=""
+  if [[ -n "$backup_vendor_dir" && ( -e "$backup_vendor_dir" || -L "$backup_vendor_dir" ) && ! -e "$VENDOR_DIR" && ! -L "$VENDOR_DIR" ]]; then
+    if mv "$backup_vendor_dir" "$VENDOR_DIR" 2>/dev/null; then
+      backup_vendor_dir=""
+    else
+      preserved_backup="$backup_vendor_dir"
+      backup_vendor_dir=""
+      die "failed to install staged Rime vendor directory to $VENDOR_DIR and failed to restore previous directory; preserved at: $preserved_backup"
+    fi
   fi
   die "failed to install staged Rime vendor directory to $VENDOR_DIR"
 fi

@@ -23,8 +23,10 @@ Installs the locally built KnowType input method bundle into
   require the source-tree `Resources/InputMethod/Info.plist`; source version
   lookup is limited to local-build mode.
 - Release archive provenance is accepted only when the extracted archive has a
-  single unambiguous `release-manifest.json`; older archives may still use one
-  sibling manifest beside the zip.
+  single unambiguous `release-manifest.json`; older archives may still use a
+  sibling `release-manifest-zip.json` or `release-manifest.json` beside the zip.
+  Any present sibling `<zip>.sha256` file is verified **before** running
+  `ditto -x -k`, and manifest `artifacts.checksum` names must be strict basenames.
 - Source artifacts are built and validated (`prepare_source_artifacts`) **before**
   quiescing (`quiesce_before_replace`) so compile or incoming-bundle validation
   failures never tear down the running input method.
@@ -78,8 +80,8 @@ Installs the locally built KnowType input method bundle into
   downgrades the latest provider state. The shell never restores provider files
   from an earlier snapshot, so a late legacy writer cannot be overwritten. If
   compatibility cannot be proven, the installer keeps the new app rather than
-  pairing a pre-v2 binary with an incompatible tombstone. Revision conflicts or
-  competing legacy writes fail closed and remain intact.
+  pairing a pre-v2 binary with incompatible v2 metadata. Revision conflicts or
+  competing writes fail closed and remain intact.
 - `--force-stop-host` is an explicit development escape hatch. The default path
   never sends `KILL`; if `TERM` does not quiesce the host, the install fails
   with instructions instead of risking an unplanned process kill.
@@ -94,10 +96,8 @@ Installs the locally built KnowType input method bundle into
   installed bundle's main IMK executable directly.
   These default install steps return before the app run loop starts and do not
   select KnowType.
-- After the post-registration `cfprefsd` and menu-agent refresh, it runs one
-  final scoped preference repair and restarts only the menu agents. This keeps
-  HIToolbox enabled rows from being overwritten by stale `cfprefsd` cache after
-  a pre-install disable.
+- After `bootstrap`, it runs one scoped `repair-preferences` call and then
+  restarts `cfprefsd`, `TextInputMenuAgent`, and `TextInputSwitcher`.
 - The switch-away helper also removes KnowType from HIToolbox
   `AppleSelectedInputSources`; otherwise macOS can relaunch the host from stale
   selected preferences even when the live current source is ABC.
@@ -126,17 +126,20 @@ Installs the locally built KnowType input method bundle into
   and `.Hans`; history repair keeps `.Hans` available without moving it ahead of
   the retained current source. The install path does not pass
   `--include-selected`, so it does not rewrite the user's selected input source.
-- Apart from the explicit provider storage migration/tombstone, the install step
+- Apart from the explicit provider storage migration, the install step
   must not initialize Rime user data, AI learning/profile files, `ENV.md`,
-  `CORRECTION.md`, or `~/.knowtype`. A genuinely new provider store receives
-  only a legacy-path tombstone; canonical defaults remain lazily persisted by
+  `CORRECTION.md`, or `~/.knowtype`. A genuinely new install writes no
+  `providers.json` tombstone; canonical defaults remain lazily persisted by
   Settings. Real typing after the user manually selects KnowType may initialize
   Rime as normal product use.
-- Postflight uses `diagnose-inputmethod.sh --json` as a static install snapshot
-  check. Full `--strict` diagnostics remain explicit because TIS diagnostics may
-  cause macOS to prelaunch the IMK host on some systems. A JSON diagnostic that
-  exits successfully but reports a non-empty top-level `failures` array is still
-  treated as a postflight warning.
+- Runtime JSON state writes (`install-state.json`, backup `manifest.json`) and
+  legacy provider compatibility checks run through `knowtype-inputsource-tool`,
+  and scalar reads use `/usr/bin/plutil`, so DMG installs never depend on
+  `/usr/bin/python3` / Xcode Command Line Tools.
+- Postflight runs `diagnose-inputmethod.sh --strict --json --path "$TARGET_PATH"`
+  as a static install snapshot check (treating a non-zero exit as a postflight
+  warning). Full text `--strict` diagnostics remain explicit because TIS
+  diagnostics may cause macOS to prelaunch the IMK host on some systems.
 - Runtime cold-start boundaries are the primary protection: if macOS does
   prelaunch the host during TIS or LaunchServices work, the controller and
   Rime/provider/learning stores must remain read-only until real input or an

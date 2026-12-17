@@ -1,6 +1,9 @@
 import Foundation
 import KnowTypeCore
 import KnowTypeProviders
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
 
 public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     public struct InstallStateRecord: Codable, Equatable, Sendable {
@@ -31,10 +34,12 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         public var plistError: String?
 
         public var versionBuild: String? {
-            guard let version, let build else {
-                return version ?? build
+            let resolvedVersion = version?.isEmpty == false ? version : nil
+            let resolvedBuild = build?.isEmpty == false ? build : nil
+            guard let resolvedVersion, let resolvedBuild else {
+                return resolvedVersion ?? resolvedBuild
             }
-            return "\(version) (\(build))"
+            return "\(resolvedVersion) (\(resolvedBuild))"
         }
     }
 
@@ -104,10 +109,12 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         public var appArchive: String?
 
         public var versionBuild: String? {
-            guard let version, let build else {
-                return version ?? build
+            let resolvedVersion = version?.isEmpty == false ? version : nil
+            let resolvedBuild = build?.isEmpty == false ? build : nil
+            guard let resolvedVersion, let resolvedBuild else {
+                return resolvedVersion ?? resolvedBuild
             }
-            return "\(version) (\(build))"
+            return "\(resolvedVersion) (\(resolvedBuild))"
         }
     }
 
@@ -191,6 +198,25 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         if !bundle.executableExists {
             failures.append("executable_missing")
         }
+        let infoPlistURL = bundleURL.appendingPathComponent("Contents/Info.plist", isDirectory: false)
+        if !isRegularFile(at: infoPlistURL, fileManager: fileManager) {
+            failures.append("info_plist_missing")
+        } else if bundle.plistError != nil {
+            failures.append("info_plist_invalid")
+        }
+        if !rime.dylibExists {
+            failures.append("rime_dylib_missing")
+        }
+        if !rime.dataExists {
+            failures.append("rime_data_missing")
+        }
+        let settingsUIBundleURL = bundleURL.appendingPathComponent(
+            "Contents/Resources/KnowType_KnowTypeSettingsUI.bundle",
+            isDirectory: true
+        )
+        if !isDirectory(at: settingsUIBundleURL, fileManager: fileManager) {
+            failures.append("settings_ui_bundle_missing")
+        }
         if installState == nil {
             warnings.append("install_state_missing")
         } else if let bundleVersion = bundle.version,
@@ -245,40 +271,44 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         let invalidLearningLines = warningCount(prefix: "invalid_history_lines:", in: learning.warnings)
         let invalidFeedbackLines = warningCount(prefix: "invalid_feedback_history_lines:", in: learning.warnings)
 
+        func summaryLine(_ key: String, _ value: String) -> String {
+            "\(key)=\(Self.sanitizeShellSummaryValue(value))"
+        }
+
         return [
-            "provider.storageState=\(ai.storageState.rawValue)",
-            "provider.path=\(ai.path)",
-            "provider.exists=\(ai.exists ? "yes" : "no")",
-            "provider.defaultSummary=\(ai.defaultProfile?.formattedSummary ?? "")",
-            "rime.dylibExists=\(rime.dylibExists ? "yes" : "no")",
-            "rime.dataExists=\(rime.dataExists ? "yes" : "no")",
-            "rime.userDataPath=\(rime.userDataPath)",
-            "rime.userDataExists=\(rime.userDataExists ? "yes" : "no")",
-            "backups.count=\(backups.count)",
-            "backups.latestID=\(backups.latest?.backupID ?? "")",
-            "backups.latestVersion=\(backups.latest?.version ?? "")",
-            "backups.latestBuild=\(backups.latest?.build ?? "")",
-            "acceptedLearning.records=\(learning.history.recordCount)",
-            "acceptedLearning.historyReadable=\(learning.history.readError == nil ? "yes" : "no")",
-            "acceptedLearning.historyReadError=\(learning.history.readError ?? "")",
-            "acceptedLearning.historyHash=\(learningHistoryHash)",
-            "acceptedLearning.summaryExists=\(learning.summary.exists ? "yes" : "no")",
-            "acceptedLearning.summaryCurrent=\(learning.summary.isCurrentWithHistory ? "yes" : "no")",
-            "acceptedLearning.termCount=\(learning.summary.termCount)",
-            "acceptedLearning.recentCommitCount=\(learning.summary.recentCommitCount)",
-            "acceptedLearning.lexicalInjected=\(learning.lexicalProfile.containsAcceptedAISummary ? "yes" : "no")",
-            "acceptedLearning.mirrorExists=\(learning.mirror.exists ? "yes" : "no")",
-            "acceptedLearning.invalidLines=\(invalidLearningLines)",
-            "acceptedFeedback.records=\(feedback.history.recordCount)",
-            "acceptedFeedback.historyReadable=\(feedback.history.readError == nil ? "yes" : "no")",
-            "acceptedFeedback.historyReadError=\(feedback.history.readError ?? "")",
-            "acceptedFeedback.historyHash=\(feedbackHistoryHash)",
-            "acceptedFeedback.summaryExists=\(feedback.summary.exists ? "yes" : "no")",
-            "acceptedFeedback.summaryCurrent=\(feedback.summary.isCurrentWithHistory ? "yes" : "no")",
-            "acceptedFeedback.strongCount=\(feedback.summary.strongCount)",
-            "acceptedFeedback.avoidTermCount=\(feedback.summary.avoidTermCount)",
-            "acceptedFeedback.mirrorExists=\(feedback.mirror.exists ? "yes" : "no")",
-            "acceptedFeedback.invalidLines=\(invalidFeedbackLines)"
+            summaryLine("provider.storageState", ai.storageState.rawValue),
+            summaryLine("provider.path", ai.path),
+            summaryLine("provider.exists", ai.exists ? "yes" : "no"),
+            summaryLine("provider.defaultSummary", ai.defaultProfile?.formattedSummary ?? ""),
+            summaryLine("rime.dylibExists", rime.dylibExists ? "yes" : "no"),
+            summaryLine("rime.dataExists", rime.dataExists ? "yes" : "no"),
+            summaryLine("rime.userDataPath", rime.userDataPath),
+            summaryLine("rime.userDataExists", rime.userDataExists ? "yes" : "no"),
+            summaryLine("backups.count", "\(backups.count)"),
+            summaryLine("backups.latestID", backups.latest?.backupID ?? ""),
+            summaryLine("backups.latestVersion", backups.latest?.version ?? ""),
+            summaryLine("backups.latestBuild", backups.latest?.build ?? ""),
+            summaryLine("acceptedLearning.records", "\(learning.history.recordCount)"),
+            summaryLine("acceptedLearning.historyReadable", learning.history.readError == nil ? "yes" : "no"),
+            summaryLine("acceptedLearning.historyReadError", learning.history.readError ?? ""),
+            summaryLine("acceptedLearning.historyHash", learningHistoryHash),
+            summaryLine("acceptedLearning.summaryExists", learning.summary.exists ? "yes" : "no"),
+            summaryLine("acceptedLearning.summaryCurrent", learning.summary.isCurrentWithHistory ? "yes" : "no"),
+            summaryLine("acceptedLearning.termCount", "\(learning.summary.termCount)"),
+            summaryLine("acceptedLearning.recentCommitCount", "\(learning.summary.recentCommitCount)"),
+            summaryLine("acceptedLearning.lexicalInjected", learning.lexicalProfile.containsAcceptedAISummary ? "yes" : "no"),
+            summaryLine("acceptedLearning.mirrorExists", learning.mirror.exists ? "yes" : "no"),
+            summaryLine("acceptedLearning.invalidLines", "\(invalidLearningLines)"),
+            summaryLine("acceptedFeedback.records", "\(feedback.history.recordCount)"),
+            summaryLine("acceptedFeedback.historyReadable", feedback.history.readError == nil ? "yes" : "no"),
+            summaryLine("acceptedFeedback.historyReadError", feedback.history.readError ?? ""),
+            summaryLine("acceptedFeedback.historyHash", feedbackHistoryHash),
+            summaryLine("acceptedFeedback.summaryExists", feedback.summary.exists ? "yes" : "no"),
+            summaryLine("acceptedFeedback.summaryCurrent", feedback.summary.isCurrentWithHistory ? "yes" : "no"),
+            summaryLine("acceptedFeedback.strongCount", "\(feedback.summary.strongCount)"),
+            summaryLine("acceptedFeedback.avoidTermCount", "\(feedback.summary.avoidTermCount)"),
+            summaryLine("acceptedFeedback.mirrorExists", feedback.mirror.exists ? "yes" : "no"),
+            summaryLine("acceptedFeedback.invalidLines", "\(invalidFeedbackLines)")
         ]
     }
 
@@ -300,6 +330,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
                     version = plist["CFBundleShortVersionString"] as? String
                     build = plist["CFBundleVersion"] as? String
                     bundleIdentifier = plist["CFBundleIdentifier"] as? String
+                } else {
+                    plistError = "NonDictionaryRoot"
                 }
             } catch {
                 plistError = String(describing: type(of: error))
@@ -312,7 +344,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             version: version,
             build: build,
             bundleIdentifier: bundleIdentifier,
-            executableExists: isRegularFile(at: executableURL, fileManager: fileManager),
+            executableExists: isRegularFile(at: executableURL, fileManager: fileManager)
+                && fileManager.isExecutableFile(atPath: executableURL.path),
             plistError: plistError
         )
     }
@@ -343,14 +376,16 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         let canonicalURL = supportURL.appendingPathComponent(FileProviderProfileStore.canonicalFilename, isDirectory: false)
         let legacyURL = supportURL.appendingPathComponent(FileProviderProfileStore.legacyFilename, isDirectory: false)
 
-        let legacyObject: [String: Any]? = (try? Data(contentsOf: legacyURL)).flatMap {
-            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
-        }
+        let legacyExists = entryKind(at: legacyURL, fileManager: fileManager) == .regularFile
+        let legacyObject: [String: Any]? = legacyExists
+            ? (try? Data(contentsOf: legacyURL)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            : nil
         let legacyIsTombstone = legacyObject?["schemaVersion"] as? String
             == FileProviderProfileStore.legacyTombstoneSchemaVersion
             && legacyObject?["canonicalFile"] as? String
             == FileProviderProfileStore.canonicalFilename
-        let legacyExists = isRegularFile(at: legacyURL, fileManager: fileManager)
         let legacyIsConfiguration = legacyExists && !legacyIsTombstone
         let canonicalExists = isRegularFile(at: canonicalURL, fileManager: fileManager)
 
@@ -385,8 +420,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         }
         for item in profiles {
             guard let profile = item as? [String: Any],
-                  let isDefault = profile["isDefault"] as? Bool,
-                  isDefault else {
+                  let rawDefault = profile["isDefault"],
+                  jsonBooleanValue(rawDefault) == true else {
                 continue
             }
             return DefaultProviderSummary(
@@ -412,12 +447,13 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         var records: [BackupRecord] = []
         for dir in sortedDirs {
             guard entryKind(at: dir, fileManager: fileManager) == .directory,
-                  dir.lastPathComponent.range(of: #"^\d{8}T\d{6}Z-\d{4}-"#, options: .regularExpression) != nil,
+                  dir.lastPathComponent.range(of: #"^\d{8}T\d{6}Z-\d{4}-[A-Za-z0-9._+-]+\z"#, options: .regularExpression) != nil,
                   hasValidBackupAppArtifact(in: dir, fileManager: fileManager) else {
                 continue
             }
             let manifestURL = dir.appendingPathComponent("manifest.json", isDirectory: false)
-            guard let data = try? Data(contentsOf: manifestURL),
+            guard entryKind(at: manifestURL, fileManager: fileManager) == .regularFile,
+                  let data = try? Data(contentsOf: manifestURL),
                   let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   manifest["backupID"] as? String == dir.lastPathComponent else {
                 continue
@@ -425,9 +461,9 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             records.append(
                 BackupRecord(
                     backupID: dir.lastPathComponent,
-                    timestamp: (manifest["timestamp"] as? String) ?? (manifest["createdAt"] as? String),
-                    version: (manifest["version"] as? String) ?? (manifest["sourceVersion"] as? String),
-                    build: (manifest["build"] as? String) ?? (manifest["sourceBuild"] as? String),
+                    timestamp: nonEmpty(manifest["timestamp"] as? String) ?? nonEmpty(manifest["createdAt"] as? String),
+                    version: nonEmpty(manifest["version"] as? String) ?? nonEmpty(manifest["sourceVersion"] as? String),
+                    build: nonEmpty(manifest["build"] as? String) ?? nonEmpty(manifest["sourceBuild"] as? String),
                     source: manifest["source"] as? String,
                     appArchive: manifest["appArchive"] as? String
                 )
@@ -481,16 +517,45 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     }
 
     private static func fileStatus(at url: URL, fileManager: FileManager) -> FileStatus {
-        guard isRegularFile(at: url, fileManager: fileManager) else {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              (attributes[.type] as? FileAttributeType) == .typeRegular else {
             return FileStatus(path: url.path, exists: false, mtime: nil, mtimeISO8601: nil)
         }
-        let date = (try? fileManager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        let date = attributes[.modificationDate] as? Date
         return FileStatus(
             path: url.path,
             exists: true,
             mtime: date?.timeIntervalSince1970,
             mtimeISO8601: date.map { ISO8601DateFormatter().string(from: $0) }
         )
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    private static func sanitizeShellSummaryValue(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private static func jsonBooleanValue(_ value: Any) -> Bool? {
+        if let bool = value as? Bool, type(of: value) == Bool.self {
+            return bool
+        }
+        if let number = value as? NSNumber {
+            #if canImport(CoreFoundation)
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue
+            }
+            #endif
+        }
+        return nil
     }
 
     private static func isRegularFile(at url: URL, fileManager: FileManager) -> Bool {

@@ -149,10 +149,16 @@ public extension ProviderProfileStore {
         _ mutation: (ProviderProfilesFile) throws -> ProviderProfilesFile,
         onCommitFailure: () -> Void
     ) throws -> ProviderProfilesFile {
+        var enteredMutation = false
         do {
-            return try transactProfiles(expectedRevision: expectedRevision, mutation)
+            return try transactProfiles(expectedRevision: expectedRevision) { current in
+                enteredMutation = true
+                return try mutation(current)
+            }
         } catch {
-            onCommitFailure()
+            if enteredMutation {
+                onCommitFailure()
+            }
             throw error
         }
     }
@@ -174,14 +180,9 @@ public enum ProviderProfileStoreError: Error, Equatable, LocalizedError {
     case revisionConflict(expected: UInt64, actual: UInt64)
     case revisionOverflow
     case lockFailed(path: String, code: Int32)
-    case migrationRequired(path: String)
-    case canonicalFileMissing(path: String)
-    case legacyWriterDetected(path: String)
-    case legacyChangedDuringMigration(path: String)
     case invalidMigrationCredentialReference
     case filePermissionUpdateFailed(path: String, code: Int32)
     case migrationRollbackFailed
-    case metadataRollbackFailed
 
     public var errorDescription: String? {
         switch self {
@@ -193,22 +194,12 @@ public enum ProviderProfileStoreError: Error, Equatable, LocalizedError {
             return "Provider profile revision cannot be incremented"
         case .lockFailed(let path, let code):
             return "Could not lock provider profiles at \(path) (errno \(code))"
-        case .migrationRequired(let path):
-            return "Legacy provider profiles require migration before they can be changed: \(path)"
-        case .canonicalFileMissing(let path):
-            return "Canonical provider profiles are missing after migration: \(path)"
-        case .legacyWriterDetected(let path):
-            return "A legacy settings process changed provider profiles after migration: \(path)"
-        case .legacyChangedDuringMigration(let path):
-            return "Legacy provider profiles changed during migration: \(path)"
         case .invalidMigrationCredentialReference:
             return "Provider profile migration generated an invalid credential reference"
         case .filePermissionUpdateFailed(let path, let code):
             return "Could not restrict provider profile file permissions at \(path) (errno \(code))"
         case .migrationRollbackFailed:
             return "Provider profile migration failed and metadata rollback could not be completed"
-        case .metadataRollbackFailed:
-            return "Provider profile metadata update failed and the previous canonical file could not be restored"
         }
     }
 }
@@ -394,7 +385,6 @@ public struct FileProviderProfileStore: ProviderProfileStore {
     public static let canonicalFilename = "providers.v2.json"
     public static let legacyFilename = "providers.json"
     public static let legacySnapshotFilename = "providers.legacy.json"
-    public static let legacyConflictFilenamePrefix = "providers.legacy-conflict."
     public static let legacyTombstoneSchemaVersion = "migrated-to-providers.v2.json"
 
     public let fileURL: URL
@@ -868,7 +858,8 @@ public struct FileProviderProfileStore: ProviderProfileStore {
         for match in regex.matches(in: text, range: fullRange) {
             guard match.numberOfRanges > 1,
                   let valueRange = Range(match.range(at: 1), in: text),
-                  let parsed = UInt64(text[valueRange]) else {
+                  let parsed = UInt64(text[valueRange]),
+                  parsed < UInt64.max else {
                 continue
             }
             if parsed > highest {
@@ -910,14 +901,17 @@ public struct FileProviderProfileStore: ProviderProfileStore {
             )
         }
         try FileManager.default.moveItem(at: sourceURL, to: candidate)
-        try restrictFilePermissions(candidate)
+        restrictFilePermissionsBestEffort(candidate)
         return candidate
     }
 
-    private static func restrictFilePermissions(_ url: URL) throws {
-        guard chmod(url.path, S_IRUSR | S_IWUSR) == 0 else {
-            throw ProviderProfileStoreError.filePermissionUpdateFailed(path: url.path, code: errno)
+    private static func restrictFilePermissionsBestEffort(_ url: URL) {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            return
         }
+        defer { _ = close(descriptor) }
+        _ = fchmod(descriptor, S_IRUSR | S_IWUSR)
     }
 
     private static func writeTempRestrictedFile(
@@ -977,6 +971,9 @@ public struct FileProviderProfileStore: ProviderProfileStore {
                         continue
                     }
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                if result == 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
                 }
                 written += result
             }

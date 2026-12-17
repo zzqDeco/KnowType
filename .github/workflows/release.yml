@@ -54,15 +54,22 @@ jobs:
             exit 1
           fi
 
-          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "error: release tag $tag already exists and must never be rewritten" >&2
-            exit 1
-          fi
+          check_absent() {
+            local endpoint="$1"
+            local exists_msg="$2"
+            local out
+            if out="$(gh api -i "$endpoint" 2>&1)"; then
+              echo "error: $exists_msg" >&2
+              exit 1
+            fi
+            if ! grep -Eq '^HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$out"; then
+              echo "error: unexpected GitHub API response checking $endpoint: $out" >&2
+              exit 1
+            fi
+          }
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "error: release $tag already exists" >&2
-            exit 1
-          fi
+          check_absent "repos/$GH_REPO/git/ref/tags/$tag" "release tag $tag already exists and must never be rewritten"
+          check_absent "repos/$GH_REPO/releases/tags/$tag" "release $tag already exists"
 
           python3 - "$version" <<'PY'
           import plistlib
@@ -91,6 +98,9 @@ jobs:
     name: Build release artifacts
     needs: validate
     runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -110,13 +120,15 @@ jobs:
       - name: Package release assets
         env:
           KNOWTYPE_RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
+          set -euo pipefail
           CODESIGN_IDENTITY=- ./scripts/package-release.sh \
-            --version "${{ needs.validate.outputs.version }}" \
+            --version "$VERSION" \
             --build "$GITHUB_RUN_NUMBER" \
             --configuration release
           CODESIGN_IDENTITY=- ./scripts/package-dmg.sh \
-            --version "${{ needs.validate.outputs.version }}" \
+            --version "$VERSION" \
             --build "$GITHUB_RUN_NUMBER" \
             --configuration release
       - name: Upload release assets
@@ -129,7 +141,8 @@ jobs:
             dist/release/KnowType-v${{ needs.validate.outputs.version }}-macos-dev-preview.dmg.sha256
             dist/release/KnowType-v${{ needs.validate.outputs.version }}-macos-local-mvp.zip
             dist/release/KnowType-v${{ needs.validate.outputs.version }}-macos-local-mvp.zip.sha256
-            dist/release/release-manifest.json
+            dist/release/release-manifest-dmg.json
+            dist/release/release-manifest-zip.json
 
   publish:
     name: Publish GitHub Release
@@ -161,15 +174,22 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "error: release $TAG already exists" >&2
-            exit 1
-          fi
+          check_absent() {
+            local endpoint="$1"
+            local exists_msg="$2"
+            local out
+            if out="$(gh api -i "$endpoint" 2>&1)"; then
+              echo "error: $exists_msg" >&2
+              exit 1
+            fi
+            if ! grep -Eq '^HTTP/[0-9.]+ 404([[:space:]]|$)' <<<"$out"; then
+              echo "error: unexpected GitHub API response checking $endpoint: $out" >&2
+              exit 1
+            fi
+          }
 
-          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "error: release tag $TAG already exists and must never be rewritten" >&2
-            exit 1
-          fi
+          check_absent "repos/$GH_REPO/releases/tags/$TAG" "release $TAG already exists"
+          check_absent "repos/$GH_REPO/git/ref/tags/$TAG" "release tag $TAG already exists and must never be rewritten"
 
           tag_object_sha="$(gh api --method POST "repos/$GH_REPO/git/tags" \
             -f "tag=$TAG" \
@@ -199,14 +219,15 @@ jobs:
 
           Developer/debug assets:
           - KnowType-v${VERSION}-macos-local-mvp.zip
-          - SHA256 checksum files and release-manifest.json
+          - SHA256 checksum files, release-manifest-dmg.json, and release-manifest-zip.json
           EOF
           gh release create "$TAG" \
             "release-assets/KnowType-v${VERSION}-macos-dev-preview.dmg" \
             "release-assets/KnowType-v${VERSION}-macos-dev-preview.dmg.sha256" \
             "release-assets/KnowType-v${VERSION}-macos-local-mvp.zip" \
             "release-assets/KnowType-v${VERSION}-macos-local-mvp.zip.sha256" \
-            "release-assets/release-manifest.json" \
+            "release-assets/release-manifest-dmg.json" \
+            "release-assets/release-manifest-zip.json" \
             --verify-tag \
             --title "KnowType ${TAG} Developer Preview" \
             --prerelease \

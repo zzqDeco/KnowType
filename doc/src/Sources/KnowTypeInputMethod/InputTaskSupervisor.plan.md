@@ -9,7 +9,7 @@ Current behavior:
   kind
 - records cancellation counts for latency/debug diagnostics
 - supervises only task kinds that still exist in the IMK product path, such as
-  runtime lexicon reload and candidate-panel render work delegated by the panel
+  candidate-panel render and delayed re-anchor work delegated by the panel
   publication runtime
 - defines `InputLatencyTracer`, which delegates to `InputDebugDiagnostics` and
   emits stage timing when `KNOWTYPE_INPUT_LATENCY_DEBUG=1` exceeds the budget or

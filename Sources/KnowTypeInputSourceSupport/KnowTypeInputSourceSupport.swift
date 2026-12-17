@@ -80,7 +80,7 @@ public enum KnowTypeLaunchServicesSupport {
         if fileManager.fileExists(atPath: expanded, isDirectory: &isDirectory) {
             return URL(fileURLWithPath: expanded).resolvingSymlinksInPath().path
         }
-        return expanded
+        return URL(fileURLWithPath: expanded).standardizedFileURL.path
     }
 
     public static func parseLaunchServicesPaths(bundleID: String, dump: String) -> [String] {
@@ -171,6 +171,7 @@ public enum KnowTypeLaunchServicesSupport {
 
         let canonicalTarget = canonicalBundlePath(path, fileManager: fileManager)
         var unregistered = 0
+        var needsGC = false
         for candidate in launchServicesPaths(
             bundleID: bundleID,
             lsregisterPath: lsregisterPath,
@@ -186,10 +187,13 @@ public enum KnowTypeLaunchServicesSupport {
             if result.status == 0 {
                 unregistered += 1
             } else if !fileManager.fileExists(atPath: unregisterPath) {
-                _ = runner(lsregisterPath, ["-gc"])
+                needsGC = true
             } else {
                 warning("Warning: lsregister -u failed for \(unregisterPath)")
             }
+        }
+        if needsGC {
+            _ = runner(lsregisterPath, ["-gc"])
         }
         return unregistered
     }
@@ -231,6 +235,7 @@ public struct KnowTypeInputSourceProperties: Equatable, Sendable {
 
 public enum KnowTypeTISSupport {
     public static func stringProperty(_ source: TISInputSource?, _ key: CFString) -> String? {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard let source, let raw = TISGetInputSourceProperty(source, key) else {
             return nil
         }
@@ -238,6 +243,7 @@ public enum KnowTypeTISSupport {
     }
 
     public static func boolProperty(_ source: TISInputSource?, _ key: CFString) -> Bool {
+        dispatchPrecondition(condition: .onQueue(.main))
         guard let source, let raw = TISGetInputSourceProperty(source, key) else {
             return false
         }
@@ -277,11 +283,13 @@ public enum KnowTypeTISSupport {
     }
 
     public static func inputSources(id: String) -> [TISInputSource] {
+        dispatchPrecondition(condition: .onQueue(.main))
         let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
         return TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] ?? []
     }
 
     public static func inputSources(bundleID: String) -> [TISInputSource] {
+        dispatchPrecondition(condition: .onQueue(.main))
         let filter = [kTISPropertyBundleID as String: bundleID] as CFDictionary
         return TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] ?? []
     }
@@ -291,7 +299,8 @@ public enum KnowTypeTISSupport {
     }
 
     public static func currentInputSourceID() -> String? {
-        stringProperty(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), kTISPropertyInputSourceID)
+        dispatchPrecondition(condition: .onQueue(.main))
+        return stringProperty(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), kTISPropertyInputSourceID)
     }
 
     public static func postNotification(_ name: CFString) {
@@ -465,8 +474,8 @@ public enum KnowTypeTISSupport {
         timeout: TimeInterval,
         pollInterval: TimeInterval = 0.25
     ) -> TISInputSource? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
+        while ProcessInfo.processInfo.systemUptime < deadline {
             if let source = inputSource(id: id) {
                 return source
             }
@@ -480,9 +489,9 @@ public enum KnowTypeTISSupport {
         timeout: TimeInterval,
         pollInterval: TimeInterval = 0.1
     ) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
         var currentID = currentInputSourceID()
-        while currentID != id && Date() < deadline {
+        while currentID != id && ProcessInfo.processInfo.systemUptime < deadline {
             Thread.sleep(forTimeInterval: pollInterval)
             currentID = currentInputSourceID()
         }

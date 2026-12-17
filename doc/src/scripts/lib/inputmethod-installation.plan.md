@@ -6,7 +6,9 @@ bundle.
 
 It owns path discovery for `~/Library/Input Methods/KnowType.app`, shared
 running-process helpers (`knowtype_input_method_host_is_running`,
-`knowtype_stop_input_method_host`, `knowtype_settings_host_pids`), LaunchServices
+`knowtype_stop_input_method_host`, `knowtype_settings_host_pids`, matching the
+current user's executable path via `ps -xo pid=,comm=` without matching command
+arguments), LaunchServices
 registration parsing/cleanup (`knowtype_parse_launchservices_paths_for_identity`
 matching Swift's `KnowTypeLaunchServicesSupport`, resetting on `--------` and
 non-bundle headers while ignoring `canonical id:`), duplicate local KnowType

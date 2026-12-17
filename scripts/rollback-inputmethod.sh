@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$ROOT_DIR/scripts/lib/inputsource-ids.sh"
-source "$ROOT_DIR/scripts/lib/inputsource-tool.sh"
-source "$ROOT_DIR/scripts/lib/inputmethod-installation.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPTS_DIR="$SCRIPT_DIR"
+source "$SCRIPTS_DIR/lib/inputsource-ids.sh"
+source "$SCRIPTS_DIR/lib/inputsource-tool.sh"
+source "$SCRIPTS_DIR/lib/inputmethod-installation.sh"
 
 DRY_RUN=0
 LIST_BACKUPS=0
@@ -20,7 +22,7 @@ Restores a previously backed up KnowType.app.
 Rollback preserves user data. Before publishing a pre-v2 app, it converts the
 current provider profile metadata to the legacy numeric schema without changing
 profiles or Keychain secrets. It does not modify Rime userdb, ENV.md,
-CORRECTION.md, LEXICAL_PROFILE.md, or lexicons.
+CORRECTION.md, or LEXICAL_PROFILE.md.
 
 Options:
   --list             List available backups.
@@ -85,16 +87,18 @@ ensure_provider_profile_tool() {
     provider_profile_tool="$inputsource_tool"
   fi
   if [[ -z "$provider_profile_tool" ]]; then
-    provider_profile_tool="$(knowtype_inputsource_tool "$ROOT_DIR")" || return 1
+    provider_profile_tool="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR")" || return 1
   fi
   [[ -x "$provider_profile_tool" ]]
 }
 
 cleanup_restore_staging() {
+  local exit_code=$?
+  set +e
   [[ -n "$restore_app_staging_dir" && -d "$restore_app_staging_dir" ]] && rm -rf "$restore_app_staging_dir"
   [[ -n "$current_app_staging_dir" && -d "$current_app_staging_dir" ]] && rm -rf "$current_app_staging_dir"
   [[ -n "$backup_materialized_dir" && -d "$backup_materialized_dir" ]] && rm -rf "$backup_materialized_dir"
-  return 0
+  exit "$exit_code"
 }
 
 trap cleanup_restore_staging EXIT
@@ -135,8 +139,33 @@ stop_provider_profile_writer_hosts() {
   return 1
 }
 
+run_provider_storage_downgrade() {
+  local provider_tool="$1"
+  local output=""
+  local status=""
+  if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
+    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
+    echo "error: provider storage downgrade failed; refusing to publish an incompatible pre-v2 app" >&2
+    return 1
+  fi
+  [[ -n "$output" ]] && printf '%s\n' "$output"
+  status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
+  case "$status" in
+    downgraded)
+      provider_storage_downgraded=1
+      ;;
+    already_legacy|unmanaged)
+      ;;
+    *)
+      echo "error: provider storage downgrade returned an unknown status" >&2
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 prepare_provider_storage_for_restored_app() {
-  local restored_generation current_generation provider_tool output status
+  local restored_generation current_generation
   restored_generation="$(provider_storage_generation_for_bundle "$backup_materialized_dir/KnowType.app" || true)"
   stop_provider_profile_writer_hosts
   if [[ "$restored_generation" =~ ^[0-9]+$ ]] && (( restored_generation >= 2 )); then
@@ -149,34 +178,22 @@ prepare_provider_storage_for_restored_app() {
       echo "error: provider profile helper is unavailable for storage downgrade" >&2
       return 1
     fi
-    provider_tool="$provider_profile_tool"
-    output=""
-    if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
-      [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-      echo "error: provider storage downgrade failed; refusing to publish an incompatible pre-v2 app" >&2
-      return 1
-    fi
-    [[ -n "$output" ]] && printf '%s\n' "$output"
-    status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
-    case "$status" in
-      downgraded)
-        provider_storage_downgraded=1
-        ;;
-      already_legacy|unmanaged)
-        ;;
-      *)
-        echo "error: provider storage downgrade returned an unknown status" >&2
-        return 1
-        ;;
-    esac
+    run_provider_storage_downgrade "$provider_profile_tool"
+    return $?
+  fi
+
+  if knowtype_provider_storage_is_pre_v2_compatible; then
     return 0
   fi
 
-  if ! knowtype_provider_storage_is_pre_v2_compatible; then
-    echo "error: current app cannot downgrade the provider tombstone for this pre-v2 backup" >&2
-    echo "Reinstall the current KnowType build, then retry rollback." >&2
-    return 1
+  if ensure_provider_profile_tool; then
+    run_provider_storage_downgrade "$provider_profile_tool"
+    return $?
   fi
+
+  echo "error: provider storage cannot be downgraded for this pre-v2 backup because the helper is unavailable" >&2
+  echo "Reinstall the current KnowType build, then retry rollback." >&2
+  return 1
 }
 
 migrate_provider_storage_for_restored_app() {
@@ -330,7 +347,7 @@ append_restored_legacy_mode_id() {
   restored_legacy_mode_ids+=("$candidate")
 }
 append_restored_legacy_mode_id "$KNOWTYPE_ACTIVE_INPUT_MODE_ID"
-for legacy_id in "${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"; do
+for legacy_id in ${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]+"${KNOWTYPE_LEGACY_INPUT_MODE_IDS[@]}"}; do
   append_restored_legacy_mode_id "$legacy_id"
 done
 restored_legacy_args=()
@@ -360,7 +377,7 @@ if (( DRY_RUN == 1 )); then
 fi
 
 inputsource_tool=""
-if inputsource_tool="$(knowtype_inputsource_tool "$ROOT_DIR" 2>/dev/null)"; then
+if inputsource_tool="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR" 2>/dev/null)"; then
   provider_profile_tool="$inputsource_tool"
   switch_args=(
     switch-away
@@ -394,14 +411,15 @@ cp -R "$backup_materialized_dir/KnowType.app" "$restore_app_staging_dir/KnowType
 
 knowtype_validate_inputmethod_bundle_for_install "$restore_app_staging_dir/KnowType.app" 1
 
+if [[ -e "$target_path" || -L "$target_path" ]] &&
+   ! knowtype_is_safe_local_inputmethod_bundle_path "$target_path"; then
+  echo "error: refusing to replace a foreign or unsafe current input-method bundle" >&2
+  exit 1
+fi
+
 prepare_provider_storage_for_restored_app
 
 if [[ -e "$target_path" || -L "$target_path" ]]; then
-  if ! knowtype_is_safe_local_inputmethod_bundle_path "$target_path"; then
-    reapply_provider_migration_after_abandoned_rollback || true
-    echo "error: refusing to replace a foreign or unsafe current input-method bundle" >&2
-    exit 1
-  fi
   current_app_staging_dir="$(mktemp -d "$target_dir/.KnowType.rollback.current.XXXXXX")"
   if ! mv "$target_path" "$current_app_staging_dir/KnowType.app"; then
     reapply_provider_migration_after_abandoned_rollback || true
@@ -410,8 +428,13 @@ if [[ -e "$target_path" || -L "$target_path" ]]; then
   fi
 fi
 if ! mv "$restore_app_staging_dir/KnowType.app" "$target_path"; then
-  if [[ -d "$current_app_staging_dir/KnowType.app" && ! -e "$target_path" ]]; then
-    mv "$current_app_staging_dir/KnowType.app" "$target_path" 2>/dev/null || true
+  if [[ -n "$current_app_staging_dir" && -d "$current_app_staging_dir/KnowType.app" && ! -e "$target_path" && ! -L "$target_path" ]]; then
+    if ! mv "$current_app_staging_dir/KnowType.app" "$target_path" 2>/dev/null; then
+      echo "error: could not publish the staged KnowType backup and failed to restore the previous app; preserved at: $current_app_staging_dir/KnowType.app" >&2
+      current_app_staging_dir=""
+      reapply_provider_migration_after_abandoned_rollback || true
+      exit 1
+    fi
   fi
   reapply_provider_migration_after_abandoned_rollback || true
   echo "error: could not publish the staged KnowType backup" >&2

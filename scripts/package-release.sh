@@ -85,13 +85,27 @@ fi
 [[ "$CONFIGURATION" == "debug" || "$CONFIGURATION" == "release" ]] ||
   die "--configuration must be debug or release"
 [[ -x "$PLIST_BUDDY" ]] || die "PlistBuddy is unavailable at $PLIST_BUDDY"
-[[ -x "$PYTHON3" ]] || die "python3 is unavailable"
+[[ -n "$PYTHON3" && -x "$PYTHON3" ]] && "$PYTHON3" -c '' 2>/dev/null || die "python3 is unavailable"
 command -v ditto >/dev/null 2>&1 || die "ditto is unavailable"
 command -v shasum >/dev/null 2>&1 || die "shasum is unavailable"
 command -v codesign >/dev/null 2>&1 || die "codesign is unavailable"
 
-rm -rf "$RELEASE_DIR"
+artifact_stem="KnowType-v${VERSION}-macos-local-mvp"
+staging_dir="$RELEASE_DIR/$artifact_stem"
+archive_path="$RELEASE_DIR/${artifact_stem}.zip"
+checksum_path="$RELEASE_DIR/${artifact_stem}.zip.sha256"
+manifest_path="$RELEASE_DIR/release-manifest-zip.json"
+
+cleanup_release_staging() {
+  local exit_code=$?
+  set +e
+  [[ -n "${staging_dir:-}" && -d "$staging_dir" ]] && rm -rf "$staging_dir"
+  exit "$exit_code"
+}
+trap cleanup_release_staging EXIT
+
 mkdir -p "$RELEASE_DIR"
+rm -rf "$staging_dir" "$archive_path" "$checksum_path" "$manifest_path"
 
 bundle_path="$(
   CODESIGN_IDENTITY=- "$ROOT_DIR/scripts/build-inputmethod-bundle.sh" \
@@ -103,12 +117,6 @@ bundle_path="$(
 
 [[ -d "$bundle_path" ]] || die "missing built input method bundle: $bundle_path"
 codesign --verify --deep --strict "$bundle_path"
-
-artifact_stem="KnowType-v${VERSION}-macos-local-mvp"
-staging_dir="$RELEASE_DIR/$artifact_stem"
-archive_path="$RELEASE_DIR/${artifact_stem}.zip"
-checksum_path="$RELEASE_DIR/${artifact_stem}.zip.sha256"
-manifest_path="$RELEASE_DIR/release-manifest.json"
 
 mkdir -p "$staging_dir"
 cp -R "$bundle_path" "$staging_dir/"
@@ -170,6 +178,8 @@ cp "$manifest_path" "$staging_dir/release-manifest.json"
 
 ditto -c -k --sequesterRsrc --keepParent "$staging_dir" "$archive_path"
 (cd "$RELEASE_DIR" && shasum -a 256 "$(basename "$archive_path")" >"$checksum_path")
+rm -rf "$staging_dir"
+staging_dir=""
 
 echo "$archive_path"
 echo "$checksum_path"

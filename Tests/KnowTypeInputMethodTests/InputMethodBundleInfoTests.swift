@@ -8,6 +8,8 @@ import KnowTypeInputMethod
 import KnowTypeInputSourceSupport
 import XCTest
 
+private let onDemandSwiftBuildLock = NSLock()
+
 final class InputMethodBundleInfoTests: XCTestCase {
     private var rootURL: URL {
         URL(fileURLWithPath: #filePath)
@@ -182,12 +184,36 @@ final class InputMethodBundleInfoTests: XCTestCase {
     func testKnowTypeDemoRejectsUnknownFlagsAndHandlesLevelZeroInput() throws {
         let demoTool = try builtExecutableURL(named: "knowtype-demo")
 
+        let helpResult = try runProcess(executableURL: demoTool, arguments: ["--help"])
+        XCTAssertEqual(helpResult.exitCode, 0, helpResult.stderr)
+        XCTAssertTrue(helpResult.stdout.contains("Usage:"), helpResult.stdout)
+
         let unknownFlagResult = try runProcess(
             executableURL: demoTool,
             arguments: ["--does-not-exist", "nihao"]
         )
         XCTAssertEqual(unknownFlagResult.exitCode, 2)
         XCTAssertTrue(unknownFlagResult.stderr.contains("unknown option: --does-not-exist"), unknownFlagResult.stderr)
+        XCTAssertTrue(unknownFlagResult.stderr.contains("Usage:"), unknownFlagResult.stderr)
+        XCTAssertTrue(unknownFlagResult.stdout.isEmpty, unknownFlagResult.stdout)
+
+        for badAction in ["option0", "option-1"] {
+            let badActionResult = try runProcess(
+                executableURL: demoTool,
+                arguments: ["--action", badAction, "nihao"]
+            )
+            XCTAssertEqual(badActionResult.exitCode, 2, badAction)
+            XCTAssertTrue(badActionResult.stderr.contains("Usage:"), badAction)
+            XCTAssertTrue(badActionResult.stdout.isEmpty, badAction)
+        }
+
+        let whitespaceResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["   \t  "]
+        )
+        XCTAssertEqual(whitespaceResult.exitCode, 2)
+        XCTAssertTrue(whitespaceResult.stderr.contains("Usage:"), whitespaceResult.stderr)
+        XCTAssertTrue(whitespaceResult.stdout.isEmpty, whitespaceResult.stdout)
 
         let literalResult = try runProcess(
             executableURL: demoTool,
@@ -199,12 +225,12 @@ final class InputMethodBundleInfoTests: XCTestCase {
     }
 
     func testKnowTypeDemoPreservesIntermediateCommittedTextForSpacedInput() throws {
-        let demoTool = try builtExecutableURL(named: "knowtype-demo")
         guard let configuration = NativeRimeConfiguration.defaultConfiguration(
             environment: ["KNOWTYPE_RIME_ENABLED": "1"]
         ) else {
             throw XCTSkip("Vendor/Rime artifacts are required to verify native Rime demo replay")
         }
+        let demoTool = try builtExecutableURL(named: "knowtype-demo")
 
         let rimeSandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent("knowtype-demo-rime-\(UUID().uuidString)", isDirectory: true)
@@ -246,6 +272,32 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertEqual(englishResult.exitCode, 0, englishResult.stderr)
         XCTAssertTrue(englishResult.stdout.contains("Engine: local-passthrough"), englishResult.stdout)
         XCTAssertTrue(englishResult.stdout.contains(#"Result: commit "I think this approach "#), englishResult.stdout)
+
+        let mixedNonASCIIResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "zh-CN", "--action", "space", "nihao 你好"],
+            environment: rimeEnv
+        )
+        XCTAssertEqual(mixedNonASCIIResult.exitCode, 0, mixedNonASCIIResult.stderr)
+        XCTAssertTrue(mixedNonASCIIResult.stdout.contains("Engine: rime"), mixedNonASCIIResult.stdout)
+        XCTAssertTrue(mixedNonASCIIResult.stdout.contains("你好你好"), mixedNonASCIIResult.stdout)
+
+        // When KNOWTYPE_RIME_USER_DATA_DIR / KNOWTYPE_RIME_LOG_DIR are unset, demo uses a temp sandbox and does not touch HOME.
+        let isolatedHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-demo-home-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: isolatedHome) }
+        try FileManager.default.createDirectory(at: isolatedHome, withIntermediateDirectories: true)
+        var sandboxedEnv = rimeEnv
+        sandboxedEnv.removeValue(forKey: "KNOWTYPE_RIME_USER_DATA_DIR")
+        sandboxedEnv.removeValue(forKey: "KNOWTYPE_RIME_LOG_DIR")
+        sandboxedEnv["HOME"] = isolatedHome.path
+        let sandboxedResult = try runProcess(
+            executableURL: demoTool,
+            arguments: ["--locale", "zh-CN", "--action", "space", "nihao"],
+            environment: sandboxedEnv
+        )
+        XCTAssertEqual(sandboxedResult.exitCode, 0, sandboxedResult.stderr)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: isolatedHome.appendingPathComponent("Library").path))
     }
 
     func testDiagnoseJsonSkipsMalformedAcceptedFeedbackRows() throws {
@@ -525,11 +577,113 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertTrue(textOutput.contains("[warn] could not read accepted AI feedback history"), textOutput)
     }
 
+    func testDiagnosticsToolCLIStrictExitCodesAndArgumentValidation() throws {
+        let diagTool = try builtExecutableURL(named: "knowtype-diagnostics-tool")
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diag-cli-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try makeMinimalBundle(at: bundle)
+
+        let help = try runProcess(executableURL: diagTool, arguments: ["--help"])
+        XCTAssertEqual(help.exitCode, 0, help.stderr)
+        XCTAssertTrue(help.stdout.contains("Usage:"))
+
+        let subHelp = try runProcess(executableURL: diagTool, arguments: ["snapshot", "-h"])
+        XCTAssertEqual(subHelp.exitCode, 0, subHelp.stderr)
+        XCTAssertTrue(subHelp.stdout.contains("Usage:"))
+
+        let unknownCmd = try runProcess(executableURL: diagTool, arguments: ["bogus"])
+        XCTAssertEqual(unknownCmd.exitCode, 2)
+
+        let emptyPath = try runProcess(executableURL: diagTool, arguments: ["snapshot", "--bundle-path", ""])
+        XCTAssertEqual(emptyPath.exitCode, 2)
+        XCTAssertTrue(emptyPath.stderr.contains("must not be empty"), emptyPath.stderr)
+
+        // --help as a flag value must not hijack into printing usage.
+        let helpAsValue = try runProcess(
+            executableURL: diagTool,
+            arguments: ["snapshot", "--strict", "--home-dir", home.path, "--bundle-path", "--help"]
+        )
+        XCTAssertEqual(helpAsValue.exitCode, 1)
+        XCTAssertFalse(helpAsValue.stdout.contains("Usage:"), helpAsValue.stdout)
+
+        let validStrict = try runProcess(
+            executableURL: diagTool,
+            arguments: ["snapshot", "--strict", "--home-dir", home.path, "--bundle-path", bundle.path]
+        )
+        XCTAssertEqual(validStrict.exitCode, 0, validStrict.stderr + validStrict.stdout)
+
+        // Removing KnowType_KnowTypeSettingsUI.bundle fails --strict with exit 1.
+        try FileManager.default.removeItem(
+            at: bundle.appendingPathComponent("Contents/Resources/KnowType_KnowTypeSettingsUI.bundle")
+        )
+        let missingUI = try runProcess(
+            executableURL: diagTool,
+            arguments: ["snapshot", "--strict", "--home-dir", home.path, "--bundle-path", bundle.path]
+        )
+        XCTAssertEqual(missingUI.exitCode, 1)
+        XCTAssertTrue(missingUI.stdout.contains("settings_ui_bundle_missing"), missingUI.stdout)
+    }
+
+    func testInputSourceToolCLIHelpFlagsAndTransactionalRepairPreferences() throws {
+        let tool = try builtExecutableURL(named: "knowtype-inputsource-tool")
+
+        let help = try runProcess(executableURL: tool, arguments: ["--help"])
+        XCTAssertEqual(help.exitCode, 0, help.stderr)
+        XCTAssertTrue(help.stdout.contains("Usage:"))
+
+        let missingVal = try runProcess(executableURL: tool, arguments: ["status", "--parent-id", "--mode-id", "x"])
+        XCTAssertEqual(missingVal.exitCode, 2)
+        XCTAssertTrue(missingVal.stderr.contains("--parent-id"), missingVal.stderr)
+
+        let badBootstrap = try runProcess(
+            executableURL: tool,
+            arguments: ["bootstrap", "--path", "/tmp/KnowType.app", "--require-selected"]
+        )
+        XCTAssertEqual(badBootstrap.exitCode, 2)
+        XCTAssertTrue(badBootstrap.stderr.contains("--require-selected"), badBootstrap.stderr)
+
+        // Transactionality: when AppleSelectedInputSources is malformed, AppleEnabledInputSources must not be modified on disk.
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-repair-tx-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+        let prefsDir = fakeHome.appendingPathComponent("Library/Preferences", isDirectory: true)
+        try FileManager.default.createDirectory(at: prefsDir, withIntermediateDirectories: true)
+        let hitoolboxURL = prefsDir.appendingPathComponent("com.apple.HIToolbox.plist")
+        let initialPlist: [String: Any] = [
+            "AppleEnabledInputSources": [
+                [
+                    "Bundle ID": KnowTypeInputSourceIDs.parent,
+                    "Input Mode": "com.knowtype.inputmethod.KnowType.Mode",
+                    "InputSourceKind": "Input Mode"
+                ]
+            ],
+            "AppleSelectedInputSources": "corrupt-not-an-array"
+        ]
+        let initialData = try PropertyListSerialization.data(fromPropertyList: initialPlist, format: .binary, options: 0)
+        try initialData.write(to: hitoolboxURL)
+
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = fakeHome.path
+        env["KNOWTYPE_PREFERENCES_DIR"] = prefsDir.path
+        let repair = try runProcess(
+            executableURL: tool,
+            arguments: ["repair-preferences", "--include-selected"],
+            environment: env
+        )
+        XCTAssertEqual(repair.exitCode, 1)
+        XCTAssertEqual(try Data(contentsOf: hitoolboxURL), initialData)
+    }
+
     // MARK: - Helpers
 
     private func builtExecutableURL(named name: String) throws -> URL {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
         let candidates = [
-            Bundle(for: Self.self).bundleURL
+            testBundleURL
                 .deletingLastPathComponent()
                 .appendingPathComponent(name),
             Bundle.main.bundleURL
@@ -540,25 +694,53 @@ final class InputMethodBundleInfoTests: XCTestCase {
             return found
         }
 
+        let configuration = testBundleURL.pathComponents.contains(where: {
+            $0.caseInsensitiveCompare("release") == .orderedSame
+        }) ? "release" : "debug"
+
+        onDemandSwiftBuildLock.lock()
+        defer { onDemandSwiftBuildLock.unlock() }
+
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+            return found
+        }
+
+        let swiftCheck = try runProcess(
+            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["swift", "--version"]
+        )
+        guard swiftCheck.exitCode == 0 else {
+            throw NSError(
+                domain: "InputMethodBundleInfoTests",
+                code: Int(swiftCheck.exitCode),
+                userInfo: [NSLocalizedDescriptionKey: "swift toolchain is unavailable for on-demand build of \(name): \(swiftCheck.stderr)"]
+            )
+        }
+
         let buildResult = try runProcess(
             executableURL: URL(fileURLWithPath: "/usr/bin/env"),
-            arguments: ["swift", "build", "--package-path", rootURL.path, "--product", name]
+            arguments: ["swift", "build", "--package-path", rootURL.path, "--configuration", configuration, "--product", name]
         )
         guard buildResult.exitCode == 0 else {
             throw NSError(
                 domain: "InputMethodBundleInfoTests",
                 code: Int(buildResult.exitCode),
-                userInfo: [NSLocalizedDescriptionKey: "swift build --product \(name) failed: \(buildResult.stderr)"]
+                userInfo: [NSLocalizedDescriptionKey: "swift build --configuration \(configuration) --product \(name) failed: \(buildResult.stderr)"]
             )
         }
         let binPathResult = try runProcess(
             executableURL: URL(fileURLWithPath: "/usr/bin/env"),
-            arguments: ["swift", "build", "--package-path", rootURL.path, "--show-bin-path"]
+            arguments: ["swift", "build", "--package-path", rootURL.path, "--configuration", configuration, "--show-bin-path"]
         )
-        let builtURL = URL(
-            fileURLWithPath: binPathResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
-            isDirectory: true
-        ).appendingPathComponent(name)
+        let binDir = binPathResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard binPathResult.exitCode == 0, !binDir.isEmpty else {
+            throw NSError(
+                domain: "InputMethodBundleInfoTests",
+                code: Int(binPathResult.exitCode),
+                userInfo: [NSLocalizedDescriptionKey: "swift build --show-bin-path failed for \(name): \(binPathResult.stderr)"]
+            )
+        }
+        let builtURL = URL(fileURLWithPath: binDir, isDirectory: true).appendingPathComponent(name)
         if FileManager.default.isExecutableFile(atPath: builtURL.path) {
             return builtURL
         }
@@ -587,7 +769,12 @@ final class InputMethodBundleInfoTests: XCTestCase {
             at: contents.appendingPathComponent("Resources/rime-data", isDirectory: true),
             withIntermediateDirectories: true
         )
+        try FileManager.default.createDirectory(
+            at: contents.appendingPathComponent("Resources/KnowType_KnowTypeSettingsUI.bundle", isDirectory: true),
+            withIntermediateDirectories: true
+        )
         try Data().write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         try Data().write(to: contents.appendingPathComponent("Frameworks/librime.1.dylib"))
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",

@@ -41,8 +41,7 @@ Tab 上屏：       我觉得这个方案还有进一步优化空间
 
 - 中文输入优先：生产 IMK 热路径使用内置 `librime` 负责同步拼音转换、
   Space 上屏、数字选词和翻页。
-- 本地候选学习：最近选择过的前缀会在输入法重启后继续影响本地排序，
-  不发送给 provider。
+- 本地候选学习：最近选择过的前缀仅在当前会话内存中保留，并经脱敏汇总后用于本地词法上下文，不落盘也不将原始记录发送给 provider。
 - 前缀锁定的 AI 推荐：第一候选固定为 Rime 转换，第二候选固定为 AI 推荐；
   已锁定前缀永不改写。
 - macOS 输入法流程：marked text、候选选择、翻页、标点处理，以及紧凑、
@@ -52,21 +51,22 @@ Tab 上屏：       我觉得这个方案还有进一步优化空间
   同一套 provider 接口。
 - 隐私保护：纠错会保护 URL、邮箱、路径、命令、代码片段和受保护 app
   场景不被改写；实时 AI 只在 raw input 或已确认前缀疑似 secret 时硬禁用。
-- 本地词库：内置 seed 词库、用户自有 JSON/TSV 词库，以及托管安装
-  Rime 简体拼音词库的路径。
+- Rime 方案与词库：通过 `scripts/prepare-rime-artifacts.sh` 获取固定版本的
+  `rime-prelude` 与 `rime-pinyin-simp`；早期内置 seed 词库与
+  `knowtype-lexicon-tool` 已退役。
 
 ## 当前状态
 
 KnowType 目前是用于本地开发和手动验收的 MVP。它包含 Swift package、单元测试、
 本地 InputMethodKit app bundle、SwiftUI 设置宿主、provider profile 存储、
-Keychain-backed API key 和本地词库工具。
+Keychain-backed API key 和 Rime 产物准备脚本。
 
 它还不是公证安装器、自动更新程序或 App Store 应用。
 
 GitHub Releases 默认同时提供名为 `KnowType-vX.Y.Z-macos-dev-preview.dmg` 的
 Developer Preview DMG，以及独立的旁路校验资产
 `KnowType-vX.Y.Z-macos-dev-preview.dmg.sha256`。DMG 内包含 `KnowType.app`、
-命令文件安装入口和 release manifest。该 DMG 没有 Developer ID 签名，也未公证；
+命令文件安装入口和 release manifest；Release 资产旁同时附带独立的 `release-manifest-dmg.json` 与 `release-manifest-zip.json`。该 DMG 没有 Developer ID 签名，也未公证；
 macOS 可能要求右键打开，或在“隐私与安全性”里点击“仍要打开”。旧的本地 MVP zip
 仍保留为开发者调试资产。
 
@@ -87,9 +87,9 @@ swift test
 不安装输入法，先跑 package-level 流程：
 
 ```bash
-swift run knowtype-demo --locale zh-CN --action tab wo jue de zhege fagnan
-swift run knowtype-demo --locale mixed --action tab zhege api latnecy youdian gao
-swift run knowtype-demo --locale en-US --action tab I thikn this approch
+swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
+swift run knowtype-demo --locale mixed --action space nihao
+swift run knowtype-demo --locale en-US --action tab "I think this approach"
 ```
 
 ## 安装本地输入法
@@ -208,7 +208,7 @@ context digest 会直接使用新 provider，无需重启 host。配置变更会
 in-flight 任务并用 generation fence 丢弃过期结果；若已经开始的 transport 拒绝取消，
 会在对应 lane 上保持租约直到其实际结束。caller-visible hard timeout 会立即返回；
 普通按键热路径不会轮询 provider 文件。运行时 profile 加载严格保持只读（退役默认
-model 迁移仅在内存中生效，持久迁移留给显式设置保存）。
+model 迁移仅在内存中生效；设置页加载或显式保存时会执行带 revision 的持久迁移）。
 
 ```text
 ~/Library/Application Support/KnowType/providers.v2.json
@@ -220,19 +220,13 @@ model 迁移仅在内存中生效，持久迁移留给显式设置保存）。
 `providers.v2.json`。若配置文件损坏无法加载，AI 设置页提供“重新加载配置”与“备份并恢复
 默认配置”（将损坏文件备份为 `.corrupt.<时间戳>.bak`）两个显式恢复入口。
 
-本地候选学习历史：
-
-```text
-~/Library/Application Support/KnowType/user-selection-history.json
-```
-
 Rime 用户数据目录（由原生 `librime` 管理；第三方大词库数据不会提交到本仓库）：
 
 ```text
 ~/Library/Application Support/KnowType/Rime
 ```
 
-当全新安装的 `providers.v2.json` 不存在或为空时，KnowType 会使用本地 OpenAI-compatible
+当 `providers.v2.json` 处于未初始化空状态（`isUninitializedEmpty`，即缺失或 `revision == 0 && profiles.isEmpty`）时，KnowType 会使用本地 OpenAI-compatible
 默认 profile：`http://127.0.0.1:8317/v1`，不内置 API key。远程
 OpenAI-compatible profile 必须显式填写 model ID；本地 OpenAI-compatible
 profile 可以留空 model，并通过 `/v1/models` 发现。
@@ -351,7 +345,7 @@ launchctl unsetenv KNOWTYPE_ANCHOR_DEBUG
 |---|---|
 | `Space` | composition 活跃时提交 Rime 当前高亮候选；没有 active composition 时输入普通空格，全角模式下输入 U+3000。 |
 | `1...9` | 原生 Rime composition 活跃时选择当前页候选，即使自绘候选窗暂时隐藏；没有 active composition 时按字符宽度输入半角或全角数字。 |
-| 方向键、`PageUp` / `PageDown`、`-` / `=`、`,` / `.` | 在当前 Rime 页内移动选择；到候选列表边界且还有上一页或下一页时翻页；不能翻页时回退到普通标点提交路径。第一页首项按左/上会到上一页最后一项。 |
+| 方向键、`PageUp` / `PageDown`、`-` / `=`、`,` / `.` | 在当前 Rime 页内移动选择；到候选列表边界且还有上一页或下一页时翻页；不能翻页时回退到普通标点提交路径。当前页首项按左/上会到上一页最后一项。 |
 | `Return` / `Enter` | 提交原始 composition。 |
 | `Tab` | 第二候选位的 AI 推荐 ready 时提交 AI 推荐；pending 或 unavailable 时保持 composition。 |
 | `0` | 有纠错候选可见时提交原始 composition；没有 active composition 时输入 `0`，或在兼容宿主中直通给宿主。 |
