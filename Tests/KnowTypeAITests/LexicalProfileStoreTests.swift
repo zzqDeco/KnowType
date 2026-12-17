@@ -402,9 +402,64 @@ final class LexicalProfileStoreTests: XCTestCase {
             )
         }
     }
-}
 
-private func temporaryDirectory() -> URL {
-    FileManager.default.temporaryDirectory
-        .appendingPathComponent("KnowTypeLexicalProfileTests-\(UUID().uuidString)", isDirectory: true)
+    func testCurrentProfileReloadsWhenExternallyModifiedOrDeletedAndRejectsStaleReload() throws {
+        let directory = temporaryDirectory()
+        let jsonURL = directory.appendingPathComponent("lexical-profile.json")
+        let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let store = LexicalProfileStore(jsonURL: jsonURL, markdownURL: markdownURL)
+        let peerStore = LexicalProfileStore(jsonURL: jsonURL, markdownURL: markdownURL)
+
+        let snapshotA = try XCTUnwrap(
+            LexicalContextBuilder().snapshot(
+                persistentTerms: [LexicalContextTerm(text: "词条甲", score: 1, source: "rime-userdb")]
+            )
+        )
+        let snapshotB = try XCTUnwrap(
+            LexicalContextBuilder().snapshot(
+                persistentTerms: [LexicalContextTerm(text: "词条乙", score: 1, source: "rime-userdb")]
+            )
+        )
+        let snapshotC = try XCTUnwrap(
+            LexicalContextBuilder().snapshot(
+                persistentTerms: [LexicalContextTerm(text: "词条丙", score: 1, source: "rime-userdb")]
+            )
+        )
+
+        let savedA = try store.save(snapshot: snapshotA, schemaID: "pinyin_simp", rimeSnapshotURL: nil, rimeSnapshotModifiedAt: nil)
+        XCTAssertEqual(store.currentProfile()?.sha256, savedA.sha256)
+
+        let savedB = try peerStore.save(snapshot: snapshotB, schemaID: "pinyin_simp", rimeSnapshotURL: nil, rimeSnapshotModifiedAt: nil)
+        XCTAssertEqual(store.currentProfile()?.sha256, savedB.sha256)
+
+        // Stale reloadFromDisk must not overwrite a concurrent newer save.
+        let gate = NSLock()
+        nonisolated(unsafe) var injected = false
+        store.setBeforeLoadCommitHookForTesting {
+            gate.lock()
+            let shouldRun = !injected
+            injected = true
+            gate.unlock()
+            guard shouldRun else { return }
+            store.setBeforeLoadCommitHookForTesting(nil)
+            _ = try? store.save(snapshot: snapshotC, schemaID: "pinyin_simp", rimeSnapshotURL: nil, rimeSnapshotModifiedAt: nil)
+        }
+        let reloaded = store.reloadFromDisk()
+        XCTAssertEqual(reloaded?.sha256, snapshotC.sha256)
+        XCTAssertEqual(store.currentProfile()?.sha256, snapshotC.sha256)
+
+        // External deletion (e.g. clear --yes) invalidates cached profile.
+        try FileManager.default.removeItem(at: jsonURL)
+        XCTAssertNil(store.currentProfile())
+    }
+
+    private func temporaryDirectory() -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KnowTypeLexicalProfileTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            try? FileManager.default.removeItem(at: url)
+        }
+        return url
+    }
 }

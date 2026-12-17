@@ -116,6 +116,7 @@ public struct OSLogAIRecommendationDiagnosticSink: AIRecommendationDiagnosticSin
     public init() {}
 
     public func record(_ event: AIRecommendationDiagnosticEvent) {
+        guard InputDebugDiagnostics.isEnabled(.ai) else { return }
         InputDebugDiagnostics.emit(
             category: .ai,
             fields: Self.fields(for: event),

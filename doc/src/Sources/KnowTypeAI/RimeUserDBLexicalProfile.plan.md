@@ -19,8 +19,11 @@ frequency data and provider context documents.
 - Persists canonical profile JSON under Application Support and a readable
   `~/.knowtype/LEXICAL_PROFILE.md` mirror.
 - `LexicalProfileStore` initializes lazily (zero `flock` or disk I/O on startup),
-  serves lock-free reads (`currentProfile()`, `currentSnapshot()`,
-  `reloadFromDisk()`), and publishes updates through simple atomic `0600` writes
+  serves lock-free `FileStatStamp`-validated reads (`currentProfile()`,
+  `currentSnapshot()`, `reloadFromDisk()`) bounded by `readBoundedData` (8 MiB)
+  so external edits or deletions invalidate the cached profile and a monotonic
+  `stateGeneration: UInt64` prevents stale reads from overwriting newer saves,
+  and publishes updates through simple atomic `0600` writes
   (`secureAtomicWrite` temp file -> POSIX `rename(2)`) inside
   `saveIfCurrent(_:shouldCommit:)` without two-phase `.bak` staging/rollback
   transactions.

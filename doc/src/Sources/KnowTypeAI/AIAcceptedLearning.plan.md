@@ -17,9 +17,17 @@ Read and write path behavior:
 
 - `snapshot()`, `snapshot(schemaID:)`, and `allRecords()` are lock-free on the
   filesystem: they validate an in-memory cache against `FileStatStamp`
-  `(inode, size, mtime)` for both `accepted-ai-learning.jsonl` and
-  `accepted-ai-learning.clear.json`, reloading only when disk metadata changes
+  `(device, inode, size, mtime)` for both `accepted-ai-learning.jsonl` and
+  `accepted-ai-learning.clear.json`, reloading via `readBoundedData`
+  (`maximumAcceptedStoreFileByteCount`, 8 MiB) only when disk metadata changes
   and never creating directories, lock files, or mirrors on missing history.
+  `syncFromDiskIfNeeded` captures a monotonic `stateGeneration: UInt64` before
+  reading disk and skips committing (and emitting `summaryReady`) if any
+  mutation advanced it; `JSONEncoder`/`JSONDecoder` are instantiated per
+  operation; `summary(_:matches:)` compares count and `historyHash` directly
+  without rebuilding `buildSummary()`; and `loadRecordsFailOpen` treats only
+  `isStorageNoSuchFileError` as empty history (propagating errors such as
+  `EACCES`).
 - `append(_:)` reuses the in-memory record window when `FileStatStamp` is
   unchanged (avoiding full-file re-read and decode on every append), appends a
   single JSONL line via `AIStoragePrimitives.appendJSONLLine`, and compacts
@@ -54,8 +62,9 @@ powers `knowtype-accepted-learning-tool` and `scripts/accepted-learning.sh`:
   clear markers (`accepted-ai-learning.clear.json` and
   `accepted-ai-feedback.clear.json`) so active stores invalidate cached state
   immediately, removes the derived lexical profile cache files
-  (`lexical-profile.json` and `LEXICAL_PROFILE.md`, which regenerate from Rime
-  userdb on subsequent typing) so zero retained or previously evicted
+  (`lexical-profile.json` and `LEXICAL_PROFILE.md`, checking
+  `pathExistsOrIsSymlink` inside `withLexicalProfileFileLock`; they regenerate
+  from Rime userdb on subsequent typing) so zero retained or previously evicted
   accepted-AI commits survive a clear or retried clear, and never touches Rime,
   provider profiles, Keychain data, `ENV.md`, or `CORRECTION.md`.
 - `knowtype-accepted-learning-tool` validates flags strictly (`--yes` is rejected
@@ -79,9 +88,17 @@ Privacy rules:
 
 `Sources/KnowTypeAI/AIAcceptedFeedbackLearning.swift` owns the separate
 negative-signal data path. It shares the same lazy initialization, lock-free
-`FileStatStamp`-cached `snapshot()`/`allRecords()`, incremental `append()`, and
-fail-open JSONL decoding (`accepted_feedback_corrupted_rows:<n>`) with
-self-healing compaction and rebuild. It records only verified post-accept edits
-under a bounded 500-record window, builds a bounded summary with deduplicated
-latest-8 `replacementPatterns`, and renders `AI_FEEDBACK.md` capped at
-`AIRequestBudget.feedback` (4,096 UTF-8 bytes) on grapheme boundaries.
+`FileStatStamp`-cached `snapshot()`/`allRecords()` (with `stateGeneration`
+stale-commit protection, 8 MiB `readBoundedData` caps, per-operation JSON
+codecs, direct `historyHash` matching, and `isStorageNoSuchFileError`-only
+empty-history handling), incremental `append()`, and fail-open JSONL decoding
+(`accepted_feedback_corrupted_rows:<n>`) with self-healing compaction and
+rebuild. It lazily caches rendered `AIAcceptedFeedbackContextSnapshot` values
+(global and per-schema, cleared on summary updates), records only verified
+post-accept edits under a bounded 500-record window, builds a bounded summary
+with deduplicated latest-8 `replacementPatterns` (guarding range-addition
+overflow in `replacementDeletedText`), strips/rejects internal `\r`/`\n` (and
+Unicode line breaks) and `TextProtection.containsSecretLikeContent` in avoid
+terms and replacement summaries using hoisted `static let` regexes, and renders
+`AI_FEEDBACK.md` capped at `AIRequestBudget.feedback` (4,096 UTF-8 bytes) on
+grapheme boundaries.

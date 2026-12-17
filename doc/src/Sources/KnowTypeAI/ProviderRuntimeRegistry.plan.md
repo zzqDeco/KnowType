@@ -28,7 +28,8 @@
   unchanged. Operation completion and guarded persistence check it again before
   accepting provider work; ineligible recommendation and protected-only pending
   digest paths do not.
-- Configured and genuinely unconfigured (`isUnconfigured == true`) leases take
+- Configured and genuinely unconfigured (`isUnconfigured == true`, including
+  deterministic missing API keys) leases take
   the same fast path when no publication is pending, whereas transient
   credential/load failures (`provider == nil && !isUnconfigured`) remain
   retryable on subsequent dispatches at the same revision; cold-start and
@@ -62,7 +63,9 @@
   refresh before persistence, so missed notifications still produce only a
   stale drop.
 - Diagnostics contain revision, generation, configured state, and only the
-  first 12 hexadecimal characters of the SHA-256 fingerprint.
+  first 12 hexadecimal characters of the SHA-256 fingerprint;
+  `InputDebugProviderRuntimeDiagnosticSink.record` checks
+  `InputDebugDiagnostics.isEnabled(.ai)` before constructing fields.
 - The shared gate persists cooldown state best-effort under `~/.knowtype` using
   bounded atomic mode-0600 storage (set on write only). It contains only the
   privacy-safe identity hash, optional lane, cooldown deadline, failure class,

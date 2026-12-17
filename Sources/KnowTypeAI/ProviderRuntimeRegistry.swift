@@ -70,6 +70,7 @@ public struct InputDebugProviderRuntimeDiagnosticSink: ProviderRuntimeDiagnostic
     public init() {}
 
     public func record(_ event: ProviderRuntimeDiagnosticEvent) {
+        guard InputDebugDiagnostics.isEnabled(.ai) else { return }
         InputDebugDiagnostics.emit(category: .ai, fields: Self.fields(for: event))
     }
 

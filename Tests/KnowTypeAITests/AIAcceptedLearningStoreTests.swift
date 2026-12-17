@@ -1241,6 +1241,105 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
         XCTAssertFalse(maintenance.status().lexicalProfile.containsAcceptedAISummary)
     }
+
+    func testStaleSyncFromDiskDoesNotOverwriteNewerAppendOrEmitRegressedEvent() throws {
+        let directory = temporaryDirectory()
+        let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
+        let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
+        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
+        let seeded = acceptedHistoryRecords(1)
+        try acceptedHistoryData(seeded).write(to: historyURL, options: .atomic)
+
+        let second = acceptedHistoryRecords(2)[1]
+        let store = AIAcceptedLearningStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            summaryDelayNanoseconds: 0
+        )
+        let recorder = SummaryReadyEventRecorder()
+        let observerID = store.addSummaryReadyObserver { recorder.record($0) }
+        defer { store.removeSummaryReadyObserver(observerID) }
+
+        let gate = NSLock()
+        nonisolated(unsafe) var triggered = false
+        store.setBeforeSyncCommitHookForTesting {
+            gate.lock()
+            let shouldRun = !triggered
+            triggered = true
+            gate.unlock()
+            guard shouldRun else { return }
+            store.setBeforeSyncCommitHookForTesting(nil)
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                await store.recordAcceptedAI(second)
+                semaphore.signal()
+            }
+            semaphore.wait()
+        }
+
+        let summary = try XCTUnwrap(store.snapshot())
+        XCTAssertEqual(summary.acceptedCount, 2)
+        XCTAssertEqual(store.allRecords().count, 2)
+        XCTAssertEqual(recorder.events.last?.acceptedCount, 2)
+        XCTAssertFalse(recorder.events.contains { $0.acceptedCount == 1 })
+    }
+
+    func testUnreadableParentDirectoryAndOversizedHistoryDoNotFailOpenAsEmpty() async throws {
+        let directory = temporaryDirectory()
+        let lockedDir = directory.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedDir.path)
+        }
+        let historyURL = lockedDir.appendingPathComponent("accepted-ai-learning.jsonl")
+        let summaryURL = lockedDir.appendingPathComponent("accepted-ai-summary.json")
+        let mirrorURL = lockedDir.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
+        let diagnostics = RecordingDiagnosticSink()
+        let store = AIAcceptedLearningStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            diagnosticSink: diagnostics,
+            summaryDelayNanoseconds: 0
+        )
+        await store.recordAcceptedAI(acceptedHistoryRecords(1)[0])
+        XCTAssertEqual(store.allRecords().count, 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
+        XCTAssertEqual(store.allRecords().count, 1)
+        XCTAssertTrue(
+            diagnostics.events.contains { ($0.reason ?? "").hasPrefix("accepted_learning_read_failed:") }
+        )
+
+        let oversizedDir = temporaryDirectory()
+        let oversizedHistoryURL = oversizedDir.appendingPathComponent("accepted-ai-learning.jsonl")
+        let oversizedData = Data(repeating: 0x20, count: maximumAcceptedStoreFileByteCount + 1)
+        try oversizedData.write(to: oversizedHistoryURL, options: .atomic)
+        let oversizedDiagnostics = RecordingDiagnosticSink()
+        let oversizedStore = AIAcceptedLearningStore(
+            historyURL: oversizedHistoryURL,
+            summaryURL: oversizedDir.appendingPathComponent("summary.json"),
+            mirrorURL: oversizedDir.appendingPathComponent("mirror.md"),
+            diagnosticSink: oversizedDiagnostics,
+            summaryDelayNanoseconds: 0
+        )
+        XCTAssertTrue(oversizedStore.allRecords().isEmpty)
+        XCTAssertTrue(
+            oversizedDiagnostics.events.contains { ($0.reason ?? "").hasPrefix("accepted_learning_read_failed:") }
+        )
+    }
+
+    private func temporaryDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KnowTypeAIAcceptedLearningTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        return directory
+    }
 }
 
 private func acceptedHistoryRecords(_ count: Int) -> [AIAcceptedLearningRecord] {
@@ -1314,11 +1413,4 @@ private final class SummaryReadyEventRecorder: @unchecked Sendable {
         lock.unlock()
         return events
     }
-}
-
-private func temporaryDirectory() -> URL {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("KnowTypeAIAcceptedLearningTests-\(UUID().uuidString)", isDirectory: true)
-    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    return directory
 }

@@ -2261,6 +2261,69 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         let providerRequestCount = await provider.requestCount
         XCTAssertEqual(providerRequestCount, 1)
     }
+
+    func testIsEligibleForProviderDispatchEnforcesUTF8BudgetAndClampsLargeMilliseconds() async {
+        _ = AIRecommendationRuntime(
+            provider: nil,
+            debounceMilliseconds: Int.max,
+            hardTimeoutMilliseconds: Int.max,
+            cancellingDrainGraceMilliseconds: Int.max
+        )
+
+        let oversizedRaw = AIRecommendationRequest(
+            rawInput: String(repeating: "a", count: ProviderRequestBudget.rawInput + 1),
+            lockedPrefix: "正常前缀：",
+            appBundleID: "com.apple.TextEdit",
+            compositionID: 1
+        )
+        let oversizedMultibytePrefix = AIRecommendationRequest(
+            rawInput: "jixu",
+            lockedPrefix: String(repeating: "汉", count: (ProviderRequestBudget.lockedPrefix / 3) + 2),
+            appBundleID: "com.apple.TextEdit",
+            compositionID: 2
+        )
+        XCTAssertFalse(AIRecommendationRuntime.isEligibleForProviderDispatch(oversizedRaw))
+        XCTAssertFalse(AIRecommendationRuntime.isEligibleForProviderDispatch(oversizedMultibytePrefix))
+
+        let lock = NSLock()
+        nonisolated(unsafe) var loaderCalls = 0
+        let documents = temporaryRecommendationDocumentStores()
+        let lazyRuntime = LazyDefaultAIRecommendationRuntime(
+            providerLoader: {
+                lock.withLock { loaderCalls += 1 }
+                return nil
+            },
+            environmentStore: documents.environment,
+            correctionStore: documents.correction,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink()
+        )
+        let state = await lazyRuntime.recommendation(for: oversizedMultibytePrefix)
+        guard case .ineligible = state else {
+            return XCTFail("expected ineligible for oversized multibyte prefix, got \(state)")
+        }
+        XCTAssertEqual(lock.withLock { loaderCalls }, 0)
+    }
+
+    private func temporaryDirectory() -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KnowTypeAITests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            try? FileManager.default.removeItem(at: url)
+        }
+        return url
+    }
+
+    private func temporaryRecommendationDocumentStores() -> (
+        environment: EnvironmentDocumentStore,
+        correction: CorrectionInstructionStore
+    ) {
+        let directory = temporaryDirectory()
+        return (
+            EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md")),
+            CorrectionInstructionStore(fileURL: directory.appendingPathComponent("CORRECTION.md"))
+        )
+    }
 }
 
 private actor CancellationAwareBlockedFirstLLMProvider: LLMProvider {
@@ -2656,21 +2719,5 @@ private func cancellableRecommendationRequest() -> AIRecommendationRequest {
         ),
         appBundleID: "com.apple.TextEdit",
         compositionID: 1
-    )
-}
-
-private func temporaryDirectory() -> URL {
-    FileManager.default.temporaryDirectory
-        .appendingPathComponent("KnowTypeAITests-\(UUID().uuidString)", isDirectory: true)
-}
-
-private func temporaryRecommendationDocumentStores() -> (
-    environment: EnvironmentDocumentStore,
-    correction: CorrectionInstructionStore
-) {
-    let directory = temporaryDirectory()
-    return (
-        EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md")),
-        CorrectionInstructionStore(fileURL: directory.appendingPathComponent("CORRECTION.md"))
     )
 }

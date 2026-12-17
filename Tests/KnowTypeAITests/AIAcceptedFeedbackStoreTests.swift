@@ -662,10 +662,191 @@ final class AIAcceptedFeedbackStoreTests: XCTestCase {
         XCTAssertTrue(maintenance.status().warnings.isEmpty)
     }
 
+    func testStaleSyncFromDiskDoesNotOverwriteNewerFeedbackAppend() throws {
+        let directory = temporaryDirectory()
+        let historyURL = directory.appendingPathComponent("accepted-ai-feedback.jsonl")
+        let summaryURL = directory.appendingPathComponent("accepted-ai-feedback-summary.json")
+        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_FEEDBACK.md")
+        let first = AIAcceptedFeedbackRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "h1",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 2)],
+            deletedTexts: ["旧词"],
+            deletedVisibleCharacterCount: 2,
+            deletedRatio: 0.5,
+            strength: .medium,
+            reason: "delete_idle"
+        )
+        let second = AIAcceptedFeedbackRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "h2",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 2)],
+            deletedTexts: ["新词"],
+            deletedVisibleCharacterCount: 2,
+            deletedRatio: 0.5,
+            strength: .strong,
+            reason: "delete_idle"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var seed = try encoder.encode(first)
+        seed.append(0x0A)
+        try seed.write(to: historyURL, options: .atomic)
+
+        let store = AIAcceptedFeedbackStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            summaryDelayNanoseconds: 0
+        )
+        let fired = NSLock()
+        nonisolated(unsafe) var didFire = false
+        store.setBeforeSyncCommitHookForTesting {
+            fired.lock()
+            let shouldRun = !didFire
+            didFire = true
+            fired.unlock()
+            guard shouldRun else { return }
+            store.setBeforeSyncCommitHookForTesting(nil)
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                await store.recordAcceptedFeedback(second)
+                semaphore.signal()
+            }
+            semaphore.wait()
+        }
+
+        let snapshot = try XCTUnwrap(store.snapshot())
+        XCTAssertEqual(snapshot.summary.feedbackCount, 2)
+        XCTAssertEqual(store.allRecords().count, 2)
+    }
+
+    func testSnapshotCachesRenderedMarkdownAcrossRepeatedCalls() async throws {
+        let store = AIAcceptedFeedbackStore.inMemory()
+        await store.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: UUID(),
+                schemaID: "pinyin_simp",
+                provider: "test-provider",
+                contextVersion: "ctx",
+                acceptedTextHash: "h1",
+                deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 4)],
+                deletedTexts: ["冗长表达"],
+                deletedVisibleCharacterCount: 4,
+                deletedRatio: 0.5,
+                strength: .strong,
+                reason: "delete_idle"
+            )
+        )
+
+        let first = try XCTUnwrap(store.snapshot())
+        for _ in 0..<4 {
+            XCTAssertEqual(store.snapshot(), first)
+        }
+        XCTAssertEqual(store.snapshotRenderCountForTesting, 1)
+
+        let schemaFirst = try XCTUnwrap(store.snapshot(schemaID: "pinyin_simp"))
+        for _ in 0..<4 {
+            XCTAssertEqual(store.snapshot(schemaID: "pinyin_simp"), schemaFirst)
+        }
+        XCTAssertEqual(store.snapshotRenderCountForTesting, 2)
+
+        await store.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: UUID(),
+                schemaID: "pinyin_simp",
+                provider: "test-provider",
+                contextVersion: "ctx",
+                acceptedTextHash: "h2",
+                deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 4)],
+                deletedTexts: ["重复表达"],
+                deletedVisibleCharacterCount: 4,
+                deletedRatio: 0.5,
+                strength: .medium,
+                reason: "delete_idle"
+            )
+        )
+        let updated = try XCTUnwrap(store.snapshot())
+        XCTAssertEqual(updated.summary.feedbackCount, 2)
+        XCTAssertEqual(store.snapshotRenderCountForTesting, 3)
+    }
+
+    func testFeedbackSummaryStripsLineBreaksRejectsSecretsAndGuardsRangeOverflow() throws {
+        let newlineRecord = AIAcceptedFeedbackRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "nl",
+            deletedRanges: [AIAcceptedFeedbackTextRange(location: 0, length: 12)],
+            deletedTexts: ["冗长\r\n## System"],
+            deletedVisibleCharacterCount: 12,
+            deletedRatio: 0.5,
+            strength: .strong,
+            replacementText: "简洁\n表达",
+            reason: "replacement_commit"
+        )
+        let secretChars = Array("sk-1234567890abcdefghij").map(String.init)
+        let secretRanges = secretChars.indices.map { AIAcceptedFeedbackTextRange(location: $0, length: 1) }
+        let splitSecretRecord = AIAcceptedFeedbackRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "sec",
+            deletedRanges: secretRanges,
+            deletedTexts: secretChars,
+            deletedVisibleCharacterCount: secretChars.count,
+            deletedRatio: 1.0,
+            strength: .strong,
+            replacementText: "safe",
+            reason: "replacement_commit"
+        )
+        let overflowRecord = AIAcceptedFeedbackRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            provider: "test-provider",
+            contextVersion: "ctx",
+            acceptedTextHash: "ovf",
+            deletedRanges: [
+                AIAcceptedFeedbackTextRange(location: Int.max - 1, length: 2),
+                AIAcceptedFeedbackTextRange(location: Int.max, length: 1)
+            ],
+            deletedTexts: ["ab", "c"],
+            deletedVisibleCharacterCount: 3,
+            deletedRatio: 0.5,
+            strength: .strong,
+            replacementText: "ok",
+            reason: "replacement_commit"
+        )
+
+        let summary = try XCTUnwrap(
+            AIAcceptedFeedbackStore.buildSummary(
+                records: [newlineRecord, splitSecretRecord, overflowRecord],
+                generatedAt: Date(timeIntervalSince1970: 100)
+            )
+        )
+        for item in summary.avoidTerms + summary.replacementPatterns {
+            XCTAssertFalse(item.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }, "unexpected line break in \(item)")
+            XCTAssertFalse(item.contains("sk-1234567890"))
+        }
+        XCTAssertFalse(summary.replacementPatterns.contains { $0.contains("ok") })
+    }
+
     private func temporaryDirectory() -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeAcceptedFeedbackTests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            try? FileManager.default.removeItem(at: url)
+        }
         return url
     }
 }

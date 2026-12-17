@@ -623,9 +623,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         self.provider = provider
         self.environmentStore = environmentStore
         self.correctionStore = correctionStore
-        self.debounceNanoseconds = UInt64(max(0, debounceMilliseconds)) * 1_000_000
-        self.hardTimeoutNanoseconds = UInt64(max(1, hardTimeoutMilliseconds)) * 1_000_000
-        self.cancellingDrainGraceNanoseconds = UInt64(max(0, cancellingDrainGraceMilliseconds)) * 1_000_000
+        self.debounceNanoseconds = Self.nanoseconds(fromMilliseconds: debounceMilliseconds, minimum: 0)
+        self.hardTimeoutNanoseconds = Self.nanoseconds(fromMilliseconds: hardTimeoutMilliseconds, minimum: 1)
+        self.cancellingDrainGraceNanoseconds = Self.nanoseconds(fromMilliseconds: cancellingDrainGraceMilliseconds, minimum: 0)
         self.diagnosticSink = diagnosticSink
         self.cacheTTL = max(1, cacheTTL)
         self.requestGate = requestGate
@@ -655,8 +655,7 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             )
             return .ineligible(reason: "AI 不适用")
         }
-        guard Data(request.rawInput.utf8).count <= ProviderRequestBudget.rawInput,
-              request.lockedPrefix.map({ Data($0.utf8).count <= ProviderRequestBudget.lockedPrefix }) ?? true else {
+        guard Self.isWithinInputByteBudget(request) else {
             record(
                 .skippedIneligible,
                 request: request,
@@ -699,8 +698,6 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             )
             return .unavailable(reason: "AI 未配置")
         }
-        let drainGraceNanoseconds = min(hardTimeoutNanoseconds, cancellingDrainGraceNanoseconds)
-        let drainDeadlineNanoseconds = DispatchTime.now().uptimeNanoseconds &+ drainGraceNanoseconds
         switch await requestGate.preflight(
             providerIdentity: providerIdentity,
             generation: providerGeneration,
@@ -796,6 +793,10 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 return .ready(cached)
             }
             record(.cacheMiss, request: request, providerName: provider.providerName, elapsedSince: startedAt)
+            let drainGraceNanoseconds = min(hardTimeoutNanoseconds, cancellingDrainGraceNanoseconds)
+            let (rawDrainDeadline, overflow) = DispatchTime.now().uptimeNanoseconds
+                .addingReportingOverflow(drainGraceNanoseconds)
+            let drainDeadlineNanoseconds = overflow ? UInt64.max : rawDrainDeadline
             var drainedAttemptIDs: Set<UUID> = []
             await drainCancellingAttempts(
                 requestID: requestID,
@@ -1153,9 +1154,19 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
         }
     }
 
+    private static func nanoseconds(fromMilliseconds milliseconds: Int, minimum: Int) -> UInt64 {
+        min(UInt64(max(minimum, milliseconds)), UInt64.max / 1_000_000) * 1_000_000
+    }
+
+    private static func isWithinInputByteBudget(_ request: AIRecommendationRequest) -> Bool {
+        request.rawInput.utf8.count <= ProviderRequestBudget.rawInput
+            && request.lockedPrefix.map({ $0.utf8.count <= ProviderRequestBudget.lockedPrefix }) ?? true
+    }
+
     static func isEligibleForProviderDispatch(_ request: AIRecommendationRequest) -> Bool {
         guard !request.rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               hasUsableRecommendationContext(in: request),
+              isWithinInputByteBudget(request),
               !containsSecretLikeRecommendationText(request) else {
             return false
         }

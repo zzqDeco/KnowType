@@ -34,19 +34,23 @@ revisioned runtime source used by the input method.
   leaking secret values.
 - Runtime load results carry the canonical revision, an opaque SHA-256
   fingerprint of the resolved configuration, the optional provider, and
-  `isUnconfigured` (`true` only when no default profile exists, distinguishing
-  genuinely unconfigured setups from transient credential/Keychain or builder
-  failures so `ProviderRuntimeRegistry` can fast-path the former while retrying
-  the latter). Failing seeded-default loads normalize their
-  random template UUID to `"seeded-default"` so consecutive failures keep a
-  stable fingerprint, and non-finite `timeoutSeconds` values encode canonically
-  so they never collide with `"provider:none"`.
+  `isUnconfigured` (`true` when no default profile exists or resolution fails
+  with deterministic missing credentials — `ProviderError.missingAPIKey` or
+  `KeychainError.osStatus(errSecItemNotFound)` — distinguishing genuinely
+  unconfigured setups from transient Keychain/IPC or builder failures so
+  `ProviderRuntimeRegistry` can fast-path the former while retrying the latter).
+  Failing seeded-default loads normalize their random template UUID to
+  `"seeded-default"` so consecutive failures keep a stable fingerprint, and
+  non-finite `timeoutSeconds` values encode canonically so they never collide
+  with `"provider:none"`.
 - `loadProviderRevision()` and `makeDefaultRevisionLoader` /
   `makeStatCachedRevisionLoader` (`StatCachedProviderRevisionReader`) provide
   the lightweight missed-notification fallback used by
-  `ProviderRuntimeRegistry` before eligible AI dispatch, caching the last
-  observed file revision against `stat()` (`mtime`/`inode`/`size`) metadata so
-  unchanged files avoid repeated `flock(LOCK_SH)` and JSON decode.
+  `ProviderRuntimeRegistry` before eligible AI dispatch, caching non-`nil` file
+  revisions against `stat()` (`device`/`inode`/`size`/`mtime`/`ctime`) metadata
+  so unchanged files avoid repeated `flock(LOCK_SH)` and JSON decode. It never
+  caches `nil` revision failures, and treats only `ENOENT` as `.missing` (other
+  `stat()` errors yield an uncacheable `nil` signature).
 
 ## Tests
 

@@ -143,6 +143,10 @@ public final class AIAcceptedFeedbackStore:
     @unchecked Sendable
 {
     public static let defaultMaxRecordCount = 500
+    private static let avoidTermRegexes: [NSRegularExpression] = [
+        try! NSRegularExpression(pattern: #"[A-Za-z][A-Za-z0-9_./:-]{1,}"#),
+        try! NSRegularExpression(pattern: #"\p{Han}{2,8}"#)
+    ]
 
     private struct DiskStateStamp: Equatable, Sendable {
         var history: FileStatStamp?
@@ -156,16 +160,19 @@ public final class AIAcceptedFeedbackStore:
     private let fileManager: FileManager
     private let diagnosticSink: any AIRecommendationDiagnosticSink
     private let summaryDelayNanoseconds: UInt64
-    private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
     private let lock = NSLock()
     private var records: [AIAcceptedFeedbackRecord] = []
     private var summary: AIAcceptedFeedbackSummary?
     private var schemaSummaries: [String: AIAcceptedFeedbackSummary] = [:]
+    private var cachedSnapshot: AIAcceptedFeedbackContextSnapshot?
+    private var cachedSchemaSnapshots: [String: AIAcceptedFeedbackContextSnapshot] = [:]
     private var summaryTask: Task<Void, Never>?
     private var hasLoadedDiskState: Bool
     private var lastDiskStateStamp: DiskStateStamp?
     private var lastLoadHadCorruptedRows = false
+    private var stateGeneration: UInt64 = 0
+    private var snapshotRenderCount = 0
+    private var beforeSyncCommitHook: (@Sendable () -> Void)?
 
     public init(
         historyURL: URL? = AIAcceptedFeedbackStore.defaultHistoryURL(),
@@ -176,11 +183,6 @@ public final class AIAcceptedFeedbackStore:
         summaryDelayNanoseconds: UInt64 = 1_000_000_000,
         maxRecordCount: Int = AIAcceptedFeedbackStore.defaultMaxRecordCount
     ) {
-        let configuredEncoder = JSONEncoder()
-        configuredEncoder.dateEncodingStrategy = .iso8601
-        let configuredDecoder = JSONDecoder()
-        configuredDecoder.dateDecodingStrategy = .iso8601
-
         self.maxRecordCount = max(1, maxRecordCount)
         self.historyURL = historyURL
         self.summaryURL = summaryURL
@@ -188,8 +190,6 @@ public final class AIAcceptedFeedbackStore:
         self.fileManager = fileManager
         self.diagnosticSink = diagnosticSink
         self.summaryDelayNanoseconds = summaryDelayNanoseconds
-        self.encoder = configuredEncoder
-        self.decoder = configuredDecoder
         self.hasLoadedDiskState = (historyURL == nil)
     }
 
@@ -256,9 +256,22 @@ public final class AIAcceptedFeedbackStore:
     public func snapshot() -> AIAcceptedFeedbackContextSnapshot? {
         syncFromDiskIfNeeded()
         lock.lock()
+        if let cached = cachedSnapshot {
+            lock.unlock()
+            return cached
+        }
         let current = summary
+        let observedGeneration = stateGeneration
         lock.unlock()
-        return current.map(AIAcceptedFeedbackContextSnapshot.init(summary:))
+        guard let current else { return nil }
+        let rendered = AIAcceptedFeedbackContextSnapshot(summary: current)
+        lock.lock()
+        snapshotRenderCount += 1
+        if stateGeneration == observedGeneration {
+            cachedSnapshot = rendered
+        }
+        lock.unlock()
+        return rendered
     }
 
     public func snapshot(schemaID: String?) -> AIAcceptedFeedbackContextSnapshot? {
@@ -267,9 +280,32 @@ public final class AIAcceptedFeedbackStore:
         }
         syncFromDiskIfNeeded()
         lock.lock()
+        if let cached = cachedSchemaSnapshots[schemaID] {
+            lock.unlock()
+            return cached
+        }
         let current = schemaSummaries[schemaID]
+        let observedGeneration = stateGeneration
         lock.unlock()
-        return current.map(AIAcceptedFeedbackContextSnapshot.init(summary:))
+        guard let current else { return nil }
+        let rendered = AIAcceptedFeedbackContextSnapshot(summary: current)
+        lock.lock()
+        snapshotRenderCount += 1
+        if stateGeneration == observedGeneration {
+            cachedSchemaSnapshots[schemaID] = rendered
+        }
+        lock.unlock()
+        return rendered
+    }
+
+    var snapshotRenderCountForTesting: Int {
+        lock.withLock { snapshotRenderCount }
+    }
+
+    func setBeforeSyncCommitHookForTesting(_ hook: (@Sendable () -> Void)?) {
+        lock.lock()
+        beforeSyncCommitHook = hook
+        lock.unlock()
     }
 
     public func allRecords() -> [AIAcceptedFeedbackRecord] {
@@ -287,16 +323,15 @@ public final class AIAcceptedFeedbackStore:
         let currentStamp = Self.diskStateStamp(historyURL: historyURL)
         lock.lock()
         let isUpToDate = hasLoadedDiskState && lastDiskStateStamp == currentStamp
+        let observedGeneration = stateGeneration
+        let hook = beforeSyncCommitHook
         lock.unlock()
         guard !isUpToDate else { return }
 
+        let decoder = Self.makeDecoder()
         let loaded: DecodedJSONLRecords<AIAcceptedFeedbackRecord>
         do {
-            loaded = try Self.loadRecordsFailOpen(
-                from: historyURL,
-                decoder: decoder,
-                fileManager: fileManager
-            )
+            loaded = try Self.loadRecordsFailOpen(from: historyURL, decoder: decoder)
         } catch {
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
@@ -329,10 +364,19 @@ public final class AIAcceptedFeedbackStore:
         }
         let nextSchemaSummaries = Self.buildSchemaSummaries(records: boundedRecords, generatedAt: generatedAt)
 
+        hook?()
+
         lock.lock()
+        guard stateGeneration == observedGeneration else {
+            lock.unlock()
+            return
+        }
+        stateGeneration &+= 1
         records = boundedRecords
         summary = nextSummary
         schemaSummaries = nextSchemaSummaries
+        cachedSnapshot = nil
+        cachedSchemaSnapshots.removeAll()
         hasLoadedDiskState = true
         lastLoadHadCorruptedRows = loaded.corruptedLineCount > 0
         lastDiskStateStamp = (afterStamp == currentStamp) ? currentStamp : nil
@@ -363,8 +407,7 @@ public final class AIAcceptedFeedbackStore:
                 } else {
                     let loaded = try Self.loadRecordsFailOpen(
                         from: historyURL,
-                        decoder: decoder,
-                        fileManager: fileManager
+                        decoder: Self.makeDecoder()
                     )
                     hadCorruptedRows = loaded.corruptedLineCount > 0
                     if loaded.corruptedLineCount > 0 {
@@ -393,6 +436,7 @@ public final class AIAcceptedFeedbackStore:
             }
 
             if let historyURL {
+                let encoder = Self.makeEncoder()
                 if didCompact {
                     try Self.writeRecords(
                         nextRecords,
@@ -407,6 +451,7 @@ public final class AIAcceptedFeedbackStore:
             }
             let updatedStamp = historyURL.map(Self.diskStateStamp(historyURL:))
             lock.lock()
+            stateGeneration &+= 1
             records = nextRecords
             hasLoadedDiskState = true
             lastDiskStateStamp = updatedStamp
@@ -466,8 +511,7 @@ public final class AIAcceptedFeedbackStore:
                     } else {
                         let loaded = try Self.loadRecordsFailOpen(
                             from: historyURL,
-                            decoder: decoder,
-                            fileManager: fileManager
+                            decoder: Self.makeDecoder()
                         )
                         if loaded.corruptedLineCount > 0 {
                             diagnosticSink.record(
@@ -482,7 +526,7 @@ public final class AIAcceptedFeedbackStore:
                             try Self.writeRecords(
                                 currentRecords,
                                 to: historyURL,
-                                encoder: encoder,
+                                encoder: Self.makeEncoder(),
                                 fileManager: fileManager
                             )
                             updatedStamp = Self.diskStateStamp(historyURL: historyURL)
@@ -501,9 +545,12 @@ public final class AIAcceptedFeedbackStore:
                 let nextSummary = Self.buildSummary(records: currentRecords, generatedAt: generatedAt)
                 let nextSchemaSummaries = Self.buildSchemaSummaries(records: currentRecords, generatedAt: generatedAt)
                 lock.lock()
+                stateGeneration &+= 1
                 records = currentRecords
                 summary = nextSummary
                 schemaSummaries = nextSchemaSummaries
+                cachedSnapshot = nil
+                cachedSchemaSnapshots.removeAll()
                 hasLoadedDiskState = true
                 lastDiskStateStamp = updatedStamp
                 lastLoadHadCorruptedRows = false
@@ -801,33 +848,48 @@ public final class AIAcceptedFeedbackStore:
         _ summary: AIAcceptedFeedbackSummary?,
         matches records: [AIAcceptedFeedbackRecord]
     ) -> Bool {
-        guard let rebuilt = buildSummary(records: records, generatedAt: Date()) else {
+        guard !records.isEmpty else {
             return summary == nil
         }
         guard let summary else {
             return false
         }
         return summary.feedbackCount == records.count
-            && summary.historyHash == rebuilt.historyHash
+            && summary.historyHash == historyHash(records)
+    }
+
+    private static func normalizedSingleLine(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+            isLineBreakScalar(scalar) ? " " : scalar
+        }))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    }
+
+    private static func isLineBreakScalar(_ scalar: UnicodeScalar) -> Bool {
+        scalar == "\n"
+            || scalar == "\r"
+            || scalar == "\u{0085}"
+            || scalar == "\u{2028}"
+            || scalar == "\u{2029}"
+    }
+
+    private static func containsLineBreak(_ text: String) -> Bool {
+        text.unicodeScalars.contains(where: isLineBreakScalar)
     }
 
     private static func extractedAvoidTerms(from text: String) -> [String] {
-        let normalized = text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        guard !TextProtection.containsSecretLikeContent(text) else {
+            return []
+        }
+        let normalized = normalizedSingleLine(text)
         guard !normalized.isEmpty,
+              !containsLineBreak(normalized),
               !TextProtection.containsSecretLikeContent(normalized) else {
             return []
         }
         var terms: [String] = []
-        let patterns = [
-            #"[A-Za-z][A-Za-z0-9_./:-]{1,}"#,
-            #"\p{Han}{2,8}"#
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else {
-                continue
-            }
+        for regex in avoidTermRegexes {
             let nsRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
             for match in regex.matches(in: normalized, range: nsRange) {
                 guard let range = Range(match.range, in: normalized) else {
@@ -835,16 +897,20 @@ public final class AIAcceptedFeedbackStore:
                 }
                 let term = String(normalized[range])
                 guard term.count <= 32,
-                      LexicalContextBuilder.sanitizedAcceptedProfileText(term) != nil else {
+                      let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(term),
+                      !containsLineBreak(sanitized),
+                      !TextProtection.containsSecretLikeContent(sanitized) else {
                     continue
                 }
-                terms.append(term)
+                terms.append(sanitized)
             }
         }
         if terms.isEmpty,
            normalized.count <= 24,
-           LexicalContextBuilder.sanitizedAcceptedProfileText(normalized) != nil {
-            terms.append(normalized)
+           let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(normalized),
+           !containsLineBreak(sanitized),
+           !TextProtection.containsSecretLikeContent(sanitized) {
+            terms.append(sanitized)
         }
         return Array(Set(terms)).sorted()
     }
@@ -863,23 +929,27 @@ public final class AIAcceptedFeedbackStore:
         var expectedLocation = first.0.location
         var parts: [String] = []
         for (range, text) in fragments {
-            guard range.location == expectedLocation else {
+            guard range.length >= 0, range.location == expectedLocation else {
+                return nil
+            }
+            let (nextLocation, overflow) = expectedLocation.addingReportingOverflow(range.length)
+            guard !overflow else {
                 return nil
             }
             parts.append(text)
-            expectedLocation += range.length
+            expectedLocation = nextLocation
         }
         return parts.joined()
     }
 
     private static func boundedText(_ text: String?) -> String? {
-        guard let text else {
+        guard let text,
+              !TextProtection.containsSecretLikeContent(text) else {
             return nil
         }
-        let clean = text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        let clean = normalizedSingleLine(text)
         guard !clean.isEmpty,
+              !containsLineBreak(clean),
               !TextProtection.containsSecretLikeContent(clean) else {
             return nil
         }
@@ -890,24 +960,40 @@ public final class AIAcceptedFeedbackStore:
     }
 
     private static func boundedFeedbackSummaryText(_ text: String?) -> String? {
-        guard let clean = boundedText(text) else {
+        guard let text,
+              !TextProtection.containsSecretLikeContent(text),
+              let clean = boundedText(text),
+              let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(clean),
+              !containsLineBreak(sanitized),
+              !TextProtection.containsSecretLikeContent(sanitized) else {
             return nil
         }
-        return LexicalContextBuilder.sanitizedAcceptedProfileText(clean)
+        return sanitized
     }
 
     // MARK: - Persistence Helpers
 
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+
     private static func loadRecordsFailOpen(
         from url: URL,
-        decoder: JSONDecoder,
-        fileManager: FileManager
+        decoder: JSONDecoder
     ) throws -> DecodedJSONLRecords<AIAcceptedFeedbackRecord> {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try readBoundedData(at: url, limit: maximumAcceptedStoreFileByteCount)
         } catch {
-            if isStorageNoSuchFileError(error) || !fileManager.fileExists(atPath: url.path) {
+            if isStorageNoSuchFileError(error) {
                 return DecodedJSONLRecords(records: [], corruptedLineCount: 0)
             }
             throw error
@@ -919,7 +1005,8 @@ public final class AIAcceptedFeedbackStore:
         from url: URL?,
         decoder: JSONDecoder
     ) -> AIAcceptedFeedbackSummary? {
-        guard let url, let data = try? Data(contentsOf: url) else {
+        guard let url,
+              let data = try? readBoundedData(at: url, limit: maximumAcceptedStoreFileByteCount) else {
             return nil
         }
         return try? decoder.decode(AIAcceptedFeedbackSummary.self, from: data)
@@ -950,7 +1037,7 @@ public final class AIAcceptedFeedbackStore:
     private func persistSummary(_ summary: AIAcceptedFeedbackSummary?) throws {
         if let summary {
             if let summaryURL {
-                try secureAtomicWrite(try encoder.encode(summary), to: summaryURL, fileManager: fileManager)
+                try secureAtomicWrite(try Self.makeEncoder().encode(summary), to: summaryURL, fileManager: fileManager)
             }
             if let mirrorURL {
                 try secureAtomicWrite(Data(Self.renderMarkdown(summary).utf8), to: mirrorURL, fileManager: fileManager)

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 import XCTest
 @testable import KnowTypeAI
 import KnowTypeCore
@@ -837,6 +838,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     func testRequestGateClampsRateLimitHintToThirtyMinutesAcrossRestart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let stateURL = directory.appendingPathComponent("gate.json")
         let clock = ProviderGateClock()
         let identity = "long-rate-limit"
@@ -1220,6 +1222,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     func testPersistedDistantFutureCooldownIsBoundedAndWaiterDoesNotTrap() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let stateURL = directory.appendingPathComponent("gate.json")
         let clock = ProviderGateClock()
         let identity = "distant-future-cooldown"
@@ -1311,6 +1314,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     func testPersistentGateStateIsHashedBoundedAndClearsOnInvalidate() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let stateURL = directory.appendingPathComponent("gate.json")
         let now = Date()
         let identity = "provider-with-secret-and-model"
@@ -1340,6 +1344,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     func testPersistentGateTreatsMissingFileErrorVariantsAsEmptyState() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let errors: [NSError] = [
             NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError),
             NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT)),
@@ -2127,6 +2132,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     func testFailureCountClampsAtSixteenAndPersistsMaximumCooldown() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let stateURL = directory.appendingPathComponent("gate.json")
         let now = Date()
         let identity = "clamped-provider"
@@ -2158,6 +2164,7 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
     func testPersistentGateWriterTrimsDeterministicallyAndExpiresAcrossRestart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let stateURL = directory.appendingPathComponent("gate.json")
         let now = Date()
         let identities = (0..<300).map { "provider-\($0)" }
@@ -2205,10 +2212,300 @@ final class ProviderRuntimeRegistryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
     }
 
+    func testStatCachedProviderRevisionReaderDoesNotCacheNilOrNonENOENTStatError() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let appSupport = directory.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        let store = try FileProviderProfileStore.defaultStore(
+            applicationSupportDirectory: appSupport,
+            createDirectory: true
+        )
+        let knowTypeDir = store.fileURL.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: knowTypeDir.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let reader = StatCachedProviderRevisionReader(store: store)
+        // Missing file (ENOENT) -> cached as revision 0.
+        XCTAssertEqual(reader.readRevision(), 0)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 1)
+
+        // chmod 0o000 on knowTypeDir causes EACCES on stat (NOT ENOENT): must NOT hit cached .missing entry.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: knowTypeDir.path)
+        XCTAssertNil(reader.readRevision())
+        XCTAssertEqual(reader.fullLoadCountForTesting, 2)
+        XCTAssertNil(reader.readRevision())
+        XCTAssertEqual(reader.fullLoadCountForTesting, 3)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: knowTypeDir.path)
+
+        // Corrupt providers.v2.json -> nil revision must NOT be cached across repeated reads.
+        try Data("{corrupt".utf8).write(to: store.fileURL, options: .atomic)
+        XCTAssertNil(reader.readRevision())
+        XCTAssertEqual(reader.fullLoadCountForTesting, 4)
+        XCTAssertNil(reader.readRevision())
+        XCTAssertEqual(reader.fullLoadCountForTesting, 5)
+
+        // Writing valid revision 1 recovers and caches cleanly.
+        try FileManager.default.removeItem(at: store.fileURL)
+        _ = try store.transactProfiles(expectedRevision: 0) { $0 }
+        XCTAssertEqual(reader.readRevision(), 1)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 6)
+        XCTAssertEqual(reader.readRevision(), 1)
+        XCTAssertEqual(reader.fullLoadCountForTesting, 6)
+    }
+
+    func testMissingAPIKeyHitsFastPathWhileTransientKeychainErrorRetries() async throws {
+        let cloudProfile = ProviderProfile(
+            displayName: "Cloud",
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.example.com/v1")!,
+            model: "gpt-4.1-mini",
+            secretName: "cloud-secret",
+            isDefault: true
+        )
+        let profileStore = StaticProviderProfileStore(
+            file: ProviderProfilesFile(revision: 3, profiles: [cloudProfile])
+        )
+        let missingLoader = ProviderRuntimeLoader(
+            profileStore: profileStore,
+            secretStore: DictionarySecretStore(values: [:]),
+            loadDefaultsWhenEmpty: false
+        )
+        let missingCounter = AtomicIntCounter()
+        let missingRegistry = ProviderRuntimeRegistry(
+            revisionLoader: { 3 },
+            runtimeLoader: {
+                missingCounter.increment()
+                return missingLoader.loadDefaultProviderRuntime()
+            },
+            revisionUpdates: { AsyncStream { _ in } },
+            capabilityReset: {},
+            diagnosticSink: NoopProviderRuntimeDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+        for _ in 0..<4 {
+            let lease = await missingRegistry.leaseForEligibleDispatch()
+            XCTAssertNil(lease.provider)
+            XCTAssertTrue(lease.isUnconfigured)
+        }
+        XCTAssertEqual(missingCounter.value, 1)
+
+        // Keychain item-not-found is also deterministic unconfigured.
+        let notFoundLoader = ProviderRuntimeLoader(
+            profileStore: profileStore,
+            secretStore: ErroringSecretStore(error: KeychainError.osStatus(errSecItemNotFound)),
+            loadDefaultsWhenEmpty: false
+        )
+        XCTAssertTrue(try XCTUnwrap(notFoundLoader.loadDefaultProviderRuntime()).isUnconfigured)
+
+        // Transient Keychain error remains isUnconfigured == false and retries.
+        let authFailedLoader = ProviderRuntimeLoader(
+            profileStore: profileStore,
+            secretStore: ErroringSecretStore(error: KeychainError.osStatus(errSecAuthFailed)),
+            loadDefaultsWhenEmpty: false
+        )
+        XCTAssertFalse(try XCTUnwrap(authFailedLoader.loadDefaultProviderRuntime()).isUnconfigured)
+    }
+
+    func testPreTransportInvalidationAndImplicitGenerationAdvanceThrowStaleGeneration() async throws {
+        let identity = "implicit-advance"
+        let pause = GateAttemptAdmissionPause()
+        let operationProbe = RequestGateProbe()
+        let gate = ProviderRequestGate(
+            testProbe: ProviderRequestGateTestProbe(),
+            afterAttemptAdmission: {
+                await pause.suspendIfNeeded()
+            }
+        )
+        let staleExecute = Task<Int, Error> {
+            try await gate.execute(providerIdentity: identity, generation: 0) {
+                await operationProbe.markStarted()
+                return 1
+            }
+        }
+        try await waitUntil { await pause.hasEntered }
+        await gate.invalidate(providerIdentity: identity, generation: 0)
+        await pause.release()
+        do {
+            _ = try await staleExecute.value
+            XCTFail("expected staleGeneration")
+        } catch ProviderRequestGateError.staleGeneration {
+            // Expected instead of CancellationError.
+        }
+        let startedCount = await operationProbe.startCount
+        XCTAssertEqual(startedCount, 0)
+
+        // Implicit advance via preflight, beginAttempt (execute), and recordFailure closes pre-transport attempt.
+        for (index, trigger) in ["preflight", "execute", "recordFailure"].enumerated() {
+            let caseID = "implicit-\(trigger)"
+            let casePause = GateAttemptAdmissionPause()
+            let caseOp = RequestGateProbe()
+            let caseCompletion = GateAttemptCompletionProbe()
+            let caseGate = ProviderRequestGate(
+                testProbe: ProviderRequestGateTestProbe(),
+                afterAttemptAdmission: {
+                    await casePause.suspendIfNeeded()
+                }
+            )
+            let oldGen = UInt64(index)
+            let newGen = oldGen + 1
+            let task = Task<Int, Error> {
+                try await caseGate.executeWithHardTimeout(
+                    providerIdentity: caseID,
+                    generation: oldGen,
+                    timeoutNanoseconds: 5_000_000_000,
+                    onAttemptCompletion: { await caseCompletion.recordCompletion() }
+                ) {
+                    await caseOp.markStarted()
+                    return 1
+                }
+            }
+            try await waitUntil { await casePause.hasEntered }
+            switch trigger {
+            case "preflight":
+                let preflight = await caseGate.preflight(providerIdentity: caseID, generation: newGen)
+                XCTAssertEqual(preflight, .available)
+            case "execute":
+                let nextValue = try await caseGate.execute(providerIdentity: caseID, generation: newGen) { 2 }
+                XCTAssertEqual(nextValue, 2)
+            default:
+                await caseGate.recordFailure(
+                    providerIdentity: caseID,
+                    generation: newGen,
+                    failure: ProviderError.httpStatus(500, "err")
+                )
+            }
+            await casePause.release()
+            do {
+                _ = try await task.value
+                XCTFail("expected staleGeneration for \(trigger)")
+            } catch ProviderRequestGateError.staleGeneration {
+                // Expected.
+            }
+            let starts = await caseOp.startCount
+            let completions = await caseCompletion.completionCount
+            XCTAssertEqual(starts, 0, "\(trigger) must not invoke stale operation")
+            XCTAssertEqual(completions, 1, "\(trigger) must complete aborted attempt once")
+        }
+    }
+
+    func testGateRetryableMaxCooldownLocalCommitBoundedEscalationAndSingleTimeoutPersist() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stateURL = directory.appendingPathComponent("gate.json")
+        let clock = ProviderGateClock()
+        let probe = ProviderRequestGateTestProbe()
+        let gate = ProviderRequestGate(now: clock.now, persistenceURL: stateURL, testProbe: probe)
+        let identity = "retryable-max"
+
+        // localCommit never sets a cooldown or writes persistence.
+        for _ in 0..<5 {
+            await gate.recordFailure(
+                providerIdentity: identity,
+                generation: 0,
+                failure: CocoaError(.fileWriteUnknown),
+                forcedClass: .localCommit
+            )
+        }
+        let localCooldown = await gate.cooldownDeadline(providerIdentity: identity, generation: 0)
+        XCTAssertNil(localCooldown)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
+
+        // Retryable failures must not shorten a longer existing active cooldown.
+        for _ in 0..<4 {
+            await gate.recordFailure(
+                providerIdentity: identity,
+                generation: 0,
+                failure: ProviderError.httpStatus(503, "down")
+            )
+        }
+        let expectedLongerRaw = await gate.cooldownDeadline(providerIdentity: identity, generation: 0)
+        let expectedLonger = try XCTUnwrap(expectedLongerRaw)
+        clock.advance(by: -50)
+        await gate.recordFailure(
+            providerIdentity: identity,
+            generation: 0,
+            failure: ProviderError.httpStatus(503, "down")
+        )
+        let afterEarlierClockRaw = await gate.cooldownDeadline(providerIdentity: identity, generation: 0)
+        let afterEarlierClock = try XCTUnwrap(afterEarlierClockRaw)
+        XCTAssertEqual(afterEarlierClock, expectedLonger)
+
+        // Restart reading valid persisted deadline within maximumCooldownInterval must not trigger rewrite.
+        clock.advance(by: 50.1)
+        let readProbe = ProviderRequestGateTestProbe()
+        readProbe.failNextWrites(1)
+        let reloaded = ProviderRequestGate(now: clock.now, persistenceURL: stateURL, testProbe: readProbe)
+        let reloadedDeadline = await reloaded.cooldownDeadline(providerIdentity: identity, generation: 0)
+        XCTAssertEqual(reloadedDeadline, expectedLonger)
+        XCTAssertEqual(readProbe.persistenceWriteFailureCount, 0)
+
+        // Rate-limit escalation expiry is bounded when the clock jumps far backward.
+        let rlID = "rl-escalation-bound"
+        await gate.recordFailure(
+            providerIdentity: rlID,
+            generation: 0,
+            failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
+        )
+        clock.advance(by: -100_000)
+        _ = await gate.cooldownDeadline(providerIdentity: rlID, generation: 0)
+        clock.advance(by: ProviderRequestGate.maximumCooldownInterval + 5 * 60 + 1)
+        await gate.recordFailure(
+            providerIdentity: rlID,
+            generation: 0,
+            failure: ProviderRateLimitError(retryAfterSeconds: nil, bodyByteCount: 0)
+        )
+        let resetDeadlineRaw = await gate.cooldownDeadline(providerIdentity: rlID, generation: 0)
+        let resetDeadline = try XCTUnwrap(resetDeadlineRaw)
+        XCTAssertEqual(resetDeadline.timeIntervalSince(clock.now()), 15, accuracy: 0.5)
+
+        // Timeout below threshold does not persist; timeout reaching threshold persists once (not duplicated on late finish).
+        let timeoutURL = directory.appendingPathComponent("timeout-gate.json")
+        let timeoutProbe = ProviderRequestGateTestProbe()
+        timeoutProbe.failNextWrites(10)
+        let timeoutGate = ProviderRequestGate(now: clock.now, persistenceURL: timeoutURL, testProbe: timeoutProbe)
+        let op1 = SuspendedGateOperation()
+        do {
+            _ = try await timeoutGate.executeWithHardTimeout(
+                providerIdentity: "timeout-id",
+                generation: 0,
+                timeoutNanoseconds: 20_000_000
+            ) {
+                await op1.run()
+                return 1
+            }
+            XCTFail("expected timeout")
+        } catch is TimeoutError {}
+        await op1.finish()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(timeoutProbe.persistenceWriteFailureCount, 0)
+
+        await timeoutGate.recordFailure(providerIdentity: "timeout-id", generation: 0, failure: TimeoutError())
+        let op3 = SuspendedGateOperation()
+        do {
+            _ = try await timeoutGate.executeWithHardTimeout(
+                providerIdentity: "timeout-id",
+                generation: 0,
+                timeoutNanoseconds: 20_000_000
+            ) {
+                await op3.run()
+                return 3
+            }
+            XCTFail("expected timeout")
+        } catch is TimeoutError {}
+        await op3.finish()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(timeoutProbe.persistenceWriteFailureCount, 1)
+    }
+
     private func makeLazyRecommendationRuntime(
         providerRegistry: ProviderRuntimeRegistry
     ) -> LazyDefaultAIRecommendationRuntime {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+        }
         return LazyDefaultAIRecommendationRuntime(
             providerRegistry: providerRegistry,
             environmentStore: EnvironmentDocumentStore(
@@ -2765,6 +3062,17 @@ private final class FlakySecretStore: SecretStore, @unchecked Sendable {
             throw TransientKeychainError()
         }
         return name == secretName ? value : nil
+    }
+
+    func setSecret(_ value: String, named name: String) throws {}
+    func deleteSecret(named name: String) throws {}
+}
+
+private struct ErroringSecretStore: SecretStore, @unchecked Sendable {
+    let error: Error
+
+    func secret(named name: String) throws -> String? {
+        throw error
     }
 
     func setSecret(_ value: String, named name: String) throws {}

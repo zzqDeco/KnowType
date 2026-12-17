@@ -57,16 +57,22 @@
   digests in the preceding rolling 24 hours.
 - Schedule state (`ENV.digest-schedule.json`) stores only `lastDigestAt` and
   recent 24h `successfulDigestTimestamps` (best-effort persisted on success).
-  On decode error or invalid/future timestamps, the runtime fails open: logs
-  `context_schedule_reset`, clears the corrupt file, resets schedule state, and
-  never blocks `record(_:)` or creates a 24-hour blackout.
+  Minor backward NTP clock skew (`<= 60s`) is tolerated (and retained in rolling
+  history); on decode error or timestamps beyond the tolerance, the runtime
+  fails open: logs `context_schedule_reset`, clears the corrupt file, resets
+  schedule state, and never blocks `record(_:)` or creates a 24-hour blackout.
 - Step 2 validates `ProviderRequestBudget` before entering `ProviderRequestGate`
   and runs `ENV.md` update + prefix archive inside
   `eventStore.commitPendingEvents(matching:beforeArchive:)` wrapped by
   `providerRegistry.commitIfCurrent(using:)` so stale generations never write
   `ENV.md` or archive events, and local file errors never pollute provider gate
-  cooldowns.
-- Protected-only, blank, malformed, or single-oversized-line batches are
+  cooldowns. `recordDigestSuccess` runs only when `archiveResult.archived` is
+  `true`; `markDigestFailure` anchors at post-LLM `nowProvider()`; and
+  `pendingContentChanged` (plus `staleGeneration` when `providerRegistry != nil`)
+  sets `digestRerunRequested = true`.
+- Protected-only, blank, malformed, or single-oversized-line batches (including
+  corrupt/whitespace-only files with `unprotectedEventCount == 0`, and skipping
+  the 24-hour pending-age deferral when `oldestEventTimestamp == nil`) are
   archived locally without calling the provider or advancing the provider
   success cadence, and rearm the deadline when an unprotected tail remains.
 - Provider lease application is strictly monotonic using
@@ -79,7 +85,10 @@
   `context_schedule_reset` diagnostics carry counts, durations, and normalized
   reasons only, never typed text or provider output.
 - `deadlineNanoseconds` guards `nanoseconds < Double(UInt64.max)` before
-  converting to `UInt64`, and `deinit` cancels any active `deadlineTask`.
+  converting to `UInt64`, `hardTimeoutMilliseconds` clamps before `* 1_000_000`,
+  `emitDeferredDiagnostic` guards `.isFinite` and clamps deadline and cooldown
+  seconds to `0...Double(Int.max / 2)` (with negative cooldowns clamped to `0`),
+  and `deinit` cancels any active `deadlineTask`.
 
 ## Tests
 

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import KnowTypeCore
 import KnowTypeProviders
@@ -559,6 +560,319 @@ final class AIContextMemoryRuntimeTests: XCTestCase {
         XCTAssertEqual(events.map(\.rawInput), ["valid1", "valid2"])
     }
 
+    func testTypingEventStoreRespectsCrossProcessFlockAndReportsArchivedFlag() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventsDir = directory.appendingPathComponent("events", isDirectory: true)
+        try FileManager.default.createDirectory(at: eventsDir, withIntermediateDirectories: true)
+        let lockURL = eventsDir.appendingPathComponent("typing-events.lock")
+
+        let externalFD = lockURL.path.withCString { Darwin.open($0, O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o600)) }
+        XCTAssertGreaterThanOrEqual(externalFD, 0)
+        defer { _ = Darwin.close(externalFD) }
+        XCTAssertEqual(flock(externalFD, LOCK_EX | LOCK_NB), 0)
+
+        let store = TypingEventStore(eventsDirectoryURL: eventsDir)
+        let event = makeContextEvent(rawInput: "locked", committedText: "加锁")
+        let completed = LockedBoolFlag()
+        let appendStarted = DispatchSemaphore(value: 0)
+        let appendFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async { [store, event, completed, appendStarted, appendFinished] in
+            appendStarted.signal()
+            defer { appendFinished.signal() }
+            do {
+                _ = try store.appendBounded(event)
+                completed.setTrue()
+            } catch {
+                XCTFail("Unexpected appendBounded error while verifying cross-process flock: \(error)")
+            }
+        }
+
+        XCTAssertEqual(appendStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(appendFinished.wait(timeout: .now() + .milliseconds(50)), .timedOut)
+        XCTAssertFalse(completed.value, "TypingEventStore.append must block while another fd holds typing-events.lock")
+
+        XCTAssertEqual(flock(externalFD, LOCK_UN), 0)
+        XCTAssertEqual(appendFinished.wait(timeout: .now() + 5), .success)
+        XCTAssertTrue(completed.value)
+
+        let snapshot = try store.pendingDigestSnapshot()
+        let archived = try store.commitPendingEvents(matching: snapshot) {}
+        XCTAssertTrue(archived.archived)
+
+        let missingResult = try store.commitPendingEvents(matching: snapshot) {}
+        XCTAssertFalse(missingResult.archived)
+        XCTAssertEqual(missingResult, .empty)
+    }
+
+    func testStoragePrimitivesRejectSymlinksGuardOverflowAndRetryExistingLockOnThrow() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let realTarget = directory.appendingPathComponent("target.txt")
+        try Data("original".utf8).write(to: realTarget)
+
+        let symlinkLock = directory.appendingPathComponent("symlink.lock")
+        try FileManager.default.createSymbolicLink(at: symlinkLock, withDestinationURL: realTarget)
+        XCTAssertThrowsError(
+            try withExclusiveFileLock(inProcessLock: NSLock(), lockURL: symlinkLock) { () }
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ELOOP)
+        }
+
+        let symlinkJSONL = directory.appendingPathComponent("symlink.jsonl")
+        try FileManager.default.createSymbolicLink(at: symlinkJSONL, withDestinationURL: realTarget)
+        XCTAssertThrowsError(
+            try appendJSONLLine(Data("{}".utf8), to: symlinkJSONL)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ELOOP)
+        }
+        XCTAssertThrowsError(
+            try appendPrivateData(Data("x".utf8), to: symlinkJSONL)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ELOOP)
+        }
+        XCTAssertEqual(try String(contentsOf: realTarget, encoding: .utf8), "original")
+
+        // Guard maxBytes + 1 overflow when limit is Int.max.
+        XCTAssertEqual(try readBoundedData(at: realTarget, limit: Int.max), Data("original".utf8))
+        let prefix = try readFilePrefix(at: realTarget, maxBytes: Int.max)
+        XCTAssertEqual(prefix.data, Data("original".utf8))
+        XCTAssertFalse(prefix.truncated)
+
+        // withExistingExclusiveFileLock retries body under lock if lock file appears after an unlocked throw.
+        let retryLockURL = directory.appendingPathComponent("retry.lock")
+        var attempts = 0
+        struct TransientRaceError: Error {}
+        let result = try withExistingExclusiveFileLock(inProcessLock: NSLock(), lockURL: retryLockURL) { () -> String in
+            attempts += 1
+            if attempts == 1 {
+                FileManager.default.createFile(atPath: retryLockURL.path, contents: nil)
+                throw TransientRaceError()
+            }
+            return "retried-ok"
+        }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(result, "retried-ok")
+    }
+
+    func testEmitDeferredDiagnosticClampsNonFiniteAndDistantFutureWithoutTrapping() async throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = ManualContextClock(initial: .distantFuture)
+        let diagnostics = LockedDiagnosticRecorder()
+        let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events"))
+        let runtime = AIContextMemoryRuntime(
+            provider: DigestLLMProvider(generatedMarkdown: "## Global Style\n- Ok."),
+            eventStore: eventStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md")),
+            batchSize: 50,
+            minimumInterval: 600,
+            maximumPendingAge: 86_400,
+            diagnosticSink: { diagnostics.record($0) },
+            requestGate: ProviderRequestGate(now: clock.now),
+            nowProvider: clock.now
+        )
+
+        try await eventStore.append(makeContextEvent(rawInput: "far", committedText: "未来", timestamp: .distantFuture))
+        await runtime.processIfNeeded(now: .distantFuture)
+        XCTAssertTrue(diagnostics.hasStage("context_digest_deferred"))
+        if let seconds = diagnostics.lastValue(for: .cooldownRemainingSeconds, inStage: "context_digest_deferred").flatMap(Int.init) {
+            XCTAssertGreaterThanOrEqual(seconds, 0)
+        } else {
+            XCTFail("expected cooldownRemainingSeconds field")
+        }
+    }
+
+    func testDigestSkipsRecordSuccessWhenPendingFileDeletedDuringLLMCall() async throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventsDir = directory.appendingPathComponent("events", isDirectory: true)
+        let eventsURL = eventsDir.appendingPathComponent("typing-events.jsonl")
+        let envURL = directory.appendingPathComponent("ENV.md")
+        let scheduleURL = directory.appendingPathComponent("ENV.digest-schedule.json")
+        let eventStore = TypingEventStore(eventsDirectoryURL: eventsDir)
+        let envStore = EnvironmentDocumentStore(fileURL: envURL)
+        let provider = ControlledDigestProvider()
+        let runtime = AIContextMemoryRuntime(
+            provider: provider,
+            eventStore: eventStore,
+            environmentStore: envStore,
+            batchSize: 1,
+            minimumInterval: 600,
+            requestGate: ProviderRequestGate()
+        )
+
+        try await eventStore.append(makeContextEvent(rawInput: "gone", committedText: "删除"))
+        let task = Task { await runtime.processIfNeeded() }
+        await provider.waitForCall(index: 0)
+        try FileManager.default.removeItem(at: eventsURL)
+        await provider.completeCall(index: 0, result: .success("## Global Style\n- Should not commit."))
+        await task.value
+
+        XCTAssertNil(try envStore.loadDigestScheduleState())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scheduleURL.path))
+    }
+
+    func testMinorBackwardClockSkewPreservesScheduleAndMarkDigestFailureUsesPostLLMClock() async throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = ManualContextClock(initial: Date(timeIntervalSince1970: 1_700_000_000))
+        let envStore = EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md"))
+        let skewedTimestamp = clock.now().addingTimeInterval(30) // within 60s tolerance
+        try envStore.saveDigestScheduleState(
+            EnvironmentDigestScheduleState(
+                lastDigestAt: skewedTimestamp,
+                successfulDigestTimestamps: [skewedTimestamp]
+            )
+        )
+        let diagnostics = LockedDiagnosticRecorder()
+        let eventStore = TypingEventStore(eventsDirectoryURL: directory.appendingPathComponent("events"))
+        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- Deferred.")
+        let runtime = AIContextMemoryRuntime(
+            provider: provider,
+            eventStore: eventStore,
+            environmentStore: envStore,
+            batchSize: 1,
+            minimumInterval: 600,
+            diagnosticSink: { diagnostics.record($0) },
+            requestGate: ProviderRequestGate(now: clock.now),
+            nowProvider: clock.now
+        )
+
+        try await eventStore.append(makeContextEvent(rawInput: "skew", committedText: "时钟", timestamp: clock.now()))
+        await runtime.processIfNeeded(now: clock.now())
+        XCTAssertFalse(diagnostics.hasStage("context_schedule_reset"))
+        let requests = await provider.requests
+        XCTAssertEqual(requests.count, 0)
+
+        // Post-LLM failure cooldown must anchor at nowProvider() after the slow LLM call completes.
+        let failDir = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: failDir) }
+        let failClock = ManualContextClock(initial: Date(timeIntervalSince1970: 1_700_000_000))
+        let failStore = TypingEventStore(eventsDirectoryURL: failDir.appendingPathComponent("events"))
+        let controlled = ControlledDigestProvider()
+        let failRuntime = AIContextMemoryRuntime(
+            provider: controlled,
+            eventStore: failStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: failDir.appendingPathComponent("ENV.md")),
+            batchSize: 1,
+            minimumInterval: 1,
+            requestGate: ProviderRequestGate(now: failClock.now),
+            nowProvider: failClock.now
+        )
+        try await failStore.append(makeContextEvent(rawInput: "fail", committedText: "失败", timestamp: failClock.now()))
+        let failTask = Task { await failRuntime.processIfNeeded(now: failClock.now()) }
+        await controlled.waitForCall(index: 0)
+        failClock.advance(by: 120)
+        await controlled.completeCall(index: 0, result: .failure(EnvironmentDocumentError.invalidDigestCandidate))
+        await failTask.value
+
+        // Immediately after failure at t+120, local 60s cooldown must still be active (no 2nd call).
+        await failRuntime.processIfNeeded(now: failClock.now())
+        let callCount = await controlled.callCount
+        XCTAssertEqual(callCount, 1)
+    }
+
+    func testCorruptAndWhitespaceOnlyEventFileArchivesWithoutInfiniteDeferral() async throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventsDir = directory.appendingPathComponent("events", isDirectory: true)
+        try FileManager.default.createDirectory(at: eventsDir, withIntermediateDirectories: true)
+        try Data("not-json\n   \t \n".utf8).write(to: eventsDir.appendingPathComponent("typing-events.jsonl"))
+
+        let provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- Never called.")
+        let eventStore = TypingEventStore(eventsDirectoryURL: eventsDir)
+        let runtime = AIContextMemoryRuntime(
+            provider: provider,
+            eventStore: eventStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md")),
+            batchSize: 50,
+            minimumInterval: 600,
+            maximumPendingAge: 86_400,
+            requestGate: ProviderRequestGate()
+        )
+
+        await runtime.processIfNeeded()
+        let requests = await provider.requests
+        let deadline = await runtime.scheduledDeadlineForTesting()
+        XCTAssertEqual(requests.count, 0)
+        XCTAssertNil(deadline)
+        XCTAssertEqual(try eventStore.inventory().eventCount, 0)
+    }
+
+    func testPendingContentChangedAndStaleGenerationScheduleRerun() async throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventsDir = directory.appendingPathComponent("events", isDirectory: true)
+        let eventsURL = eventsDir.appendingPathComponent("typing-events.jsonl")
+        let eventStore = TypingEventStore(eventsDirectoryURL: eventsDir)
+        let provider = ControlledDigestProvider()
+        let runtime = AIContextMemoryRuntime(
+            provider: provider,
+            eventStore: eventStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: directory.appendingPathComponent("ENV.md")),
+            batchSize: 1,
+            minimumInterval: 1,
+            requestGate: ProviderRequestGate()
+        )
+
+        try await eventStore.append(makeContextEvent(rawInput: "first", committedText: "第一"))
+        let firstTask = Task { await runtime.processIfNeeded() }
+        await provider.waitForCall(index: 0)
+        // Rewrite the pending file completely so commitPendingEvents throws pendingContentChanged.
+        try FileManager.default.removeItem(at: eventsURL)
+        try await eventStore.append(makeContextEvent(rawInput: "second", committedText: "第二"))
+        await provider.completeCall(index: 0, result: .success("## Global Style\n- First."))
+        await firstTask.value
+
+        await provider.waitForCall(index: 1)
+        await provider.completeCall(index: 1, result: .success("## Global Style\n- Second."))
+        try await waitUntil { (try? eventStore.inventory().eventCount) == 0 }
+        let totalCalls = await provider.callCount
+        XCTAssertEqual(totalCalls, 2)
+
+        // Stale generation during providerRegistry digest schedules a rerun on the newer generation.
+        let staleDir = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: staleDir) }
+        let staleEventsDir = staleDir.appendingPathComponent("events", isDirectory: true)
+        let staleStore = TypingEventStore(eventsDirectoryURL: staleEventsDir)
+        let gen1Provider = ControlledDigestProvider()
+        let gen2Provider = DigestLLMProvider(generatedMarkdown: "## Global Style\n- Gen2.")
+        let source = MutableRegistrySource(
+            revision: 1,
+            fingerprint: String(repeating: "a", count: 64),
+            provider: gen1Provider
+        )
+        let gate = ProviderRequestGate()
+        let registry = ProviderRuntimeRegistry(
+            revisionLoader: { source.revision },
+            runtimeLoader: { source.loadResult() },
+            revisionUpdates: { AsyncStream { _ in } },
+            capabilityReset: {},
+            diagnosticSink: NoopProviderRuntimeDiagnosticSink(),
+            requestGate: gate
+        )
+        let staleRuntime = AIContextMemoryRuntime(
+            providerRegistry: registry,
+            eventStore: staleStore,
+            environmentStore: EnvironmentDocumentStore(fileURL: staleDir.appendingPathComponent("ENV.md")),
+            batchSize: 1,
+            minimumInterval: 1
+        )
+        try await staleStore.append(makeContextEvent(rawInput: "stale", committedText: "旧代"))
+        let staleTask = Task { await staleRuntime.processIfNeeded() }
+        await gen1Provider.waitForCall(index: 0)
+        // Advance source revision without touching staleRuntime directly, then trigger staleGeneration.
+        source.update(revision: 2, fingerprint: String(repeating: "b", count: 64), provider: gen2Provider)
+        await gate.invalidate(providerIdentity: String(repeating: "a", count: 64), generation: 1)
+        await gen1Provider.completeCall(index: 0, result: .success("## Global Style\n- Gen1."))
+        await staleTask.value
+
+        try await waitUntil { (try? staleStore.inventory().eventCount) == 0 }
+        let gen2Requests = await gen2Provider.requests
+        XCTAssertEqual(gen2Requests.count, 1)
+    }
+
     // MARK: - Helpers
 
     private func makeTemporaryDirectory() -> URL {
@@ -711,6 +1025,70 @@ private final class LockedDiagnosticRecorder: @unchecked Sendable {
         defer { lock.unlock() }
         return entries.contains { fields in
             fields.contains { $0.key == .stage && $0.value == stage }
+        }
+    }
+
+    func lastValue(for key: InputDebugDiagnostics.FieldKey, inStage stage: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.last { fields in
+            fields.contains { $0.key == .stage && $0.value == stage }
+        }?.first { $0.key == key }?.value
+    }
+}
+
+private final class LockedBoolFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+
+    func setTrue() {
+        lock.lock()
+        flag = true
+        lock.unlock()
+    }
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return flag
+    }
+}
+
+private actor ControlledDigestProvider: LLMProvider {
+    let providerName = "controlled-digest"
+    private(set) var callCount = 0
+    private var callWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var resultContinuations: [Int: CheckedContinuation<String, Error>] = [:]
+    private var pendingResults: [Int: Result<String, Error>] = [:]
+
+    func complete(_ request: LLMRequest) async throws -> LLMResponse {
+        let index = callCount
+        callCount += 1
+        if let waiters = callWaiters.removeValue(forKey: index) {
+            waiters.forEach { $0.resume() }
+        }
+        let text: String = try await withCheckedThrowingContinuation { continuation in
+            if let pending = pendingResults.removeValue(forKey: index) {
+                continuation.resume(with: pending)
+            } else {
+                resultContinuations[index] = continuation
+            }
+        }
+        return LLMResponse(candidates: [LLMCandidate(text: text, confidence: 0.9)])
+    }
+
+    func waitForCall(index: Int) async {
+        guard callCount <= index else { return }
+        await withCheckedContinuation { continuation in
+            callWaiters[index, default: []].append(continuation)
+        }
+    }
+
+    func completeCall(index: Int, result: Result<String, Error>) {
+        if let continuation = resultContinuations.removeValue(forKey: index) {
+            continuation.resume(with: result)
+        } else {
+            pendingResults[index] = result
         }
     }
 }

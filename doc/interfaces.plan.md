@@ -830,9 +830,10 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
 - requires a usable provider lease before any registry-backed event is
   appended, so text entered with a missing or disabled provider is not retained
   for later upload
-- writes JSONL events under `~/.knowtype/events/typing-events.jsonl` via a single
-  `O_WRONLY | O_APPEND` write (setting `0600` only on file creation or atomic
-  compaction/archive rewrites, never `chmod`ing on every append or read)
+- writes JSONL events under `~/.knowtype/events/typing-events.jsonl` via
+  `appendJSONLLine` under the exclusive `events/typing-events.lock` `flock`
+  (setting `0600` only on file creation or atomic compaction/archive rewrites,
+  never `chmod`ing on every append or read)
 - limits AI raw input and locked prefix to 4 KiB UTF-8 before dispatch; event
   text fields are bounded to 2,048 Unicode scalars before JSONL append
 - caps pending data at 500 events or 1 MiB; overflow atomically compacts to the
@@ -853,7 +854,7 @@ log stream --predicate 'subsystem == "com.knowtype.inputmethod.KnowType" && cate
      the newly written archive) and best-effort persists
      `ENV.digest-schedule.json` (`lastDigestAt` + rolling 24h success timestamps)
 - fails open on corrupt, undecodable, or future-timestamp
-  `ENV.digest-schedule.json`: emits `context_schedule_reset`, removes the bad
+  `ENV.digest-schedule.json` (tolerating minor backward NTP skew `<= 60s`): emits `context_schedule_reset`, removes the bad
   schedule file, resets schedule state cleanly, and never blocks `record(_:)` or
   imposes a 24-hour blackout
 - summarizes through one actor-owned deadline task for batch age, interval,
