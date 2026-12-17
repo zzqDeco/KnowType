@@ -641,12 +641,12 @@ Resolver source priority:
 5. an otherwise valid deferred scoped cache
 6. safe screen fallback inside the visible frame
 
-The resolver accepts zero-width caret rects with valid height and tolerates
-valid on-screen zero-height caret rects by supplying an 18 pt fallback height,
-while still rejecting `CGRect.zero`, non-finite, offscreen, or stale
-cross-composition anchors. Anchor diagnostics contain only probe count, source,
-scope metadata, and rejection reason; they do not include user text or raw
-geometry.
+The resolver accepts zero-width caret rects with height strictly greater than
+`minimumCaretHeight` (`3` pt) and rejects zero-height (`height <= 3` pt,
+including `CGRect.zero` and non-zero-width or slightly offset origin sentinel
+rects such as `(0, 0, 1, 0)`), non-finite, offscreen, or stale cross-composition
+anchors. Anchor diagnostics contain only probe count, source, scope metadata,
+and rejection reason; they do not include user text or raw geometry.
 
 ## Shortcut Contract
 

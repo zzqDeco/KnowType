@@ -5,10 +5,11 @@
 Current behavior:
 
 - validates candidate anchor rects before the panel consumes them
-- accepts zero-width caret rects when height and screen intersection are valid
-- accepts valid on-screen zero-height caret rects by supplying a fallback caret
-  height (`18` pt), while still rejecting the `CGRect.zero` sentinel,
-  non-finite rects, and offscreen rects
+- accepts zero-width caret rects when height is strictly greater than
+  `minimumCaretHeight` (`3` pt) and screen intersection is valid
+- rejects zero-height rects (`height <= 3` pt, including `CGRect.zero` and
+  non-zero-width or slightly offset origin sentinel rects such as `(0, 0, 1, 0)`
+  returned by Chromium/Electron hosts), non-finite rects, and offscreen rects
 - normalizes negative-width or negative-height rects before validation
 - resolves anchors in this order: at most four marked/selected `firstRect`
   requests, same-composition/app/screen cache whenever that cached screen is
@@ -17,7 +18,7 @@ Current behavior:
   (querying client PID first, then matching bundle-identifier running app PIDs,
   before falling back to `frontmostApplication`), an otherwise valid deferred
   scoped cache, and safe screen fallback
-- in `CandidateAnchorCoordinateConverter.appKitRect(fromAccessibilityRect:screens:)`, standardizes the incoming Accessibility rect and rejects `CGRect.zero` sentinel rects (plus null/infinite/non-finite rects) before Y-flipping against the menu-bar screen top, preventing `.zero` from snapping the panel to the top-left corner
+- in `CandidateAnchorCoordinateConverter.appKitRect(fromAccessibilityRect:screens:)`, standardizes the incoming Accessibility rect and rejects zero-height rects (`height <= minimumCaretHeight`, including `CGRect.zero`, plus null/infinite/non-finite rects) before Y-flipping against the menu-bar screen top, preventing sentinel rects from snapping the panel to a screen corner
 - sets a `0.05` s `AXUIElementSetMessagingTimeout` on both `appElement` and `focusedAXElement`, snapshots `screens` once per `resolve()` (computing `client.processIdentifier` lazily only when AX fallback is reached), caches `perfDebugEnabled` alongside `traceEnabled`, and evaluates `rejectionReason` once per candidate rect
 - clamps marked and selection endpoints to valid IMK inline-session indexes and
   does not perform per-character backtracking
