@@ -18,12 +18,18 @@ locked.
   sentences or repeat the prefix.
 - Non-positive `maxCandidates` (`<= 0`) returns `[]` immediately before any
   provider call or `.prefix(_:)` slicing.
-- Repeated-prefix repair removes the exact normalized prefix and trims only
-  leading whitespace/protocol separators (`|` and `｜`) plus trailing
-  whitespace, preserving legitimate trailing `|` characters (such as Markdown
-  table rows). Chinese and English comma, period, semicolon, colon, exclamation,
-  question, and ideographic comma (`！`, `!`, `？`, `?`, `、`) remain part of
-  the suffix.
+- Repeated-prefix repair removes the exact normalized prefix and trims leading
+  protocol separators (`|` and `｜`) plus trailing whitespace, preserving
+  legitimate trailing `|` characters (such as Markdown table rows). Chinese and
+  English comma, period, semicolon, colon, exclamation, question, and
+  ideographic comma (`！`, `!`, `？`, `?`, `、`) remain part of the suffix.
+  When the remainder immediately after the removed prefix starts with horizontal
+  whitespace (space or tab) and its first non-whitespace character is not a
+  protocol separator (`|`/`｜`), a single leading space is preserved if
+  `lockedPrefix` does not already end with whitespace (for example,
+  `"KnowType"` + `"KnowType is fast"` -> `" is fast"` and `"I think,"` +
+  `"I think, therefore I am"` -> `" therefore I am"`), matching suffix-only
+  candidates.
 - For suffix-only candidates, leading blank lines and trailing whitespace are
   trimmed, while a single leading space is preserved when the original
   candidate began with horizontal whitespace (space or tab) and `lockedPrefix`
