@@ -1654,7 +1654,7 @@ final class ProviderProfileTests: XCTestCase {
         )
 
         XCTAssertEqual(result.candidateCount, 1)
-        XCTAssertEqual(result.firstCandidateText, "continues safely")
+        XCTAssertEqual(result.firstCandidateText, " continues safely")
     }
 
     func testRuntimeLoaderFailingSeededDefaultProducesDeterministicFingerprint() throws {

@@ -16,40 +16,16 @@ public struct GeminiNativeProvider: LLMProvider {
 
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
         let sanitizedModel = try Self.sanitizedModelIdentifier(configuration.model)
-        let cacheKey = StructuredOutputFallback.capabilityKey(
+        return try await ProviderCapabilityFallbackExecutor.execute(
             providerName: providerName,
             configuration: configuration,
             model: sanitizedModel
-        )
-        if await StructuredOutputCapabilityCache.shared.fallbackMode(for: cacheKey) != nil {
-            return try await complete(
+        ) { attempt in
+            try await complete(
                 request,
                 sanitizedModel: sanitizedModel,
-                structuredOutput: false,
-                diagnostics: [StructuredOutputFallback.unsupportedCachedDiagnostic]
-            )
-        }
-
-        do {
-            return try await complete(
-                request,
-                sanitizedModel: sanitizedModel,
-                structuredOutput: true
-            )
-        } catch {
-            guard let fallbackMode = StructuredOutputFallback.nextFallbackMode(
-                after: .jsonSchema,
-                from: error,
-                providerName: providerName
-            ) else {
-                throw error
-            }
-            await StructuredOutputCapabilityCache.shared.markUnsupported(cacheKey, mode: fallbackMode)
-            return try await complete(
-                request,
-                sanitizedModel: sanitizedModel,
-                structuredOutput: false,
-                diagnostics: [StructuredOutputFallback.unsupportedDiagnostic]
+                outputMode: attempt.outputMode,
+                diagnostics: attempt.diagnostics
             )
         }
     }
@@ -57,7 +33,7 @@ public struct GeminiNativeProvider: LLMProvider {
     private func complete(
         _ request: LLMRequest,
         sanitizedModel: String,
-        structuredOutput: Bool,
+        outputMode: StructuredOutputMode,
         diagnostics: [String] = []
     ) async throws -> LLMResponse {
         let endpointURL = try configuration.endpoint(
@@ -72,11 +48,16 @@ public struct GeminiNativeProvider: LLMProvider {
         let userPayload = try PromptBuilder.userPayload(for: request)
         var generationConfig: [String: Any] = [
             "temperature": 0.2,
-            "maxOutputTokens": LLMOutputContract.maxOutputTokens(for: request),
-            "responseMimeType": "application/json"
+            "maxOutputTokens": LLMOutputContract.maxOutputTokens(for: request)
         ]
-        if structuredOutput {
+        switch outputMode {
+        case .jsonSchema:
+            generationConfig["responseMimeType"] = "application/json"
             generationConfig["responseSchema"] = LLMOutputContract.geminiResponseSchema(for: request.task)
+        case .jsonObject:
+            generationConfig["responseMimeType"] = "application/json"
+        case .promptOnly:
+            break
         }
         urlRequest.httpBody = try jsonData([
             "systemInstruction": [

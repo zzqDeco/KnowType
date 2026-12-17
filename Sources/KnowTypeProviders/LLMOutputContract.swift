@@ -408,6 +408,8 @@ enum StructuredOutputFallback {
             || lowercased.contains("responseformat")
             || lowercased.contains("response_schema")
             || lowercased.contains("responseschema")
+            || lowercased.contains("response_mime_type")
+            || lowercased.contains("responsemimetype")
             || lowercased.contains("additionalproperties")
             || lowercased.contains("output_config")
             || lowercased.contains("outputconfig") {

@@ -560,4 +560,26 @@ final class PrefixContinuationEngineTests: XCTestCase {
             ContinuationSanitizationResult(text: nil, reason: .stillRepeatsPrefix)
         )
     }
+
+    func testRepeatedPrefixRepairPreservesLeadingSpaceUnlessProtocolSeparatorOrTrailingPrefixSpace() {
+        let cases: [(prefix: String, response: String, expected: String)] = [
+            ("KnowType", "KnowType is fast", " is fast"),
+            ("I think,", "I think, therefore I am", " therefore I am"),
+            ("KnowType ", "KnowType is fast", "is fast"),
+            ("KnowType", "KnowType | is fast", "is fast"),
+            ("KnowType", "KnowType ｜ is fast", "is fast"),
+            ("KnowType", "KnowTypes", "s"),
+            ("KnowType", "KnowType\nis fast", "is fast")
+        ]
+        for testCase in cases {
+            XCTAssertEqual(
+                PrefixContinuationEngine.sanitizeContinuationDetailed(
+                    testCase.response,
+                    lockedPrefix: testCase.prefix
+                ),
+                ContinuationSanitizationResult(text: testCase.expected, reason: .repeatedPrefixRepaired),
+                "\(testCase.prefix) + \(testCase.response)"
+            )
+        }
+    }
 }

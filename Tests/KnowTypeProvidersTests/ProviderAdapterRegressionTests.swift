@@ -1206,4 +1206,173 @@ final class ProviderAdapterRegressionTests: XCTestCase {
         let postResetRequest = await postResetClient.capturedRequest()
         XCTAssertNotNil(try requestBodyObject(postResetRequest)["thinking"])
     }
+
+    func testProviderRequestBudgetHandlesEmptyAndSingleCharCRLFEnvironmentSections() throws {
+        func makeRequest(env: String) -> LLMRequest {
+            LLMRequest(
+                task: .continuation,
+                lockedPrefix: "测试",
+                rawInput: "ceshi",
+                locale: .mixed,
+                contextDocuments: ["ENV.md": env]
+            )
+        }
+
+        let validCases = [
+            "<!-- KNOWTYPE:BEGIN GENERATED -->\r\n<!-- KNOWTYPE:END GENERATED -->\r\n## User Notes\r\n",
+            "<!-- KNOWTYPE:BEGIN GENERATED -->\r\nx\r\n<!-- KNOWTYPE:END GENERATED -->\r\n## User Notes\r\ny",
+            "<!-- KNOWTYPE:BEGIN GENERATED -->\r\n\r\n<!-- KNOWTYPE:END GENERATED -->\r\n## User Notes\r\n\r\n",
+            "<!-- KNOWTYPE:BEGIN GENERATED -->\r\n" + String(repeating: "a", count: 4_096) + "\r\n<!-- KNOWTYPE:END GENERATED -->\r\n## User Notes\r\n" + String(repeating: "b", count: 3_000)
+        ]
+        for env in validCases {
+            XCTAssertNoThrow(try ProviderRequestBudget.validate(makeRequest(env: env)))
+        }
+
+        let overGenerated = "<!-- KNOWTYPE:BEGIN GENERATED -->\r\n"
+            + String(repeating: "a", count: 4_097)
+            + "\r\n<!-- KNOWTYPE:END GENERATED -->"
+        XCTAssertThrowsError(try ProviderRequestBudget.validate(makeRequest(env: overGenerated))) { error in
+            XCTAssertEqual((error as? ProviderRequestBudgetError)?.component, "generated")
+            XCTAssertEqual((error as? ProviderRequestBudgetError)?.byteCount, 4_097)
+        }
+
+        let overNotes = "## User Notes\r\n" + String(repeating: "b", count: 4_097)
+        XCTAssertThrowsError(try ProviderRequestBudget.validate(makeRequest(env: overNotes))) { error in
+            XCTAssertEqual((error as? ProviderRequestBudgetError)?.component, "user_notes")
+            XCTAssertEqual((error as? ProviderRequestBudgetError)?.byteCount, 4_097)
+        }
+    }
+
+    func testStructuredResponseNormalizerUnwrapsCRLFFencesWithEmptyAndPlainBodies() throws {
+        XCTAssertEqual(StructuredResponseNormalizer.unwrapMarkdownCodeFence("```json\r\n\r\n```"), "")
+        XCTAssertEqual(StructuredResponseNormalizer.unwrapMarkdownCodeFence("```json\r\nplain\r\n```"), "plain")
+        XCTAssertThrowsError(
+            try StructuredResponseNormalizer.normalizeText("```json\r\n\r\n```", task: .continuation)
+        ) { error in
+            XCTAssertEqual(
+                error as? ProviderError,
+                .invalidResponse("structured_decode_error: empty text content")
+            )
+        }
+        let mixed = try StructuredResponseNormalizer.normalizeText(
+            "```json\r\n{\"candidates\":[{\"text\":\"ok\"}]}\n```",
+            task: .continuation
+        )
+        XCTAssertEqual(mixed.candidates.first?.text, "ok")
+    }
+
+    func testSanitizedTransportErrorScrubsNestedCollectionsTasksAndNonURLErrorDomains() throws {
+        let secretURL = URL(string: "https://alice:hunter2@api.example.com/v1/models?key=TOPSECRET#frag")!
+        var secretRequest = URLRequest(url: secretURL)
+        secretRequest.setValue("Bearer SUPERSECRET", forHTTPHeaderField: "Authorization")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: secretRequest)
+
+        let deep: [String: Any] = ["a": ["b": ["c": ["d": ["e": ["f": secretURL]]]]]]
+        let urlError = URLError(
+            .cannotConnectToHost,
+            userInfo: [
+                "items": [secretURL, "embedded \(secretURL.absoluteString)", secretRequest, task],
+                "meta": ["url": secretURL, "req": secretRequest],
+                "deep": deep
+            ]
+        )
+        let scrubbedURL = try XCTUnwrap(URLSessionHTTPClient.sanitizedTransportError(urlError) as? URLError)
+        let renderedURL = String(describing: scrubbedURL)
+        XCTAssertFalse(renderedURL.contains("TOPSECRET"))
+        XCTAssertFalse(renderedURL.contains("hunter2"))
+        XCTAssertFalse(renderedURL.contains("SUPERSECRET"))
+        let items = try XCTUnwrap(scrubbedURL.errorUserInfo["items"] as? [Any])
+        XCTAssertEqual(items[2] as? String, "<redacted URLRequest>")
+        XCTAssertEqual(items[3] as? String, "<redacted URLSessionTask>")
+
+        let underlying = NSError(
+            domain: NSURLErrorDomain,
+            code: NSURLErrorTimedOut,
+            userInfo: [NSURLErrorFailingURLErrorKey: secretURL]
+        )
+        let nonURLDomain = NSError(
+            domain: "CFNetworkCustomDomain",
+            code: 7,
+            userInfo: [
+                NSUnderlyingErrorKey: underlying,
+                "endpoint": secretURL
+            ]
+        )
+        let scrubbedNonURL = URLSessionHTTPClient.sanitizedTransportError(nonURLDomain) as NSError
+        XCTAssertEqual(scrubbedNonURL.domain, "CFNetworkCustomDomain")
+        XCTAssertFalse(String(describing: scrubbedNonURL).contains("TOPSECRET"))
+
+        let plain = NSError(
+            domain: "PlainCustomDomain",
+            code: 9,
+            userInfo: [NSLocalizedDescriptionKey: "plain failure"]
+        )
+        let unchanged = URLSessionHTTPClient.sanitizedTransportError(plain) as NSError
+        XCTAssertTrue(unchanged === plain)
+
+        var invalidUTF8Body = Data("error: ".utf8)
+        invalidUTF8Body.append(contentsOf: [0xFF, 0xFE])
+        invalidUTF8Body.append(contentsOf: " response_schema unsupported".utf8)
+        let decoded = truncatedErrorBody(from: invalidUTF8Body)
+        XCTAssertTrue(decoded.contains("error:"))
+        XCTAssertTrue(decoded.contains("response_schema unsupported"))
+    }
+
+    func testGeminiFallsBackFromJSONSchemaToJSONObjectToPromptOnlyAndCaches() async throws {
+        await ProviderRuntimeCapabilityState.reset()
+        let ok = #"{"candidates":[{"content":{"parts":[{"text":"{\"candidates\":[{\"text\":\"gemma ok\"}]}"}]}}]}"#
+        let client = SequencedMockHTTPClient(responses: [
+            (json: #"{"error":{"message":"response_schema is not supported"}}"#, statusCode: 400),
+            (json: #"{"error":{"message":"Unsupported response_mime_type: application/json"}}"#, statusCode: 400),
+            (json: ok, statusCode: 200),
+            (json: ok, statusCode: 200)
+        ])
+        let provider = GeminiNativeProvider(
+            configuration: ProviderConfiguration(
+                kind: .geminiNative,
+                baseURL: URL(string: "https://gemini-prompt-only.example.com")!,
+                apiKey: "key",
+                model: "gemma-3-27b-it"
+            ),
+            httpClient: client
+        )
+
+        let first = try await provider.complete(llmRequest)
+        XCTAssertEqual(first.candidates.first?.text, "gemma ok")
+        XCTAssertEqual(first.diagnostics, ["structured_schema_unsupported"])
+
+        let second = try await provider.complete(llmRequest)
+        XCTAssertEqual(second.candidates.first?.text, "gemma ok")
+        XCTAssertEqual(second.diagnostics, ["structured_schema_unsupported_cached"])
+
+        let requests = await client.capturedRequests()
+        XCTAssertEqual(requests.count, 4)
+
+        let gen0 = try XCTUnwrap((try requestBodyObject(requests[0]))["generationConfig"] as? [String: Any])
+        XCTAssertNotNil(gen0["responseSchema"])
+        XCTAssertEqual(gen0["responseMimeType"] as? String, "application/json")
+
+        let gen1 = try XCTUnwrap((try requestBodyObject(requests[1]))["generationConfig"] as? [String: Any])
+        XCTAssertNil(gen1["responseSchema"])
+        XCTAssertEqual(gen1["responseMimeType"] as? String, "application/json")
+
+        let gen2 = try XCTUnwrap((try requestBodyObject(requests[2]))["generationConfig"] as? [String: Any])
+        XCTAssertNil(gen2["responseSchema"])
+        XCTAssertNil(gen2["responseMimeType"])
+
+        let gen3 = try XCTUnwrap((try requestBodyObject(requests[3]))["generationConfig"] as? [String: Any])
+        XCTAssertNil(gen3["responseSchema"])
+        XCTAssertNil(gen3["responseMimeType"])
+
+        XCTAssertEqual(
+            StructuredOutputFallback.nextFallbackMode(
+                after: .jsonObject,
+                from: ProviderError.httpStatus(400, #"{"error":{"message":"Unknown name \"responseMimeType\""}}"#),
+                providerName: "gemini_native"
+            ),
+            .promptOnly
+        )
+    }
 }

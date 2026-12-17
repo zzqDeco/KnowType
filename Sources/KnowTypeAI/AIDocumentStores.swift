@@ -158,12 +158,13 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
             return cached
         }
         if !fileManager.fileExists(atPath: fileURL.path) {
-            try ensureExists(defaultContent: Self.defaultContent)
-            let snapshot = AIDocumentSnapshot(content: Self.defaultContent)
-            if let stamp = fileStatStamp(at: fileURL) {
-                cache.store(snapshot, for: stamp)
+            do {
+                try ensureExists(defaultContent: Self.defaultContent)
+            } catch where isStorageReadOnlyOrPermissionError(error) {
+                guard fileManager.fileExists(atPath: fileURL.path) else {
+                    return AIDocumentSnapshot(content: Self.defaultContent)
+                }
             }
-            return snapshot
         }
 
         let beforeStamp = fileStatStamp(at: fileURL)
@@ -210,18 +211,13 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
             userNotes: rawUserNotes
         )
         try secureAtomicWrite(Data(persisted.utf8), to: fileURL, fileManager: fileManager)
+        cache.invalidate()
 
         let projected = Self.projectedDocument(
             generated: trimmedGenerated,
             userNotes: rawUserNotes
         )
-        let snapshot = AIDocumentSnapshot(content: projected)
-        if let stamp = fileStatStamp(at: fileURL) {
-            cache.store(snapshot, for: stamp)
-        } else {
-            cache.invalidate()
-        }
-        return snapshot
+        return AIDocumentSnapshot(content: projected)
     }
 
     public func loadDigestScheduleState() throws -> EnvironmentDigestScheduleState? {
@@ -534,8 +530,9 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
     private static func markerlessUserNotesBody(in content: String) -> String {
         content
             .components(separatedBy: "\n")
-            .filter {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines) != userNotesTitle
+            .filter { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed != userNotesTitle && trimmed != documentTitle
             }
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -570,10 +567,8 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
 
     private static func bodyAfterHeading(in content: String, lineIndex: Int) -> String {
         let lines = content.components(separatedBy: "\n")
-        let prefix = lines.prefix(lineIndex + 1).joined(separator: "\n")
-        guard let range = content.range(of: prefix) else { return "" }
-        let suffix = content[range.upperBound...]
-        return suffix.first == "\n" ? String(suffix.dropFirst()) : String(suffix)
+        guard lineIndex >= 0, lineIndex + 1 < lines.count else { return "" }
+        return lines[(lineIndex + 1)...].joined(separator: "\n")
     }
 
     private static func matchingGeneratedEndIndex(in lines: [String], from startIndex: Int) -> Int? {
@@ -666,12 +661,13 @@ public struct CorrectionInstructionStore: @unchecked Sendable {
             return cached
         }
         if !fileManager.fileExists(atPath: fileURL.path) {
-            try ensureExists()
-            let snapshot = AIDocumentSnapshot(content: Self.defaultContent)
-            if let stamp = fileStatStamp(at: fileURL) {
-                cache.store(snapshot, for: stamp)
+            do {
+                try ensureExists()
+            } catch where isStorageReadOnlyOrPermissionError(error) {
+                guard fileManager.fileExists(atPath: fileURL.path) else {
+                    return AIDocumentSnapshot(content: Self.defaultContent)
+                }
             }
-            return snapshot
         }
 
         let beforeStamp = fileStatStamp(at: fileURL)
@@ -725,13 +721,58 @@ public struct CorrectionInstructionStore: @unchecked Sendable {
     private static func isIncompleteUTF8Sequence(_ bytes: Data.SubSequence) -> Bool {
         guard let first = bytes.first else { return false }
         let expectedLength: Int
+        let secondByteRange: ClosedRange<UInt8>
         switch first {
-        case 0xC2...0xDF: expectedLength = 2
-        case 0xE0...0xEF: expectedLength = 3
-        case 0xF0...0xF4: expectedLength = 4
-        default: return false
+        case 0xC2...0xDF:
+            expectedLength = 2
+            secondByteRange = 0x80...0xBF
+        case 0xE0:
+            expectedLength = 3
+            secondByteRange = 0xA0...0xBF
+        case 0xE1...0xEC, 0xEE...0xEF:
+            expectedLength = 3
+            secondByteRange = 0x80...0xBF
+        case 0xED:
+            expectedLength = 3
+            secondByteRange = 0x80...0x9F
+        case 0xF0:
+            expectedLength = 4
+            secondByteRange = 0x90...0xBF
+        case 0xF1...0xF3:
+            expectedLength = 4
+            secondByteRange = 0x80...0xBF
+        case 0xF4:
+            expectedLength = 4
+            secondByteRange = 0x80...0x8F
+        default:
+            return false
         }
         guard bytes.count < expectedLength else { return false }
-        return bytes.dropFirst().allSatisfy { ($0 & 0xC0) == 0x80 }
+        let rest = bytes.dropFirst()
+        if let second = rest.first, !secondByteRange.contains(second) {
+            return false
+        }
+        return rest.dropFirst().allSatisfy { ($0 & 0xC0) == 0x80 }
     }
+}
+
+private func isStorageReadOnlyOrPermissionError(_ error: Error) -> Bool {
+    var current: NSError? = error as NSError
+    var visited: Set<ObjectIdentifier> = []
+    while let nsError = current {
+        guard visited.insert(ObjectIdentifier(nsError)).inserted else { return false }
+        if nsError.domain == NSCocoaErrorDomain {
+            if nsError.code == NSFileWriteNoPermissionError
+                || nsError.code == NSFileWriteVolumeReadOnlyError {
+                return true
+            }
+        } else if nsError.domain == NSPOSIXErrorDomain {
+            if nsError.code == Int(POSIXErrorCode.EACCES.rawValue)
+                || nsError.code == Int(POSIXErrorCode.EROFS.rawValue) {
+                return true
+            }
+        }
+        current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
 }

@@ -108,7 +108,15 @@ public final class PrefixContinuationEngine: Sendable {
                     && !lockedPrefixEndsWithWhitespace
                     && (candidate.first.map { $0.isWhitespace && !$0.isNewline } ?? false)
             } else {
-                shouldPreserveLeadingSpace = false
+                let firstNonWhitespaceAfterPrefix = afterPrefix.drop { character in
+                    character.isWhitespace || character.isNewline
+                }.first
+                let startsWithProtocolSeparator = firstNonWhitespaceAfterPrefix.map {
+                    protocolSeparatorCharacters.contains($0)
+                } ?? false
+                shouldPreserveLeadingSpace = !startsWithProtocolSeparator
+                    && !lockedPrefixEndsWithWhitespace
+                    && (afterPrefix.first.map { $0.isWhitespace && !$0.isNewline } ?? false)
             }
             repaired = true
         }

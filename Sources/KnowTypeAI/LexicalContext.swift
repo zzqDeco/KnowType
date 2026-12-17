@@ -509,7 +509,7 @@ public struct LexicalContextBuilder: Sendable {
 
     public static func sanitizedProfileText(_ text: String) -> String? {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.count <= 48 else {
+        guard !clean.isEmpty, clean.count <= 48, !clean.contains(where: \.isNewline) else {
             return nil
         }
         if TextProtection.containsSecretLikeContent(clean) {
@@ -537,7 +537,7 @@ public struct LexicalContextBuilder: Sendable {
 
     public static func sanitizedAcceptedProfileText(_ text: String) -> String? {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.count <= 80 else {
+        guard !clean.isEmpty, clean.count <= 80, !clean.contains(where: \.isNewline) else {
             return nil
         }
         if TextProtection.containsSecretLikeContent(clean) {
