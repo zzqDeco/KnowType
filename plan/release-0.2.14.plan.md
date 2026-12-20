@@ -1,23 +1,31 @@
 # KnowType v0.2.14 Developer Preview Release
 
-Status: Delivered
+Status: Active
 
-Short delivered record for the **KnowType `v0.2.14` Developer Preview** release,
-cut from single-trunk `main` into the permanent immutable archive branch
-`release/v0.2.14` and published via `.github/workflows/release.yml` (ad-hoc
-signed, non-notarized Developer Preview DMG and local MVP zip).
+## Summary
 
-## Delivered Behavior
+Prepare release metadata on `main` for **KnowType `v0.2.14` Developer Preview**
+(building on `main@9c05d96`). Once this preparation PR merges into `main`, cut
+the permanent immutable `release/v0.2.14` archive branch directly from the
+resulting `main` tip so `.github/workflows/release.yml` validates version and
+branch parity, builds, tests, packages DMG/ZIP assets, creates the permanent
+annotated `v0.2.14` tag, and publishes the GitHub Pre-release.
 
-Release metadata updates:
+## Scope
 
-- Bumped `CFBundleShortVersionString` to `0.2.14` in
-  `Resources/InputMethod/Info.plist` (template `CFBundleVersion` remains `2`;
-  CI packaging injects `GITHUB_RUN_NUMBER`).
-- Updated DMG checksum and local MVP zip installation examples in `README.md`
+- Bump `CFBundleShortVersionString` from `0.2.13` to `0.2.14` in
+  `Resources/InputMethod/Info.plist` while keeping template `CFBundleVersion`
+  at `2` (CI packaging injects `GITHUB_RUN_NUMBER`).
+- Update DMG checksum and local MVP zip installation examples in `README.md`
   and `README_CN.md` from `v0.2.13` to `v0.2.14`.
+- Record this active release plan in `plan/README.md`.
+- Distribution remains the prerelease channel: ad-hoc signed
+  (`CODESIGN_IDENTITY=-`), non-notarized Developer Preview DMG plus local MVP
+  zip.
 
-Shipped changes since `v0.2.13` (`30c35b9..9c05d96`):
+## Implementation
+
+### Included Changes Since `v0.2.13` (`30c35b9..9c05d96`)
 
 - **Direct Volcengine Ark provider support** (PR `#254`): direct Volcengine
   Ark endpoint normalization and thinking-disable configuration support.
@@ -53,27 +61,39 @@ Shipped changes since `v0.2.13` (`30c35b9..9c05d96`):
   candidate panel to the bottom-left screen corner on single or stacked
   multi-display setups.
 
-## Verification
+### Two-Step Release Procedure
 
-- `plutil -lint Resources/InputMethod/Info.plist` and
+1. Merge this preparation PR (`chore/prepare-v0.2.14`) into `main` after
+   required `Swift build and test` CI and review pass.
+2. Create `refs/heads/release/v0.2.14` at the exact resulting `origin/main`
+   commit SHA to trigger `.github/workflows/release.yml`.
+
+## Test Plan
+
+Pre-merge checks:
+
+- `plutil -lint Resources/InputMethod/Info.plist` and confirm
   `CFBundleShortVersionString == 0.2.14`.
-- `git diff --check` and markdown relative-link verification.
-- Local dry-run of `scripts/package-release.sh` and `scripts/package-dmg.sh`
-  producing verified SHA-256 checksums and split manifests (`tag: "v0.2.14"`).
-- Required `Swift build and test` CI and Codex Review on the prep PR into
-  `main`.
-- Automated `.github/workflows/release.yml` (`validate` -> `build-package` ->
-  `publish`) on immutable `release/v0.2.14` producing tag `v0.2.14` and the
-  GitHub Pre-release with all 6 assets.
+- `git diff --check` and verify relative markdown links in `plan/README.md`
+  and `plan/release-0.2.14.plan.md`.
+- Local pre-flight dry-run of `scripts/package-release.sh` and
+  `scripts/package-dmg.sh` verifying SHA-256 checksums and split manifests.
+- Required `Swift build and test` CI pass on the prep PR into `main`.
 
-## Docs Absorbed By
+Planned post-merge release checks:
 
-- [architecture.plan.md](../doc/architecture.plan.md)
-- [interfaces.plan.md](../doc/interfaces.plan.md)
-- [README.md](../README.md)
-- [README_CN.md](../README_CN.md)
+- Automated `.github/workflows/release.yml` stages on `release/v0.2.14`:
+  `validate` -> `build-package` -> `publish`.
+- Verify the published `v0.2.14` GitHub Pre-release attaches all 6 assets
+  (`KnowType-v0.2.14-macos-dev-preview.dmg`, `.dmg.sha256`,
+  `KnowType-v0.2.14-macos-local-mvp.zip`, `.zip.sha256`,
+  `release-manifest-dmg.json`, and `release-manifest-zip.json`) and that both
+  manifests match `tag: "v0.2.14"`, the merged `main` commit SHA, and
+  `shortVersion: "0.2.14"`.
 
-## Retirement Criteria
+## Assumptions
 
-- Retire once a subsequent `v0.2.x` release ships cleanly and this release
-  summary is no longer needed for recent branch archaeology.
+- Single-trunk `main` and immutable `release/v*` / `v*` GitHub rulesets remain
+  active.
+- Developer ID signing and macOS notarization remain out of scope for this
+  Developer Preview release.

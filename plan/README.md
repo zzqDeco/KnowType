@@ -22,14 +22,14 @@ when converting a shipped plan into a short record.
 
 ## Active Plans
 
-None currently active. Add new design plans here using
-[implementation-plan.template.md](templates/implementation-plan.template.md).
+| Document | Purpose | Status |
+|---|---|---|
+| [release-0.2.14.plan.md](release-0.2.14.plan.md) | Prepare and publish the KnowType v0.2.14 Developer Preview release | Active |
 
 ## Recently Delivered Records
 
 | Document | Purpose | Status |
 |---|---|---|
-| [release-0.2.14.plan.md](release-0.2.14.plan.md) | KnowType v0.2.14 Developer Preview release scope (Volcengine Ark #254, Epic #255, Epic #269, and anchor fix #278) | Delivered |
 | [epic-255-defensive-remediation.plan.md](epic-255-defensive-remediation.plan.md) | Epic #255 (`#256`–`#261`): fail-open AI/provider/IMK hardening, retired local Pinyin engine/PreferencePane/lexicon removal, unified Swift diagnostics, test refactoring, and docs cleanup | Delivered |
 | [settings-ui-and-packaging-scripts-hardening.plan.md](settings-ui-and-packaging-scripts-hardening.plan.md) | Settings UI main-thread/Keychain safety and install/rollback/uninstall/Rime/diagnostic script hardening (#244) | Delivered |
 | [ai-concurrency-gate-and-storage.plan.md](ai-concurrency-gate-and-storage.plan.md) | `AIContextMemoryRuntime` reentrancy, `ProviderRequestGate` generation adoption, bounded LRU cache, and `AIStoragePrimitives` lock/JSONL resilience (#243) | Delivered |
