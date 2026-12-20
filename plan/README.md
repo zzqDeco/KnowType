@@ -22,8 +22,9 @@ when converting a shipped plan into a short record.
 
 ## Active Plans
 
-None currently active. Add new design plans here using
-[implementation-plan.template.md](templates/implementation-plan.template.md).
+| Document | Purpose | Status |
+|---|---|---|
+| [release-0.2.14.plan.md](release-0.2.14.plan.md) | Prepare and publish the KnowType v0.2.14 Developer Preview release | Active |
 
 ## Recently Delivered Records
 
