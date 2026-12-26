@@ -16,7 +16,9 @@ public enum AIRequestBudget {
     public static var lexical: Int { ProviderRequestBudget.lexical }
     public static var feedback: Int { ProviderRequestBudget.feedback }
     public static var rawInput: Int { ProviderRequestBudget.rawInput }
+    public static var preedit: Int { ProviderRequestBudget.preedit }
     public static var lockedPrefix: Int { ProviderRequestBudget.lockedPrefix }
+    public static var precedingContext: Int { ProviderRequestBudget.precedingContext }
 
     public static func fingerprint(for request: LLMRequest) throws -> String {
         let data = try ProviderRequestBudget.encodedPayload(for: request)

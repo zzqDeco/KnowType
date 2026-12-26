@@ -21,6 +21,7 @@ public struct AnthropicMessagesProvider: LLMProvider {
                 request,
                 structuredOutput: attempt.outputMode == .jsonSchema,
                 disableThinking: attempt.disableThinking,
+                includeLowTemperature: attempt.includeAnthropicLowTemperature,
                 diagnostics: attempt.diagnostics
             )
         }
@@ -30,12 +31,14 @@ public struct AnthropicMessagesProvider: LLMProvider {
         _ request: LLMRequest,
         structuredOutput: Bool,
         disableThinking: Bool,
+        includeLowTemperature: Bool,
         diagnostics: [String] = []
     ) async throws -> LLMResponse {
         let urlRequest = try makeRequest(
             for: request,
             structuredOutput: structuredOutput,
-            disableThinking: disableThinking
+            disableThinking: disableThinking,
+            includeLowTemperature: includeLowTemperature
         )
 
         let (data, response) = try await httpClient.data(for: urlRequest)
@@ -52,7 +55,8 @@ public struct AnthropicMessagesProvider: LLMProvider {
     private func makeRequest(
         for request: LLMRequest,
         structuredOutput: Bool,
-        disableThinking: Bool
+        disableThinking: Bool,
+        includeLowTemperature: Bool
     ) throws -> URLRequest {
         var urlRequest = URLRequest(url: try configuration.endpoint(path: "/v1/messages"))
         applyCommonHeaders(&urlRequest, configuration: configuration)
@@ -72,6 +76,9 @@ public struct AnthropicMessagesProvider: LLMProvider {
                 ["role": "user", "content": userPayload]
             ]
         ]
+        if includeLowTemperature {
+            body["temperature"] = 0.2
+        }
         if disableThinking {
             body["thinking"] = ProviderThinkingPolicy.disabledPayload
         }

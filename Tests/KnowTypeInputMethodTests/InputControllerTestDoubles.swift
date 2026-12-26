@@ -1451,6 +1451,7 @@ final class FakeInputControllerClient: InputControllerClient, @unchecked Sendabl
     var selectedRangeValue = NSRange(location: 10, length: 0)
     var markedRangeValue: NSRange?
     var characterBeforeCaretValue: Character?
+    var precedingTextBeforeCaretOverride: String??
     var simulatesAppKitTextBuffer = false
     var simulatedDocumentText = ""
     var firstRectValue = CGRect(x: 40, y: 500, width: 0, height: 18)
@@ -1459,6 +1460,7 @@ final class FakeInputControllerClient: InputControllerClient, @unchecked Sendabl
     private(set) var selectedRangeReadCount = 0
     private(set) var markedRangeReadCount = 0
     private(set) var characterBeforeCaretReadCount = 0
+    private(set) var precedingTextReadCount = 0
     private(set) var markedTextWrites: [MarkedTextWrite] = []
     private(set) var insertTextWrites: [InsertTextWrite] = []
     private(set) var writeEventKinds: [String] = []
@@ -1478,11 +1480,45 @@ final class FakeInputControllerClient: InputControllerClient, @unchecked Sendabl
         selectedRangeReadCount = 0
         markedRangeReadCount = 0
         characterBeforeCaretReadCount = 0
+        precedingTextReadCount = 0
     }
 
     func characterBeforeCaret() -> Character? {
         characterBeforeCaretReadCount += 1
         return characterBeforeCaretValue
+    }
+
+    func precedingTextBeforeCaret(maxUTF16Length: Int) -> String? {
+        guard maxUTF16Length > 0 else {
+            return nil
+        }
+        if let override = precedingTextBeforeCaretOverride {
+            precedingTextReadCount += 1
+            return override
+        }
+        guard simulatesAppKitTextBuffer else {
+            return nil
+        }
+        precedingTextReadCount += 1
+        let location = selectedRangeValue.location
+        guard selectedRangeValue.length == 0, location != NSNotFound else {
+            return nil
+        }
+        if location == 0 {
+            return ""
+        }
+        let cfDoc = simulatedDocumentText as CFString
+        let docLength = CFStringGetLength(cfDoc)
+        let clampedEnd = min(location, docLength)
+        let fetchLength = min(clampedEnd, maxUTF16Length)
+        guard let rawSlice = CFStringCreateWithSubstring(
+            kCFAllocatorDefault,
+            cfDoc,
+            CFRange(location: clampedEnd - fetchLength, length: fetchLength)
+        ) else {
+            return ""
+        }
+        return IMKInputControllerClientAdapter.strippingOrphanSurrogates(rawSlice)
     }
 
     func firstRect(forCharacterRange range: NSRange) -> CGRect {

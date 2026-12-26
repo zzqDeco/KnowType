@@ -156,6 +156,70 @@ final class InputLexicalCommitRuntimeTests: XCTestCase {
         XCTAssertEqual(profileManager.cancelCount, 1)
     }
 
+    func testExternalDeleteBackwardRollsBackMostRecentCommitAndMatchingSelectionInSameClient() {
+        let profileManager = RecordingLexicalProfileManager()
+        let runtime = makeRuntime(profileManager: profileManager)
+        let clientToken = NSObject()
+        let otherClientToken = NSObject()
+        let clientID = ObjectIdentifier(clientToken)
+        let otherClientID = ObjectIdentifier(otherClientToken)
+
+        _ = runtime.recordSelection(
+            context: InputLexicalSelectionContext(
+                text: "提示次",
+                rawInput: "tishici",
+                appBundleID: "com.example.Editor",
+                schemaID: "pinyin_simp",
+                compositionID: 1
+            )
+        )
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "提示次",
+                schemaID: "pinyin_simp",
+                compositionID: 1,
+                clientID: clientID
+            )
+        )
+
+        // Backspace in a different client must not roll back this client's commit.
+        runtime.recordExternalDeleteBackward(clientID: otherClientID)
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示次"])
+        XCTAssertEqual(runtime.recentSelectionHistory, ["提示次"])
+
+        // Re-commit in clientID and backspace once: "提示次" -> "提示" and selection popped.
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "提示次",
+                schemaID: "pinyin_simp",
+                compositionID: 2,
+                clientID: clientID
+            )
+        )
+        runtime.recordExternalDeleteBackward(clientID: clientID)
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.reason, "delete_rollback")
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示次", "提示"])
+        XCTAssertTrue(runtime.recentSelectionHistory.isEmpty)
+
+        // Backspace remaining two characters removes the entire rolled-back commit entry.
+        runtime.recordExternalDeleteBackward(clientID: clientID)
+        runtime.recordExternalDeleteBackward(clientID: clientID)
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示次"])
+
+        // Clearing rollback tracking prevents deleting older frozen entries.
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "提示词",
+                schemaID: "pinyin_simp",
+                compositionID: 3,
+                clientID: clientID
+            )
+        )
+        runtime.clearRollbackTracking()
+        runtime.recordExternalDeleteBackward(clientID: clientID)
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示次", "提示词"])
+    }
+
     private func makeRuntime(
         profileManager: RecordingLexicalProfileManager,
         maxRecentCommits: Int = InputLexicalCommitRuntime.defaultMaxRecentCommits

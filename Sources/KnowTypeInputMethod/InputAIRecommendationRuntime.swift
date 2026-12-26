@@ -4,9 +4,13 @@ import KnowTypeCore
 
 struct InputAIRecommendationRuntimeContext: Sendable {
     var rawInput: String
+    var requestRawInput: String? = nil
+    var preedit: String? = nil
     var hasResolvedSegments: Bool
     var isFullyResolved: Bool
     var lockedPrefix: String?
+    var precedingContext: String? = nil
+    var candidateHints: [AICandidateHint] = []
     var cloudContinuationEnabled: Bool
     var canRequestAIRecommendations: Bool
     var hasRecommendationProvider: Bool
@@ -135,9 +139,10 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
     ) -> AIRecommendationState {
         withStateLock {
             let requestID = UUID()
+            let effectiveRawInput = context.requestRawInput ?? context.rawInput
             let decision = precomputedDecision ?? schedulePolicy.decision(
                 for: InputAIRecommendationScheduleContext(
-                    rawInput: context.rawInput,
+                    rawInput: effectiveRawInput,
                     hasResolvedSegments: context.hasResolvedSegments,
                     isFullyResolved: context.isFullyResolved,
                     lockedPrefix: context.lockedPrefix,
@@ -173,9 +178,11 @@ final class InputAIRecommendationRuntime: @unchecked Sendable {
             let work = Work(
                 context: context,
                 request: AIRecommendationRequest(
-                    rawInput: context.rawInput,
+                    rawInput: effectiveRawInput,
+                    preedit: context.preedit,
                     lockedPrefix: context.lockedPrefix,
-                    candidateHints: [],
+                    precedingContext: context.precedingContext,
+                    candidateHints: context.candidateHints,
                     appBundleID: context.appBundleID,
                     appName: context.appBundleID,
                     locale: context.locale,

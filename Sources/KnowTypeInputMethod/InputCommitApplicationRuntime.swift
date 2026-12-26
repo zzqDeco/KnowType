@@ -67,7 +67,8 @@ final class InputCommitApplicationRuntime: @unchecked Sendable {
             lexicalCommit: InputLexicalCommitContext(
                 text: text,
                 schemaID: schemaID,
-                compositionID: compositionSnapshot.compositionID
+                compositionID: compositionSnapshot.compositionID,
+                clientID: client?.feedbackTrackingID
             )
         )
     }

@@ -60,7 +60,9 @@ public enum ProviderRequestBudget {
     public static let lexical = 6 * 1_024
     public static let feedback = 4 * 1_024
     public static let rawInput = 4 * 1_024
+    public static let preedit = 4 * 1_024
     public static let lockedPrefix = 4 * 1_024
+    public static let precedingContext = 2 * 1_024
 
     public static func encodedPayload(for request: LLMRequest) throws -> Data {
         try validate(request)
@@ -77,7 +79,9 @@ public enum ProviderRequestBudget {
     public static func validate(_ request: LLMRequest) throws {
         if request.task != .contextDigest {
             try check(request.rawInput, component: "raw_input", limit: rawInput, task: request.task)
+            try check(request.preedit, component: "preedit", limit: preedit, task: request.task)
             try check(request.lockedPrefix, component: "locked_prefix", limit: lockedPrefix, task: request.task)
+            try check(request.precedingContext, component: "preceding_context", limit: precedingContext, task: request.task)
         } else {
             try check(request.rawInput, component: "digest_events", limit: digestEvents, task: request.task)
         }

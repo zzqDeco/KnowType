@@ -36,7 +36,10 @@ public struct AIRecommendationTriggerPolicy: Sendable, Equatable {
     public func decision(rawInput: String, lockedPrefix: String?) -> Decision {
         if let lockedPrefix,
            !lockedPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return lockedPrefixIsLongEnough(lockedPrefix)
+            if lockedPrefixIsLongEnough(lockedPrefix) {
+                return .eligible
+            }
+            return Self.visibleCount(in: rawInput) >= rawInputVisibleMinimumWithoutLockedPrefix
                 ? .eligible
                 : .rejected(.prefixTooShort)
         }
