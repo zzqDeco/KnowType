@@ -248,7 +248,8 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertNil(candidate.continuationText)
         XCTAssertEqual(candidate.displayText, "这个方案还可以再细化一下。")
         XCTAssertEqual(requests.first?.lockedPrefix, nil)
-        XCTAssertEqual(requests.first?.candidateHints, [])
+        XCTAssertEqual(requests.first?.candidateHints.map(\.text), ["这个方案", "这个方向"])
+        XCTAssertEqual(requests.first?.candidateHints.first?.isHighlighted, true)
     }
 
     func testRecommendationCacheIgnoresCandidateHints() async {
@@ -275,10 +276,18 @@ final class AIRecommendationRuntimeTests: XCTestCase {
                 compositionID: 1
             )
         )
+        _ = await runtime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "zhegefangan",
+                candidateHints: [AICandidateHint(text: "这个方向", nativeIndex: 0, pageNumber: 1)],
+                compositionID: 1
+            )
+        )
 
         let requests = await provider.requests
-        XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(requests.first?.candidateHints, [])
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.first?.candidateHints.map(\.text), ["这个方案"])
+        XCTAssertEqual(requests.last?.candidateHints.map(\.text), ["这个方向"])
     }
 
     func testRecommendationDropsCandidateHintsBeforeProviderRequest() async {
@@ -310,7 +319,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             return XCTFail("expected ready recommendation")
         }
         XCTAssertEqual(candidate.displayText, "这个方案还可以再细化一下。")
-        XCTAssertEqual(requests.first?.candidateHints, [])
+        XCTAssertEqual(requests.first?.candidateHints.map(\.text), ["这个方案"])
         XCTAssertFalse(diagnosticSink.events.contains {
             $0.stage == .skippedProtectedText && $0.reason == "secret_hint_filtered"
         })
@@ -345,7 +354,7 @@ final class AIRecommendationRuntimeTests: XCTestCase {
         XCTAssertEqual(candidate.displayText, "can be handled naturally")
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests.first?.rawInput, "ijustworks")
-        XCTAssertEqual(requests.first?.candidateHints, [])
+        XCTAssertEqual(requests.first?.candidateHints.map(\.text), ["InputMethodKit", "iOS"])
     }
 
     func testRecommendationCallsProviderForThreeCharacterRawInputWithoutLockedPrefix() async {
@@ -2302,6 +2311,171 @@ final class AIRecommendationRuntimeTests: XCTestCase {
             return XCTFail("expected ineligible for oversized multibyte prefix, got \(state)")
         }
         XCTAssertEqual(lock.withLock { loaderCalls }, 0)
+    }
+
+    func testTriggerPolicyAllowsShortLockedPrefixWhenUnresolvedRawInputMeetsMinimum() {
+        let policy = AIRecommendationTriggerPolicy.default
+
+        XCTAssertTrue(policy.decision(rawInput: "tishici", lockedPrefix: "是").isEligible)
+        XCTAssertEqual(policy.decision(rawInput: "wo", lockedPrefix: "我"), .rejected(.prefixTooShort))
+    }
+
+    func testRecommendationForwardsPrecedingContextPreeditCandidateHintsAndIsolatesCache() async throws {
+        let provider = RecordingLLMProvider(response: LLMResponse(candidates: [
+            LLMCandidate(text: "提示词设计有问题吗", confidence: 0.9)
+        ]))
+        let docs = temporaryRecommendationDocumentStores()
+        let runtime = AIRecommendationRuntime(
+            provider: provider,
+            environmentStore: docs.environment,
+            correctionStore: docs.correction,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+        let hints = [
+            AICandidateHint(text: "提示词", nativeIndex: 0, pageNumber: 0, isHighlighted: true),
+            AICandidateHint(text: "提示次", nativeIndex: 1, pageNumber: 0, isHighlighted: false)
+        ]
+
+        let first = await runtime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "tishici",
+                preedit: "ti shi ci",
+                precedingContext: "火山方舟 deepseek-v4.1-flash的推测感觉效果很差，是",
+                candidateHints: hints,
+                compositionID: 1
+            )
+        )
+        guard case .ready(let firstCandidate) = first else {
+            return XCTFail("expected ready candidate, got \(first)")
+        }
+        XCTAssertEqual(firstCandidate.displayText, "提示词设计有问题吗")
+
+        // Same rawInput under a different precedingContext must miss cache and dispatch a fresh request.
+        _ = await runtime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "tishici",
+                preedit: "ti shi ci",
+                precedingContext: "请帮我写一段高质量的",
+                candidateHints: hints,
+                compositionID: 2
+            )
+        )
+
+        let requests = await provider.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests[0].precedingContext, "火山方舟 deepseek-v4.1-flash的推测感觉效果很差，是")
+        XCTAssertEqual(requests[0].preedit, "ti shi ci")
+        XCTAssertEqual(requests[0].candidateHints.map(\.text), ["提示词", "提示次"])
+        XCTAssertEqual(requests[0].candidateHints.first?.isHighlighted, true)
+        XCTAssertEqual(requests[1].precedingContext, "请帮我写一段高质量的")
+    }
+
+    func testSecretInPrecedingContextRedactsOnlyPrecedingContextWithoutBlockingCleanInput() async throws {
+        let provider = RecordingLLMProvider(response: LLMResponse(candidates: [
+            LLMCandidate(text: "配置已经更新", confidence: 0.85)
+        ]))
+        let docs = temporaryRecommendationDocumentStores()
+        let runtime = AIRecommendationRuntime(
+            provider: provider,
+            environmentStore: docs.environment,
+            correctionStore: docs.correction,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+
+        let state = await runtime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "peizhi",
+                preedit: "pei zhi",
+                precedingContext: "刚刚填了 sk-1234567890abcdef123456 之后",
+                compositionID: 1
+            )
+        )
+
+        guard case .ready(let candidate) = state else {
+            return XCTFail("expected clean rawInput to stay eligible, got \(state)")
+        }
+        XCTAssertEqual(candidate.displayText, "配置已经更新")
+        let requests = await provider.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(requests[0].precedingContext)
+        XCTAssertEqual(requests[0].preedit, "pei zhi")
+    }
+
+    func testMakeCandidateStripsEchoedPrecedingContextWithoutBlockingReduplication() async throws {
+        let docs = temporaryRecommendationDocumentStores()
+
+        let fullEchoProvider = RecordingLLMProvider(response: LLMResponse(candidates: [
+            LLMCandidate(text: "效果很差，是提示词设计有问题吗", confidence: 0.9)
+        ]))
+        let fullEchoRuntime = AIRecommendationRuntime(
+            provider: fullEchoProvider,
+            environmentStore: docs.environment,
+            correctionStore: docs.correction,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+        let repairedFull = await fullEchoRuntime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "tishici",
+                precedingContext: "效果很差，是",
+                candidateHints: [AICandidateHint(text: "提示词", nativeIndex: 0, pageNumber: 0, isHighlighted: true)],
+                compositionID: 1
+            )
+        )
+        guard case .ready(let fullCandidate) = repairedFull else {
+            return XCTFail("expected repaired candidate, got \(repairedFull)")
+        }
+        XCTAssertEqual(fullCandidate.displayText, "提示词设计有问题吗")
+
+        // Clause-suffix echo (after comma) is also stripped when >= 4 visible chars.
+        let clauseEchoProvider = RecordingLLMProvider(response: LLMResponse(candidates: [
+            LLMCandidate(text: "推测感觉效果很差，提示词设计有问题吗", confidence: 0.9)
+        ]))
+        let clauseEchoRuntime = AIRecommendationRuntime(
+            provider: clauseEchoProvider,
+            environmentStore: docs.environment,
+            correctionStore: docs.correction,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+        let repairedClause = await clauseEchoRuntime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "tishici",
+                precedingContext: "火山方舟，推测感觉效果很差，",
+                candidateHints: [AICandidateHint(text: "提示词", nativeIndex: 0, pageNumber: 0, isHighlighted: true)],
+                compositionID: 2
+            )
+        )
+        guard case .ready(let clauseCandidate) = repairedClause else {
+            return XCTFail("expected clause-repaired candidate, got \(repairedClause)")
+        }
+        XCTAssertEqual(clauseCandidate.displayText, "提示词设计有问题吗")
+
+        // Intentional reduplication matching candidateHints is NOT stripped.
+        let reduplicationProvider = RecordingLLMProvider(response: LLMResponse(candidates: [
+            LLMCandidate(text: "哈哈哈", confidence: 0.9)
+        ]))
+        let reduplicationRuntime = AIRecommendationRuntime(
+            provider: reduplicationProvider,
+            environmentStore: docs.environment,
+            correctionStore: docs.correction,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            requestGate: ProviderRequestGate()
+        )
+        let keptReduplication = await reduplicationRuntime.recommendation(
+            for: AIRecommendationRequest(
+                rawInput: "hahaha",
+                precedingContext: "哈哈",
+                candidateHints: [AICandidateHint(text: "哈哈哈", nativeIndex: 0, pageNumber: 0, isHighlighted: true)],
+                compositionID: 3
+            )
+        )
+        guard case .ready(let dupCandidate) = keptReduplication else {
+            return XCTFail("expected reduplication candidate to remain intact, got \(keptReduplication)")
+        }
+        XCTAssertEqual(dupCandidate.displayText, "哈哈哈")
     }
 
     private func temporaryDirectory() -> URL {

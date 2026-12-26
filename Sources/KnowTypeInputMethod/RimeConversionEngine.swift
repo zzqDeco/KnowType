@@ -46,6 +46,7 @@ enum ConversionCandidateSource {
 public struct ConversionEngineSnapshot: Sendable, Equatable {
     public var rawInput: String
     public var preedit: String
+    public var commitTextPreview: String
     public var candidates: [ConversionEngineCandidate]
     public var highlightedIndex: Int
     public var pageSize: Int
@@ -60,6 +61,7 @@ public struct ConversionEngineSnapshot: Sendable, Equatable {
     public init(
         rawInput: String = "",
         preedit: String = "",
+        commitTextPreview: String = "",
         candidates: [ConversionEngineCandidate] = [],
         highlightedIndex: Int = 0,
         pageSize: Int = 0,
@@ -69,6 +71,7 @@ public struct ConversionEngineSnapshot: Sendable, Equatable {
     ) {
         self.rawInput = rawInput
         self.preedit = preedit
+        self.commitTextPreview = commitTextPreview
         self.candidates = candidates
         self.highlightedIndex = highlightedIndex
         self.pageSize = pageSize
@@ -1204,6 +1207,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
 
         let rawInput = context.pointee.raw_input.map { String(cString: $0) } ?? ""
         let preedit = context.pointee.preedit.map { String(cString: $0) } ?? ""
+        let commitTextPreview = context.pointee.commit_text_preview.map { String(cString: $0) } ?? ""
         let candidateCount = Int(context.pointee.candidate_count)
         let rawHighlightedIndex = Int(context.pointee.highlighted_candidate_index)
         var rawCandidates: [(text: String, comment: String?, nativeIndex: Int)] = []
@@ -1220,6 +1224,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         return ConversionEngineSnapshot(
             rawInput: rawInput,
             preedit: preedit,
+            commitTextPreview: commitTextPreview,
             candidates: mapped.candidates,
             highlightedIndex: mapped.highlightedIndex,
             pageSize: Int(context.pointee.page_size),
@@ -1829,7 +1834,74 @@ struct RimeUserDBSnapshotLocator: @unchecked Sendable {
     }
 }
 
+struct RimeAIRecommendationContext: Sendable, Equatable {
+    var lockedPrefix: String?
+    var unresolvedRawInput: String
+    var unresolvedPreedit: String?
+    var candidateHints: [AICandidateHint]
+}
+
 extension ConversionEngineSnapshot {
+    func aiRecommendationContext(
+        originalRawInput: String,
+        maxHints: Int = 5
+    ) -> RimeAIRecommendationContext {
+        var hints: [AICandidateHint] = []
+        var seenHintTexts: Set<String> = []
+        let limit = max(0, maxHints)
+        for (offset, candidate) in candidates.enumerated() {
+            guard hints.count < limit else {
+                break
+            }
+            let text = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, seenHintTexts.insert(text).inserted else {
+                continue
+            }
+            hints.append(
+                AICandidateHint(
+                    text: text,
+                    nativeIndex: candidate.index,
+                    pageNumber: pageNumber,
+                    isHighlighted: offset == highlightedIndex,
+                    comment: candidate.comment
+                )
+            )
+        }
+
+        let trimmedPreedit = preedit.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isRawPrintableASCII = !originalRawInput.isEmpty
+            && originalRawInput.unicodeScalars.allSatisfy { (0x20...0x7e).contains($0.value) }
+        if isRawPrintableASCII,
+           !trimmedPreedit.isEmpty,
+           let lastNonASCIIIndex = trimmedPreedit.lastIndex(where: { character in
+               character.unicodeScalars.contains { !$0.isASCII }
+           }) {
+            let confirmedPrefix = String(trimmedPreedit[...lastNonASCIIIndex])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let afterNonASCII = trimmedPreedit.index(after: lastNonASCIIIndex)
+            let trailingPreedit = String(trimmedPreedit[afterNonASCII...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let trailingIsASCII = !trailingPreedit.isEmpty
+                && trailingPreedit.unicodeScalars.allSatisfy { $0.isASCII }
+            if !confirmedPrefix.isEmpty, trailingIsASCII {
+                let unresolvedRaw = trailingPreedit.filter { !$0.isWhitespace }
+                return RimeAIRecommendationContext(
+                    lockedPrefix: confirmedPrefix,
+                    unresolvedRawInput: unresolvedRaw.isEmpty ? originalRawInput : unresolvedRaw,
+                    unresolvedPreedit: trailingPreedit,
+                    candidateHints: hints
+                )
+            }
+        }
+
+        return RimeAIRecommendationContext(
+            lockedPrefix: nil,
+            unresolvedRawInput: originalRawInput,
+            unresolvedPreedit: trimmedPreedit.isEmpty ? nil : trimmedPreedit,
+            candidateHints: hints
+        )
+    }
+
     func suggestionResponse(originalRawInput: String) -> SuggestionResponse? {
         guard !candidates.isEmpty else {
             return nil

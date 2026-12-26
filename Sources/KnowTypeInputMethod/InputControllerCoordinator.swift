@@ -35,6 +35,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private let nativeCandidateNavigationRuntime = InputNativeCandidateNavigationRuntime()
     private var modeStatusText: String?
     private var punctuationContextResolver = InputPunctuationContextResolver()
+    private var precedingContextTracker = InputPrecedingContextTracker()
     private let lexicalCommitRuntime: InputLexicalCommitRuntime
     private let commitApplicationRuntime = InputCommitApplicationRuntime()
     private let commitDecisionRuntime = InputCommitDecisionRuntime()
@@ -431,6 +432,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
     func hidePalettes() {
         taskSupervisor.cancel(.modeStatusClear)
         modeStatusText = nil
+        precedingContextTracker.reset()
+        lexicalCommitRuntime.clearRollbackTracking()
         let symbolClient = activeSessionRuntime.currentSymbolComposition == nil
             ? nil
             : host?.currentClient
@@ -452,6 +455,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         modeStatusText = nil
         aiAcceptanceRuntime.cancelFeedback(reason: "deactivate")
         resetPunctuationSessionContext()
+        precedingContextTracker.reset()
+        lexicalCommitRuntime.clearRollbackTracking()
         let symbolClient = activeSessionRuntime.currentSymbolComposition == nil
             ? nil
             : effectiveClient(client)
@@ -493,6 +498,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
         aiAcceptanceRuntime.cancelFeedback(reason: "input_controller_will_close")
         lexicalCommitRuntime.cancelRefresh()
+        lexicalCommitRuntime.clearRollbackTracking()
+        precedingContextTracker.reset()
         taskSupervisor.cancelAll()
         resetPunctuationSessionContext()
         _ = finishCompositionLifecycle(reason: .close, client: client, commitPolicy: .none)
@@ -542,6 +549,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
             if !hasActiveTextComposition() {
                 reloadInputModePreferencesIfNeeded()
                 if shouldPassThroughIdleText(text, client: client, reason: "idle_append") {
+                    precedingContextTracker.recordIdlePassthrough(text, client: client)
+                    lexicalCommitRuntime.clearRollbackTracking()
                     return false
                 }
                 if inputModeSnapshot.state.textMode == .ascii {
@@ -555,6 +564,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
                            state: writeState(hasActiveComposition: false)
                        ) != .disabled {
                         hideCandidatePanelIfVisible(reason: .compositionEnded)
+                        precedingContextTracker.recordIdlePassthrough(text, client: client)
+                        lexicalCommitRuntime.clearRollbackTracking()
                         return false
                     }
                 }
@@ -591,6 +602,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
             }
             if !hasActiveTextComposition(),
                shouldPassThroughIdleText(text, client: client, reason: "idle_symbol") {
+                precedingContextTracker.recordIdlePassthrough(text, client: client)
+                lexicalCommitRuntime.clearRollbackTracking()
                 return false
             }
             let punctuatorContext = inputPunctuatorContext(for: text, client: client)
@@ -601,6 +614,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         case .deleteBackward:
             guard hasActiveTextComposition() else {
                 resetPunctuationSessionContext()
+                precedingContextTracker.recordIdleDeleteBackward(client: client)
+                lexicalCommitRuntime.recordExternalDeleteBackward(clientID: client?.feedbackTrackingID)
                 _ = aiAcceptanceRuntime.observeDeleteBackward(client: client)
                 aiAcceptanceRuntime.recordExternalDelete(appBundleID: appBundleIdentifier(client: client))
                 return false
@@ -682,6 +697,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
                !hasActiveTextComposition() {
                 reloadInputModePreferencesIfNeeded()
                 if shouldPassThroughIdleText(" ", client: client, reason: "idle_space") {
+                    precedingContextTracker.recordIdlePassthrough(" ", client: client)
+                    lexicalCommitRuntime.clearRollbackTracking()
                     return false
                 }
                 if let fullWidthSpace = fullWidthIdleText(for: " ") {
@@ -701,6 +718,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 reloadInputModePreferencesIfNeeded()
                 let text = String(number)
                 if shouldPassThroughIdleText(text, client: client, reason: "idle_digit") {
+                    precedingContextTracker.recordIdlePassthrough(text, client: client)
+                    lexicalCommitRuntime.clearRollbackTracking()
                     return false
                 }
                 if let fullWidthDigit = fullWidthIdleText(for: text) {
@@ -770,6 +789,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         case .moveCandidateSelection(let navigation):
             if !hasActiveTextComposition() {
                 resetPunctuationSessionContext()
+                precedingContextTracker.reset()
+                lexicalCommitRuntime.clearRollbackTracking()
             }
             return moveCandidateSelection(navigation)
         case .modifierFlagsChanged:
@@ -783,10 +804,14 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 )
             }
             resetPunctuationSessionContext()
+            precedingContextTracker.reset()
+            lexicalCommitRuntime.clearRollbackTracking()
             return false
         case .ignored:
             if !hasActiveTextComposition() {
                 resetPunctuationSessionContext()
+                precedingContextTracker.reset()
+                lexicalCommitRuntime.clearRollbackTracking()
             }
             return false
         }
@@ -1060,6 +1085,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             clearSymbolCompositionPresentation(composition, client: client)
             return
         }
+        lexicalCommitRuntime.clearRollbackTracking()
         insertTextAndRecordPunctuationContext(
             candidate.text,
             client: client,
@@ -1130,6 +1156,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private func commitSymbol(_ symbol: String, client: InputControllerClient?) -> Bool {
         guard !rawBuffer.isEmpty else {
             hideCandidatePanelIfVisible(reason: .compositionEnded)
+            lexicalCommitRuntime.clearRollbackTracking()
             insert(symbol, client: client)
             return true
         }
@@ -1533,12 +1560,16 @@ final class InputControllerCoordinator: @unchecked Sendable {
         publishesPanelUpdate: Bool = true
     ) {
         let currentAppBundleID = appBundleIdentifier(client: client)
-        let lockedPrefixText = Self.confirmedLockedPrefixText(for: suggestion)
+        let rimeAIContext: RimeAIRecommendationContext? = conversionEngine.isNativeActive
+            ? conversionEngine.snapshot.aiRecommendationContext(originalRawInput: rawBuffer)
+            : nil
+        let effectiveRawInput = rimeAIContext?.unresolvedRawInput ?? rawBuffer
+        let lockedPrefixText = rimeAIContext?.lockedPrefix ?? Self.confirmedLockedPrefixText(for: suggestion)
         let shouldScheduleRecommendationRequest = aiRecommendationRuntime.shouldScheduleRecommendationRequest
         let canBuildRecommendationContext = aiRecommendationRuntime.shouldBuildRecommendationContext
         let scheduleDecision = aiRecommendationSchedulePolicy.decision(
             for: InputAIRecommendationScheduleContext(
-                rawInput: rawBuffer,
+                rawInput: effectiveRawInput,
                 hasResolvedSegments: false,
                 isFullyResolved: false,
                 lockedPrefix: lockedPrefixText,
@@ -1561,9 +1592,13 @@ final class InputControllerCoordinator: @unchecked Sendable {
         }
         let context = InputAIRecommendationRuntimeContext(
             rawInput: rawBuffer,
+            requestRawInput: effectiveRawInput,
+            preedit: rimeAIContext?.unresolvedPreedit,
             hasResolvedSegments: false,
             isFullyResolved: false,
             lockedPrefix: lockedPrefixText,
+            precedingContext: precedingContextTracker.currentPrecedingContext,
+            candidateHints: rimeAIContext?.candidateHints ?? [],
             cloudContinuationEnabled: runtimePreferences.cloudContinuationEnabled,
             canRequestAIRecommendations: canRequestAIRecommendations,
             hasRecommendationProvider: shouldScheduleRecommendationRequest,
@@ -1655,6 +1690,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         case .directPassthroughSpace:
             return insertDirectPassthroughText(" ", client: client)
         case .finishEmptyRawCommit:
+            precedingContextTracker.reset()
+            lexicalCommitRuntime.clearRollbackTracking()
             _ = finishCompositionLifecycle(reason: .commit, client: client, commitPolicy: .none)
             return false
         case .selectNativeCandidateBeforeSpace(let selectedNativeCandidate):
@@ -1830,14 +1867,16 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private func insert(
         _ text: String,
         client: InputControllerClient?,
-        recordsPunctuationContext: Bool = true
+        recordsPunctuationContext: Bool = true,
+        updatesActivePrecedingContext: Bool = false
     ) {
         insertTextAndRecordPunctuationContext(
             text,
             client: client,
             state: writeState(),
             reason: "commit",
-            recordsPunctuationContext: recordsPunctuationContext
+            recordsPunctuationContext: recordsPunctuationContext,
+            updatesActivePrecedingContext: updatesActivePrecedingContext
         )
     }
 
@@ -1847,7 +1886,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         state: InputClientCompositionWriteState,
         reason: String,
         clearsOwnedMarkedText: Bool = true,
-        recordsPunctuationContext: Bool = true
+        recordsPunctuationContext: Bool = true,
+        updatesActivePrecedingContext: Bool = false
     ) {
         let selectedRangeBeforeInsertion = recordsPunctuationContext ? client?.selectedRange : nil
         let markedRangeBeforeInsertion = (recordsPunctuationContext && clearsOwnedMarkedText)
@@ -1867,6 +1907,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 selectedRangeBeforeInsertion: selectedRangeBeforeInsertion,
                 markedRangeBeforeInsertion: markedRangeBeforeInsertion
             )
+            precedingContextTracker.recordCommittedText(
+                text,
+                client: client,
+                updatesActiveComposition: updatesActivePrecedingContext
+            )
         } else {
             punctuationContextResolver.invalidate()
         }
@@ -1877,6 +1922,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return false
         }
         let directWriteState = writeState(hasActiveComposition: false)
+        lexicalCommitRuntime.clearRollbackTracking()
         if !hasActiveTextComposition(),
            activeSessionRuntime.currentSymbolComposition == nil {
             aiAcceptanceRuntime.cancelFeedback(reason: "idle_passthrough")
@@ -1986,6 +2032,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
         if reason == .reset, finishPlan.commitText?.isEmpty != false {
             aiAcceptanceRuntime.cancelFeedback(reason: "composition_cancelled")
+            precedingContextTracker.endCompositionWithoutCommit()
         }
         return executeTurnEffectSequence(
             turnSequencingRuntime.lifecycleFinishSequence(token: turn, finishPlan: finishPlan),
@@ -2033,7 +2080,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 insert(
                     text,
                     client: turnClient(for: clientScope, providedClient: client),
-                    recordsPunctuationContext: sequence.token.kind != .lifecycleFinish
+                    recordsPunctuationContext: sequence.token.kind != .lifecycleFinish,
+                    updatesActivePrecedingContext: sequence.token.kind == .nativeCommit
                 )
             case .schedulePostInsertCaretVerification:
                 guard preparedAcceptedFeedbackID != nil else {
@@ -2184,6 +2232,13 @@ final class InputControllerCoordinator: @unchecked Sendable {
             reloadInputModePreferencesIfNeeded()
             reloadRuntimePreferencesIfNeeded()
         }
+        let shouldQueryHostPrecedingContext = canRequestAIRecommendations
+            && runtimePreferences.cloudContinuationEnabled
+            && aiRecommendationRuntime.shouldBuildRecommendationContext
+        precedingContextTracker.beginComposition(
+            client: client,
+            queriesHostClient: shouldQueryHostPrecedingContext
+        )
         _ = activeSessionRuntime.beginTextCompositionIfNeeded()
         if beginPlan.shouldResetAnchor {
             anchorResolver.reset()

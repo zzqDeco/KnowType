@@ -448,7 +448,8 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
 
         XCTAssertNil(request.lockedPrefix)
         XCTAssertEqual(request.rawInput, "zhegeapi")
-        XCTAssertEqual(request.candidateHints, [])
+        XCTAssertEqual(request.candidateHints.map(\.text), ["这个 API", "这个接口"])
+        XCTAssertEqual(request.candidateHints.first?.isHighlighted, true)
         XCTAssertFalse(request.lexicalContext?.markdown.contains("这个 API") == true)
         XCTAssertFalse(request.lexicalContext?.sourceSummary.contains { $0.hasPrefix("rime-candidates: ") } == true)
     }
@@ -477,7 +478,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
 
         XCTAssertNil(request.lockedPrefix)
         XCTAssertEqual(request.rawInput, "api")
-        XCTAssertEqual(request.candidateHints, [])
+        XCTAssertEqual(request.candidateHints.map(\.text), ["候选api", "备选api"])
     }
 
     @MainActor
@@ -518,7 +519,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let requests = await aiProvider.requests
         let request = try XCTUnwrap(requests.last)
 
-        XCTAssertEqual(request.candidateHints, [])
+        XCTAssertEqual(request.candidateHints.map(\.text), ["这个 API", "这个接口"])
         XCTAssertTrue(request.lexicalContext?.markdown.contains("长期高频") == true)
         XCTAssertTrue(request.lexicalContext?.sourceSummary.contains("rime-userdb: 1") == true)
     }
@@ -1294,5 +1295,290 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
 
         XCTAssertEqual(client.insertTextWrites.last?.text, "AI 续写")
         XCTAssertEqual(recorder.spaceProcessCount, 0)
+    }
+
+    @MainActor
+    func testMixedChineseEnglishPunctuationAndBackspacePopulatePrecedingContextUnderZeroZeroStub() async throws {
+        let engine = ScriptedSegmentedConversionEngine(
+            entries: [
+                "huoshan": (preedit: "huo shan", candidates: ["火山方舟", "火山"]),
+                "xiaoguo": (preedit: "xiao guo", candidates: ["效果很差", "效果"]),
+                "shi": (preedit: "shi", candidates: ["是", "事"]),
+                "tishici": (preedit: "ti shi ci", candidates: ["提示词", "提示次", "提示", "体式", "题诗", "第六条"])
+            ]
+        )
+        let asciiModeRuntime = ProcessInputModeStateRuntime()
+        let asciiClient = FakeInputControllerClient()
+        // Simulate Chromium/Electron/QQ returning {0, 0} ("") from host attributedSubstring.
+        asciiClient.precedingTextBeforeCaretOverride = .some("")
+        let asciiAIProvider = RecordingAIRecommendationProvider(continuation: "提示词设计有问题吗")
+        let (mixedCoordinator, _) = makeCoordinator(
+            client: asciiClient,
+            provider: RecordingContinuationProvider(),
+            aiRecommendationProvider: asciiAIProvider,
+            enablesAsyncSuggestionRefresh: true,
+            inputModeStateRuntime: asciiModeRuntime,
+            conversionEngine: engine
+        )
+
+        // Start in Chinese mode -> commit "火山方舟" + " ", switch to ASCII -> "deepseek-v4.1-flash",
+        // switch back to Chinese -> "效果很差" + "，" + "是" + typo "1" + Backspace -> type "tishici".
+        for character in "huoshan" {
+            XCTAssertTrue(mixedCoordinator.handleText(String(character), client: asciiClient))
+        }
+        XCTAssertTrue(mixedCoordinator.handleText(" ", client: asciiClient))
+        XCTAssertTrue(mixedCoordinator.handleText(" ", client: asciiClient))
+
+        _ = asciiModeRuntime.transition(.toggleTextMode) // ASCII mode
+        for character in "deepseek-v4.1-flash" {
+            XCTAssertFalse(mixedCoordinator.handleText(String(character), client: asciiClient))
+        }
+
+        _ = asciiModeRuntime.transition(.toggleTextMode) // Chinese mode
+        for character in "xiaoguo" {
+            XCTAssertTrue(mixedCoordinator.handleText(String(character), client: asciiClient))
+        }
+        XCTAssertTrue(mixedCoordinator.handleText(" ", client: asciiClient))
+        XCTAssertTrue(mixedCoordinator.handleText(",", client: asciiClient))
+        for character in "shi" {
+            XCTAssertTrue(mixedCoordinator.handleText(String(character), client: asciiClient))
+        }
+        XCTAssertTrue(mixedCoordinator.handleText(" ", client: asciiClient))
+        XCTAssertTrue(mixedCoordinator.handleText("1", client: asciiClient))
+        // Idle backspace removes the accidental "1".
+        XCTAssertFalse(
+            mixedCoordinator.handle(
+                stroke: InputKeyStroke(text: "\u{7F}", keyCode: 51),
+                client: asciiClient
+            )
+        )
+
+        for character in "tishici" {
+            XCTAssertTrue(mixedCoordinator.handleText(String(character), client: asciiClient))
+        }
+        let hasRequest = await waitUntil {
+            let requests = await asciiAIProvider.requests
+            return requests.contains { $0.rawInput == "tishici" }
+        }
+        XCTAssertTrue(hasRequest)
+
+        let requestsBeforeReturn = await asciiAIProvider.requests
+        let tishiciRequest = try XCTUnwrap(requestsBeforeReturn.last { $0.rawInput == "tishici" })
+        XCTAssertEqual(tishiciRequest.precedingContext, "火山方舟 deepseek-v4.1-flash效果很差，是")
+        XCTAssertEqual(tishiciRequest.preedit, "ti shi ci")
+        XCTAssertEqual(tishiciRequest.candidateHints.map(\.text), ["提示词", "提示次", "提示", "体式", "题诗"])
+        XCTAssertEqual(tishiciRequest.candidateHints.first?.isHighlighted, true)
+
+        // Idle Return clears the rolling precedingContext so a new chat message starts clean.
+        XCTAssertTrue(mixedCoordinator.handle(stroke: InputKeyStroke(text: "\u{1B}", keyCode: 53), client: asciiClient))
+        XCTAssertFalse(mixedCoordinator.handle(stroke: InputKeyStroke(text: "\r", keyCode: 36), client: asciiClient))
+        for character in "tishici" {
+            XCTAssertTrue(mixedCoordinator.handleText(String(character), client: asciiClient))
+        }
+        let hasPostReturnRequest = await waitUntil {
+            let requests = await asciiAIProvider.requests
+            return requests.filter { $0.rawInput == "tishici" }.count >= 2
+        }
+        XCTAssertTrue(hasPostReturnRequest)
+        let requestsAfterReturn = await asciiAIProvider.requests
+        let afterReturnRequest = try XCTUnwrap(requestsAfterReturn.last { $0.rawInput == "tishici" })
+        XCTAssertNil(afterReturnRequest.precedingContext)
+    }
+
+    @MainActor
+    func testHostPrecedingTextReadRespectsSurrogatesAndSkipsIPCWhenAIDisabled() async throws {
+        // UTF-16 surrogate boundary helper strips orphan trail/lead code units cleanly before and after String bridging.
+        let rawSurrogateSlice = try XCTUnwrap(
+            CFStringCreateWithSubstring(
+                kCFAllocatorDefault,
+                "🚀测试🚀" as CFString,
+                CFRange(location: 1, length: 4)
+            )
+        )
+        XCTAssertEqual(IMKInputControllerClientAdapter.strippingOrphanSurrogates(rawSurrogateSlice), "测试")
+        let emoji = "🚀"
+        let emojiNS = emoji as NSString
+        let trailOnly = emojiNS.substring(from: 1)
+        let leadOnly = emojiNS.substring(to: 1)
+        XCTAssertEqual(IMKInputControllerClientAdapter.strippingOrphanSurrogates(trailOnly + "测试" + leadOnly), "测试")
+
+        let nativeClient = FakeInputControllerClient()
+        nativeClient.simulatesAppKitTextBuffer = true
+        nativeClient.simulatedDocumentText = "第一段\n前面已经粘贴的🚀文本，"
+        nativeClient.selectedRangeValue = NSRange(location: (nativeClient.simulatedDocumentText as NSString).length, length: 0)
+        let aiProvider = RecordingAIRecommendationProvider(continuation: "提示词")
+        let (coordinator, _) = makeCoordinator(
+            client: nativeClient,
+            provider: RecordingContinuationProvider(),
+            aiRecommendationProvider: aiProvider,
+            enablesAsyncSuggestionRefresh: true
+        )
+
+        for character in "zhegeapi" {
+            XCTAssertTrue(coordinator.handleText(String(character), client: nativeClient))
+        }
+        let hasRequest = await waitForAIRecommendationRequest(aiProvider)
+        XCTAssertTrue(hasRequest)
+        let hostRequests = await aiProvider.requests
+        let request = try XCTUnwrap(hostRequests.last)
+        XCTAssertEqual(request.precedingContext, "前面已经粘贴的🚀文本，")
+        XCTAssertEqual(nativeClient.precedingTextReadCount, 1)
+
+        // When AI cloud continuation is disabled, composition start performs zero host preceding-text reads.
+        let disabledClient = FakeInputControllerClient()
+        disabledClient.simulatesAppKitTextBuffer = true
+        disabledClient.simulatedDocumentText = "已有正文"
+        disabledClient.selectedRangeValue = NSRange(location: 4, length: 0)
+        var disabledPreferences = InputMethodRuntimePreferences.standard
+        disabledPreferences.cloudContinuationEnabled = false
+        let (disabledCoordinator, _) = makeCoordinator(
+            client: disabledClient,
+            provider: RecordingContinuationProvider(),
+            aiRecommendationProvider: RecordingAIRecommendationProvider(),
+            enablesAsyncSuggestionRefresh: true,
+            runtimePreferences: disabledPreferences
+        )
+        for character in "zhegeapi" {
+            XCTAssertTrue(disabledCoordinator.handleText(String(character), client: disabledClient))
+        }
+        XCTAssertEqual(disabledClient.precedingTextReadCount, 0)
+    }
+
+    @MainActor
+    func testPartialRimeSegmentSplitsLockedPrefixWithoutSnapshotMismatch() async throws {
+        let client = FakeInputControllerClient()
+        let aiProvider = RecordingAIRecommendationProvider(continuation: "的提示词设计")
+        let partialEngine = PartialSegmentSnapshotConversionEngine(
+            rawInput: "huoshandetishici",
+            preedit: "火山方舟 de ti shi ci",
+            candidates: ["的提示词", "的"]
+        )
+        let (coordinator, host) = makeCoordinator(
+            client: client,
+            provider: RecordingContinuationProvider(),
+            aiRecommendationProvider: aiProvider,
+            enablesAsyncSuggestionRefresh: true,
+            conversionEngine: partialEngine
+        )
+
+        XCTAssertTrue(coordinator.handleText("x", client: client))
+        let hasReady = await waitUntilOnMainActor {
+            if case .ready(let candidate) = host.panelStates.last?.windowState.viewModel.aiRecommendation {
+                return candidate.displayText == "火山方舟的提示词设计"
+            }
+            return false
+        }
+        XCTAssertTrue(hasReady, "expected partial Rime AI candidate without snapshot_mismatch")
+
+        let partialRequests = await aiProvider.requests
+        let request = try XCTUnwrap(partialRequests.last)
+        XCTAssertEqual(request.lockedPrefix, "火山方舟")
+        XCTAssertEqual(request.rawInput, "detishici")
+        XCTAssertEqual(request.preedit, "de ti shi ci")
+        XCTAssertEqual(request.candidateHints.map(\.text), ["的提示词", "的"])
+    }
+}
+
+private struct ScriptedSegmentedConversionEngine: KnowTypeConversionEngine {
+    var isNativeActive = true
+    var activeSchemaID = "pinyin_simp"
+    let entries: [String: (preedit: String, candidates: [String])]
+    private var rawInput = ""
+
+    init(entries: [String: (preedit: String, candidates: [String])]) {
+        self.entries = entries
+    }
+
+    var snapshot: ConversionEngineSnapshot {
+        guard !rawInput.isEmpty else {
+            return ConversionEngineSnapshot(engineName: "scripted-native")
+        }
+        let entry = entries[rawInput]
+        let candidateTexts = entry?.candidates ?? [rawInput]
+        return ConversionEngineSnapshot(
+            rawInput: rawInput,
+            preedit: entry?.preedit ?? rawInput,
+            candidates: candidateTexts.enumerated().map { index, text in
+                ConversionEngineCandidate(text: text, index: index, source: "scripted-native")
+            },
+            highlightedIndex: 0,
+            pageSize: min(5, candidateTexts.count),
+            pageNumber: 0,
+            isLastPage: true,
+            engineName: "scripted-native"
+        )
+    }
+
+    mutating func reset() {
+        rawInput = ""
+    }
+
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        switch key {
+        case .text(let text):
+            if InputSymbolTransformer.isSymbolInput(text) {
+                return ConversionEngineResult(handled: false, snapshot: snapshot)
+            }
+            rawInput += text
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        case .space, .commitComposition:
+            let commit = snapshot.candidates.first?.text ?? rawInput
+            rawInput = ""
+            return ConversionEngineResult(handled: !commit.isEmpty, commitText: commit.isEmpty ? nil : commit, snapshot: snapshot)
+        case .deleteBackward:
+            if !rawInput.isEmpty {
+                rawInput.removeLast()
+            }
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        default:
+            return ConversionEngineResult(handled: false, snapshot: snapshot)
+        }
+    }
+}
+
+private struct PartialSegmentSnapshotConversionEngine: KnowTypeConversionEngine {
+    var isNativeActive = true
+    var activeSchemaID = "pinyin_simp"
+    let fixedRawInput: String
+    let fixedPreedit: String
+    let fixedCandidates: [String]
+    private var active = false
+
+    init(rawInput: String, preedit: String, candidates: [String]) {
+        self.fixedRawInput = rawInput
+        self.fixedPreedit = preedit
+        self.fixedCandidates = candidates
+    }
+
+    var snapshot: ConversionEngineSnapshot {
+        guard active else {
+            return ConversionEngineSnapshot(engineName: "partial-native")
+        }
+        return ConversionEngineSnapshot(
+            rawInput: fixedRawInput,
+            preedit: fixedPreedit,
+            candidates: fixedCandidates.enumerated().map { index, text in
+                ConversionEngineCandidate(text: text, index: index, source: "partial-native")
+            },
+            highlightedIndex: 0,
+            pageSize: fixedCandidates.count,
+            pageNumber: 0,
+            isLastPage: true,
+            engineName: "partial-native"
+        )
+    }
+
+    mutating func reset() {
+        active = false
+    }
+
+    mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+        switch key {
+        case .text:
+            active = true
+            return ConversionEngineResult(handled: true, snapshot: snapshot)
+        default:
+            return ConversionEngineResult(handled: false, snapshot: snapshot)
+        }
     }
 }
