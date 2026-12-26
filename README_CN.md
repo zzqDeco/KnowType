@@ -174,9 +174,7 @@ Text Input Source 缓存。这个边界与成熟 IMK 输入法一致：安装流
 generation 2，当前 app 会先把最新 profile 元数据无损转换为旧版可读的数字 schema，
 再发布旧 app；无法证明转换安全时会直接拒绝回滚。
 
-本地 IME 行为仍需要在真实 host app 中打字验证。macOS policy、输入源选择和
-手动验收流程见 [Local Input Method Testing](doc/local-inputmethod-testing.plan.md)
-和 [MVP Acceptance](doc/mvp-acceptance.plan.md)。
+本地 IME 行为仍需要在真实 host app 中打字验证。
 
 使用 GitHub Release DMG 时，先用发布页提供的 `.sha256` 文件校验下载的 DMG：
 
@@ -336,9 +334,6 @@ launchctl unsetenv KNOWTYPE_CLIENT_WRITE_DEBUG
 launchctl unsetenv KNOWTYPE_ANCHOR_DEBUG
 ```
 
-首键卡顿、AI 延迟、候选窗残留、host 写入和 anchor 错位的推荐日志组合见
-[Debug Diagnostics](doc/debug-diagnostics.plan.md)。
-
 ## 输入行为
 
 | 快捷键 | 行为 |
@@ -436,15 +431,6 @@ Accepted AI learning 与本地词汇画像同样只拦截 secret-like 及独立 
 `API`、`JSON`、`FastAPI`、`iOS`、`macOS`、`InputMethodKit`、
 `snake_case`、`camelCase` 等技术 token 会被保留或规范化。
 
-## 文档
-
-- [文档入口](doc/README.md)
-- [架构](doc/architecture.plan.md)
-- [接口](doc/interfaces.plan.md)
-- [MVP 验收](doc/mvp-acceptance.plan.md)
-- [源码说明](doc/src/README.md)
-- [实施计划](plan/README.md)
-
 ## 开发
 
 仓库结构：
@@ -458,8 +444,6 @@ Sources/KnowTypeInputMethodApp/ 本地 macOS 输入法 app 入口
 Sources/KnowTypeSettingsUI/     共享 SwiftUI 设置 UI
 Sources/KnowTypeSettingsApp/    开发预览设置 app 宿主
 Tests/                          单元测试
-doc/                            当前工程文档
-plan/                           当前和近期交付的实施计划
 Resources/                      macOS bundle 资源
 ```
 
@@ -475,8 +459,7 @@ Resources/                      macOS bundle 资源
 
 使用 Conventional Commits，主题 PR 直接提向 `main`（必过 `Swift build and test`
 CI，采用 squash 或 rebase 合入）。代码变更运行 `swift test`；输入法热路径变更还要运行
-`./scripts/perf-input-hotpath.sh`。文档-only 变更至少运行 `git diff --check`，并同步
-`doc/` 和 `plan/` 的索引。
+`./scripts/perf-input-hotpath.sh`。文档-only 变更至少运行 `git diff --check`。
 
 ## Roadmap / Non-Goals
 

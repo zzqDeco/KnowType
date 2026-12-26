@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import KnowTypeCore
+import NaturalLanguage
 
 public enum AIAcceptedFeedbackStrength: String, Codable, Sendable, Equatable {
     case weak
@@ -79,6 +80,8 @@ public struct AIAcceptedFeedbackSummary: Codable, Sendable, Equatable {
     public var avoidTerms: [String]
     public var styleAdjustments: [String]
     public var replacementPatterns: [String]
+    public var invalidatedAcceptIDs: [UUID]
+    public var invalidatedTextHashes: [String]
     public var sourceSummary: [String]
 
     public init(
@@ -90,6 +93,8 @@ public struct AIAcceptedFeedbackSummary: Codable, Sendable, Equatable {
         avoidTerms: [String],
         styleAdjustments: [String],
         replacementPatterns: [String],
+        invalidatedAcceptIDs: [UUID] = [],
+        invalidatedTextHashes: [String] = [],
         sourceSummary: [String]
     ) {
         self.schemaVersion = schemaVersion
@@ -100,7 +105,38 @@ public struct AIAcceptedFeedbackSummary: Codable, Sendable, Equatable {
         self.avoidTerms = avoidTerms
         self.styleAdjustments = styleAdjustments
         self.replacementPatterns = replacementPatterns
+        self.invalidatedAcceptIDs = invalidatedAcceptIDs
+        self.invalidatedTextHashes = invalidatedTextHashes
         self.sourceSummary = sourceSummary
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case generatedAt
+        case historyHash
+        case feedbackCount
+        case strongCount
+        case avoidTerms
+        case styleAdjustments
+        case replacementPatterns
+        case invalidatedAcceptIDs
+        case invalidatedTextHashes
+        case sourceSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.generatedAt = try container.decode(Date.self, forKey: .generatedAt)
+        self.historyHash = try container.decode(String.self, forKey: .historyHash)
+        self.feedbackCount = try container.decode(Int.self, forKey: .feedbackCount)
+        self.strongCount = try container.decode(Int.self, forKey: .strongCount)
+        self.avoidTerms = try container.decode([String].self, forKey: .avoidTerms)
+        self.styleAdjustments = try container.decode([String].self, forKey: .styleAdjustments)
+        self.replacementPatterns = try container.decode([String].self, forKey: .replacementPatterns)
+        self.invalidatedAcceptIDs = try container.decodeIfPresent([UUID].self, forKey: .invalidatedAcceptIDs) ?? []
+        self.invalidatedTextHashes = try container.decodeIfPresent([String].self, forKey: .invalidatedTextHashes) ?? []
+        self.sourceSummary = try container.decode([String].self, forKey: .sourceSummary)
     }
 }
 
@@ -143,10 +179,8 @@ public final class AIAcceptedFeedbackStore:
     @unchecked Sendable
 {
     public static let defaultMaxRecordCount = 500
-    private static let avoidTermRegexes: [NSRegularExpression] = [
-        try! NSRegularExpression(pattern: #"[A-Za-z][A-Za-z0-9_./:-]{1,}"#),
-        try! NSRegularExpression(pattern: #"\p{Han}{2,8}"#)
-    ]
+    private static let avoidIdentifierRegex = try! NSRegularExpression(pattern: #"[A-Za-z][A-Za-z0-9_./:-]{1,}"#)
+    private static let avoidHanRunRegex = try! NSRegularExpression(pattern: #"\p{Han}+"#)
 
     private struct DiskStateStamp: Equatable, Sendable {
         var history: FileStatStamp?
@@ -557,6 +591,7 @@ public final class AIAcceptedFeedbackStore:
                 lock.unlock()
                 try persistSummary(nextSummary)
             }
+            notifyAcceptedLearningStoresForFeedbackChange(for: historyURL)
         } catch {
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
@@ -569,6 +604,61 @@ public final class AIAcceptedFeedbackStore:
 
     // MARK: - Summary Building & Rendering
 
+    static func invalidatedIdentifiers(
+        from records: [AIAcceptedFeedbackRecord]
+    ) -> (acceptIDs: Set<UUID>, textHashes: Set<String>) {
+        var acceptIDs: Set<UUID> = []
+        var textHashes: Set<String> = []
+        for record in records where record.strength == .medium || record.strength == .strong {
+            acceptIDs.insert(record.acceptID)
+            if record.deletedRatio >= 0.5, !record.acceptedTextHash.isEmpty {
+                textHashes.insert(record.acceptedTextHash)
+            }
+        }
+        return (acceptIDs, textHashes)
+    }
+
+    static func coalescedDeletedTexts(for record: AIAcceptedFeedbackRecord) -> [String] {
+        guard !record.deletedRanges.isEmpty,
+              record.deletedRanges.count == record.deletedTexts.count else {
+            return record.deletedTexts
+        }
+        let sorted = zip(record.deletedRanges, record.deletedTexts).sorted { lhs, rhs in
+            if lhs.0.location == rhs.0.location {
+                return lhs.0.length < rhs.0.length
+            }
+            return lhs.0.location < rhs.0.location
+        }
+        var spans: [String] = []
+        var currentParts: [String] = []
+        var expectedLocation: Int?
+        for (range, text) in sorted {
+            guard range.length >= 0 else {
+                if !currentParts.isEmpty {
+                    spans.append(currentParts.joined())
+                    currentParts.removeAll()
+                    expectedLocation = nil
+                }
+                spans.append(text)
+                continue
+            }
+            if let expected = expectedLocation, range.location == expected {
+                currentParts.append(text)
+            } else {
+                if !currentParts.isEmpty {
+                    spans.append(currentParts.joined())
+                }
+                currentParts = [text]
+            }
+            let (nextLocation, overflow) = range.location.addingReportingOverflow(range.length)
+            expectedLocation = overflow ? nil : nextLocation
+        }
+        if !currentParts.isEmpty {
+            spans.append(currentParts.joined())
+        }
+        return spans
+    }
+
     public static func buildSummary(
         records: [AIAcceptedFeedbackRecord],
         generatedAt: Date
@@ -578,9 +668,10 @@ public final class AIAcceptedFeedbackStore:
         }
         let promotedRecords = records.filter { $0.strength == .medium || $0.strength == .strong }
         let strongCount = records.filter { $0.strength == .strong }.count
+        let invalidations = invalidatedIdentifiers(from: promotedRecords)
         var avoidScores: [String: Double] = [:]
         for record in promotedRecords {
-            for text in record.deletedTexts {
+            for text in coalescedDeletedTexts(for: record) {
                 for term in extractedAvoidTerms(from: text) {
                     avoidScores[term, default: 0] += record.strength == .strong ? 1.0 : 0.55
                 }
@@ -635,6 +726,8 @@ public final class AIAcceptedFeedbackStore:
             avoidTerms: Array(avoidTerms),
             styleAdjustments: Array(adjustments.prefix(8)),
             replacementPatterns: Array(replacementPatterns),
+            invalidatedAcceptIDs: invalidations.acceptIDs.sorted { $0.uuidString < $1.uuidString },
+            invalidatedTextHashes: invalidations.textHashes.sorted(),
             sourceSummary: [
                 "accepted-ai-feedback-summary: records=\(records.count) strong=\(strongCount) history=\(String(historyHash.prefix(8)))"
             ]
@@ -889,28 +982,51 @@ public final class AIAcceptedFeedbackStore:
             return []
         }
         var terms: [String] = []
-        for regex in avoidTermRegexes {
-            let nsRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-            for match in regex.matches(in: normalized, range: nsRange) {
-                guard let range = Range(match.range, in: normalized) else {
-                    continue
-                }
-                let term = String(normalized[range])
-                guard term.count <= 32,
-                      let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(term),
-                      !containsLineBreak(sanitized),
-                      !TextProtection.containsSecretLikeContent(sanitized) else {
-                    continue
-                }
-                terms.append(sanitized)
+        let nsRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
+        for match in avoidIdentifierRegex.matches(in: normalized, range: nsRange) {
+            guard let range = Range(match.range, in: normalized) else {
+                continue
             }
-        }
-        if terms.isEmpty,
-           normalized.count <= 24,
-           let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(normalized),
-           !containsLineBreak(sanitized),
-           !TextProtection.containsSecretLikeContent(sanitized) {
+            let term = String(normalized[range])
+            guard (2...32).contains(term.count),
+                  let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(term),
+                  sanitized.count >= 2,
+                  !containsLineBreak(sanitized),
+                  !TextProtection.containsSecretLikeContent(sanitized) else {
+                continue
+            }
             terms.append(sanitized)
+        }
+        for match in avoidHanRunRegex.matches(in: normalized, range: nsRange) {
+            guard let range = Range(match.range, in: normalized) else {
+                continue
+            }
+            let run = String(normalized[range])
+            if (2...8).contains(run.count) {
+                if let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(run),
+                   sanitized.count >= 2,
+                   !containsLineBreak(sanitized),
+                   !TextProtection.containsSecretLikeContent(sanitized) {
+                    terms.append(sanitized)
+                }
+                continue
+            }
+            guard run.count > 8 else {
+                continue
+            }
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = run
+            tokenizer.enumerateTokens(in: run.startIndex..<run.endIndex) { tokenRange, _ in
+                let token = String(run[tokenRange])
+                if (2...8).contains(token.count),
+                   let sanitized = LexicalContextBuilder.sanitizedAcceptedProfileText(token),
+                   sanitized.count >= 2,
+                   !containsLineBreak(sanitized),
+                   !TextProtection.containsSecretLikeContent(sanitized) {
+                    terms.append(sanitized)
+                }
+                return true
+            }
         }
         return Array(Set(terms)).sorted()
     }

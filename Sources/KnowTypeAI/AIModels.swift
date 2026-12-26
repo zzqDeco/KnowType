@@ -67,7 +67,9 @@ public enum AIRecommendationState: Sendable, Equatable {
 public struct AIRecommendationRequest: Sendable, Equatable {
     public var requestID: UUID
     public var rawInput: String
+    public var preedit: String?
     public var lockedPrefix: String?
+    public var precedingContext: String?
     public var candidateHints: [AICandidateHint]
     public var appBundleID: String?
     public var appName: String?
@@ -78,7 +80,9 @@ public struct AIRecommendationRequest: Sendable, Equatable {
 
     public init(
         rawInput: String,
+        preedit: String? = nil,
         lockedPrefix: String? = nil,
+        precedingContext: String? = nil,
         candidateHints: [AICandidateHint] = [],
         appBundleID: String? = nil,
         appName: String? = nil,
@@ -90,9 +94,15 @@ public struct AIRecommendationRequest: Sendable, Equatable {
     ) {
         self.requestID = requestID
         self.rawInput = rawInput
+        self.preedit = preedit?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+            ? nil
+            : preedit
         self.lockedPrefix = lockedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
             ? nil
             : lockedPrefix
+        self.precedingContext = precedingContext?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+            ? nil
+            : precedingContext
         self.candidateHints = candidateHints
         self.appBundleID = appBundleID
         self.appName = appName

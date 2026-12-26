@@ -48,7 +48,7 @@ final class InputAIRecommendationSchedulePolicyTests: XCTestCase {
 
     func testShortLockedPrefixSkipsBeforeProviderScheduling() {
         XCTAssertEqual(
-            decision(rawInput: "wojue", lockedPrefix: "我"),
+            decision(rawInput: "wo", lockedPrefix: "我"),
             .skip(
                 InputAIRecommendationScheduleSkip(
                     state: .idle,
@@ -56,6 +56,10 @@ final class InputAIRecommendationSchedulePolicyTests: XCTestCase {
                     reason: "prefix_too_short"
                 )
             )
+        )
+        XCTAssertEqual(
+            decision(rawInput: "wojue", lockedPrefix: "我"),
+            .schedule
         )
     }
 

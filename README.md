@@ -211,10 +211,7 @@ predates provider storage generation 2, the current app converts the latest
 profile metadata to the compatible numeric schema before the old app is
 published; an unsafe conversion fails closed.
 
-Local IME behavior must still be verified by typing in real host apps. See
-[Local Input Method Testing](doc/local-inputmethod-testing.plan.md) and
-[MVP Acceptance](doc/mvp-acceptance.plan.md) for the macOS policy, selection,
-and manual acceptance flow.
+Local IME behavior must still be verified by typing in real host apps.
 
 For a GitHub Release DMG, verify the downloaded image with the published
 `.sha256` file first:
@@ -412,10 +409,6 @@ launchctl unsetenv KNOWTYPE_CLIENT_WRITE_DEBUG
 launchctl unsetenv KNOWTYPE_ANCHOR_DEBUG
 ```
 
-See [Debug Diagnostics](doc/debug-diagnostics.plan.md) for focused recipes for
-first-key stalls, AI latency, candidate-panel residue, host writes, and anchor
-placement.
-
 ## Input Behavior
 
 | Shortcut | Behavior |
@@ -553,15 +546,6 @@ records only verified post-accept edits.
 Technical tokens such as `API`, `JSON`, `FastAPI`, `iOS`, `macOS`,
 `InputMethodKit`, `snake_case`, and `camelCase` are preserved or canonicalized.
 
-## Documentation
-
-- [Documentation map](doc/README.md)
-- [Architecture](doc/architecture.plan.md)
-- [Interfaces](doc/interfaces.plan.md)
-- [MVP acceptance](doc/mvp-acceptance.plan.md)
-- [Source notes](doc/src/README.md)
-- [Implementation plans](plan/README.md)
-
 ## Development
 
 Repository layout:
@@ -575,8 +559,6 @@ Sources/KnowTypeInputMethodApp/ Local macOS input-method app entry point
 Sources/KnowTypeSettingsUI/     Shared SwiftUI settings UI
 Sources/KnowTypeSettingsApp/    Developer preview settings app host
 Tests/                          Unit tests
-doc/                            Current engineering documentation
-plan/                           Active and recently delivered implementation plans
 Resources/                      macOS bundle resources
 ```
 
@@ -593,8 +575,7 @@ Branch workflow:
 Use Conventional Commits and open topic PRs directly into `main` (merged via
 squash or rebase after `Swift build and test` passes). For code changes,
 run `swift test`; for input-method hot-path changes also run
-`./scripts/perf-input-hotpath.sh`. For documentation-only changes, run at least
-`git diff --check` and keep indexes in `doc/` and `plan/` synchronized.
+`./scripts/perf-input-hotpath.sh`. For documentation-only changes, run at least `git diff --check`.
 
 ## Roadmap / Non-Goals
 

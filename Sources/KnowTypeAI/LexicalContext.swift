@@ -292,13 +292,7 @@ public struct LexicalContextBuilder: Sendable {
             ? persistentTerms.filter { $0.source != "accepted-ai" }
             : persistentTerms
         let acceptedRecentCommitsForMerge = acceptedAIRecentCommits.compactMap(Self.sanitizedAcceptedProfileText)
-        let acceptedCommitSet = Set(acceptedRecentCommitsForMerge)
-        let currentRecentCommitsForMerge = recentCommits
-            .compactMap(Self.sanitizedProfileText)
-            .filter { !acceptedCommitSet.contains($0) }
-        let persistentRecentCommitsForMerge = persistentRecentCommits
-            .compactMap(Self.sanitizedProfileText)
-            .filter { !acceptedCommitSet.contains($0) }
+        let currentRecentCommitsForMerge = recentCommits.compactMap(Self.sanitizedProfileText)
         let persistentSourceSummaryForMerge = hasAcceptedContext
             ? persistentSourceSummary.filter { !$0.hasPrefix("accepted-ai") }
             : persistentSourceSummary
@@ -320,17 +314,13 @@ public struct LexicalContextBuilder: Sendable {
             }
             .prefix(maxTerms)
 
-        let commits = (
-            persistentRecentCommitsForMerge
-                + acceptedRecentCommitsForMerge
-                + currentRecentCommitsForMerge
-        )
-            .suffix(maxRecentCommits)
+        let commits = Array(currentRecentCommitsForMerge.suffix(maxRecentCommits))
+        let toneInputs = commits.isEmpty ? acceptedRecentCommitsForMerge : commits
 
         let snapshot = LexicalContextSnapshot(
             terms: Array(terms),
-            recentCommits: Array(commits),
-            toneProfile: toneProfile(from: Array(commits)),
+            recentCommits: commits,
+            toneProfile: toneProfile(from: toneInputs),
             sourceSummary: sourceSummary(
                 recentCommits: currentRecentCommitsForMerge,
                 selectionHistory: selectionHistory,
@@ -351,7 +341,8 @@ public struct LexicalContextBuilder: Sendable {
         to scores: inout [String: (score: Double, source: String)]
     ) {
         for (offset, text) in texts.enumerated() {
-            guard let clean = Self.sanitizedProfileText(text) else {
+            guard let clean = Self.sanitizedProfileText(text),
+                  clean.count >= 2 else {
                 continue
             }
             let recencyBonus = max(0, 0.12 - Double(offset) * 0.01)
@@ -369,7 +360,8 @@ public struct LexicalContextBuilder: Sendable {
         to scores: inout [String: (score: Double, source: String)]
     ) {
         for term in terms {
-            guard let clean = Self.sanitizedProfileText(term.text) else {
+            guard let clean = Self.sanitizedProfileText(term.text),
+                  clean.count >= 2 else {
                 continue
             }
             let nextScore = max(0, min(1, term.score)) * 0.58
@@ -386,7 +378,8 @@ public struct LexicalContextBuilder: Sendable {
         to scores: inout [String: (score: Double, source: String)]
     ) {
         for term in terms {
-            guard let clean = Self.sanitizedAcceptedProfileText(term.text) else {
+            guard let clean = Self.sanitizedAcceptedProfileText(term.text),
+                  clean.count >= 2 else {
                 continue
             }
             let nextScore = max(0, min(1, term.score)) * 0.82
@@ -497,6 +490,7 @@ public struct LexicalContextBuilder: Sendable {
             counts[ending, default: 0] += 1
         }
         return counts
+            .filter { $0.value >= 2 }
             .sorted { lhs, rhs in
                 if lhs.value == rhs.value {
                     return lhs.key < rhs.key

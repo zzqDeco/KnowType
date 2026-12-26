@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import KnowTypeCore
+import NaturalLanguage
 
 func acceptedLearningLockURL(historyURL: URL?) -> URL? {
     historyURL?.deletingLastPathComponent().appendingPathComponent("accepted-ai-learning.lock")
@@ -182,8 +183,15 @@ public struct AIAcceptedTermExtractor: Sendable {
     )
     private static let maskedRangeReasons: Set<String> = ["url", "email", "file_path"]
     private static let stopHanTerms: Set<String> = [
-        "这个", "那个", "就是", "然后", "所以", "但是", "可以", "需要", "觉得",
-        "我们", "你们", "他们", "一个", "一下", "这里", "那里"
+        "这个", "那个", "这些", "那些", "这种", "那种", "就是", "然后", "所以", "但是",
+        "不过", "而且", "以及", "或者", "如果", "因为", "虽然", "可以", "需要", "觉得",
+        "感觉", "我们", "你们", "他们", "自己", "一个", "一下", "一些", "一点", "这里",
+        "那里", "什么", "怎么", "为什么", "不是", "没有", "已经", "还是", "可能", "应该",
+        "不会", "不能", "不要", "现在", "目前"
+    ]
+    private static let functionalCompoundAffixes: [String] = [
+        "不是", "这个", "那个", "这些", "那些", "这种", "可以", "没有", "不要", "不能",
+        "不会", "一个", "一下"
     ]
 
     public var maxTerms: Int
@@ -248,27 +256,31 @@ public struct AIAcceptedTermExtractor: Sendable {
     private func addHanTerms(from text: String, to counts: inout [String: Int]) {
         for run in matches(Self.hanRunRegex, in: text) {
             let chars = Array(run)
-            if (2...8).contains(chars.count) {
-                let term = String(chars)
-                if isUsefulHanTerm(term) {
-                    counts[term, default: 0] += 1
+            if (2...4).contains(chars.count),
+               !Self.hasFunctionalCompoundAffix(run) {
+                if isUsefulHanTerm(run) {
+                    counts[run, default: 0] += 1
                 }
                 continue
             }
-            guard chars.count > 8 else {
+            guard chars.count >= 2 else {
                 continue
             }
-            for width in 2...4 {
-                guard chars.count >= width else {
-                    continue
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = run
+            tokenizer.enumerateTokens(in: run.startIndex..<run.endIndex) { range, _ in
+                let token = String(run[range])
+                if (2...8).contains(token.count), isUsefulHanTerm(token) {
+                    counts[token, default: 0] += 1
                 }
-                for start in 0...(chars.count - width) {
-                    let term = String(chars[start..<(start + width)])
-                    if isUsefulHanTerm(term) {
-                        counts[term, default: 0] += 1
-                    }
-                }
+                return true
             }
+        }
+    }
+
+    private static func hasFunctionalCompoundAffix(_ text: String) -> Bool {
+        functionalCompoundAffixes.contains { affix in
+            text.hasPrefix(affix) || text.hasSuffix(affix)
         }
     }
 
@@ -326,19 +338,21 @@ private final class LiveAcceptedLearningStoreRegistry: @unchecked Sendable {
 
     private struct Entry {
         weak var store: AIAcceptedLearningStore?
+        var feedbackKey: String?
     }
 
     private let lock = NSLock()
     private var entriesByKey: [String: [Entry]] = [:]
 
-    func register(_ store: AIAcceptedLearningStore, historyURL: URL?) {
+    func register(_ store: AIAcceptedLearningStore, historyURL: URL?, feedbackHistoryURL: URL?) {
         guard let key = Self.canonicalKey(for: historyURL) else {
             return
         }
+        let feedbackKey = Self.canonicalKey(for: feedbackHistoryURL)
         lock.lock()
         defer { lock.unlock() }
         var entries = entriesByKey[key, default: []].filter { $0.store != nil && $0.store !== store }
-        entries.append(Entry(store: store))
+        entries.append(Entry(store: store, feedbackKey: feedbackKey))
         entriesByKey[key] = entries
     }
 
@@ -368,8 +382,40 @@ private final class LiveAcceptedLearningStoreRegistry: @unchecked Sendable {
         }
     }
 
+    func storesWatchingFeedback(for feedbackHistoryURL: URL?) -> [AIAcceptedLearningStore] {
+        guard let feedbackKey = Self.canonicalKey(for: feedbackHistoryURL) else {
+            return []
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var matched: [AIAcceptedLearningStore] = []
+        for (key, entries) in entriesByKey {
+            let liveEntries = entries.filter { $0.store != nil }
+            if liveEntries.isEmpty {
+                entriesByKey.removeValue(forKey: key)
+                continue
+            }
+            entriesByKey[key] = liveEntries
+            for entry in liveEntries where entry.feedbackKey == feedbackKey {
+                if let store = entry.store {
+                    matched.append(store)
+                }
+            }
+        }
+        return matched
+    }
+
     private static func canonicalKey(for url: URL?) -> String? {
         url?.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+}
+
+func notifyAcceptedLearningStoresForFeedbackChange(for feedbackHistoryURL: URL?) {
+    let stores = LiveAcceptedLearningStoreRegistry.shared.storesWatchingFeedback(
+        for: feedbackHistoryURL
+    )
+    for store in stores {
+        store.invalidateForFeedbackUpdate()
     }
 }
 
@@ -397,12 +443,15 @@ public final class AIAcceptedLearningStore:
     private struct DiskStateStamp: Equatable, Sendable {
         var history: FileStatStamp?
         var clearMarker: FileStatStamp?
+        var feedbackHistory: FileStatStamp?
+        var feedbackClearMarker: FileStatStamp?
     }
 
     public let maxRecordCount: Int
     private let historyURL: URL?
     private let summaryURL: URL?
     private let mirrorURL: URL?
+    private let feedbackHistoryURL: URL?
     private let fileManager: FileManager
     private let diagnosticSink: any AIRecommendationDiagnosticSink
     private let summaryDelayNanoseconds: UInt64
@@ -423,20 +472,28 @@ public final class AIAcceptedLearningStore:
         historyURL: URL? = AIAcceptedLearningStore.defaultHistoryURL(),
         summaryURL: URL? = AIAcceptedLearningStore.defaultSummaryURL(),
         mirrorURL: URL? = AIUserDirectory.defaultDirectory().acceptedLearningMirrorURL,
+        feedbackHistoryURL: URL? = nil,
         fileManager: FileManager = .default,
         diagnosticSink: any AIRecommendationDiagnosticSink = NoopAIRecommendationDiagnosticSink(),
         summaryDelayNanoseconds: UInt64 = 2_000_000_000,
         maxRecordCount: Int = AIAcceptedLearningStore.defaultMaxRecordCount
     ) {
+        let resolvedFeedbackHistoryURL = feedbackHistoryURL
+            ?? historyURL?.deletingLastPathComponent().appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: false)
         self.maxRecordCount = max(1, maxRecordCount)
         self.historyURL = historyURL
         self.summaryURL = summaryURL
         self.mirrorURL = mirrorURL
+        self.feedbackHistoryURL = resolvedFeedbackHistoryURL
         self.fileManager = fileManager
         self.diagnosticSink = diagnosticSink
         self.summaryDelayNanoseconds = summaryDelayNanoseconds
         self.hasLoadedDiskState = (historyURL == nil)
-        LiveAcceptedLearningStoreRegistry.shared.register(self, historyURL: historyURL)
+        LiveAcceptedLearningStoreRegistry.shared.register(
+            self,
+            historyURL: historyURL,
+            feedbackHistoryURL: resolvedFeedbackHistoryURL
+        )
     }
 
     deinit {
@@ -562,11 +619,23 @@ public final class AIAcceptedLearningStore:
         syncFromDiskIfNeeded(notifyOnChange: true)
     }
 
+    fileprivate func invalidateForFeedbackUpdate() {
+        lock.lock()
+        lastDiskStateStamp = nil
+        pendingSummarySchemaIDs.formUnion(records.map(\.schemaID))
+        pendingSummarySchemaIDs.formUnion(schemaSummaries.keys)
+        lock.unlock()
+        scheduleSummaryRebuild()
+    }
+
     // MARK: - Lock-Free Stat-Cached Read Sync
 
     private func syncFromDiskIfNeeded(notifyOnChange: Bool) {
         guard let historyURL else { return }
-        let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+        let currentStamp = Self.diskStateStamp(
+            historyURL: historyURL,
+            feedbackHistoryURL: feedbackHistoryURL
+        )
         lock.lock()
         let isUpToDate = hasLoadedDiskState && lastDiskStateStamp == currentStamp
         let observedGeneration = stateGeneration
@@ -597,18 +666,37 @@ public final class AIAcceptedLearningStore:
             )
         }
 
-        let afterStamp = Self.diskStateStamp(historyURL: historyURL)
+        let invalidations = Self.loadFeedbackInvalidations(
+            from: feedbackHistoryURL,
+            decoder: decoder
+        )
+        let afterStamp = Self.diskStateStamp(
+            historyURL: historyURL,
+            feedbackHistoryURL: feedbackHistoryURL
+        )
         let boundedRecords = Array(loaded.records.suffix(maxRecordCount))
         let generatedAt = Date()
         let loadedSummary = Self.loadSummary(from: summaryURL, decoder: decoder)
         let nextSummary: AIAcceptedLanguageSummary?
         if loaded.records.count <= maxRecordCount,
+           invalidations.acceptIDs.isEmpty,
+           invalidations.textHashes.isEmpty,
            Self.summary(loadedSummary, matches: boundedRecords) {
             nextSummary = loadedSummary
         } else {
-            nextSummary = Self.buildSummary(records: boundedRecords, generatedAt: generatedAt)
+            nextSummary = Self.buildSummary(
+                records: boundedRecords,
+                invalidatedAcceptIDs: invalidations.acceptIDs,
+                invalidatedTextHashes: invalidations.textHashes,
+                generatedAt: generatedAt
+            )
         }
-        let nextSchemaSummaries = Self.buildSchemaSummaries(records: boundedRecords, generatedAt: generatedAt)
+        let nextSchemaSummaries = Self.buildSchemaSummaries(
+            records: boundedRecords,
+            invalidatedAcceptIDs: invalidations.acceptIDs,
+            invalidatedTextHashes: invalidations.textHashes,
+            generatedAt: generatedAt
+        )
 
         hook?()
 
@@ -638,8 +726,7 @@ public final class AIAcceptedLearningStore:
                 let prev = previousRecords.filter { $0.schemaID == schemaID }
                 let next = boundedRecords.filter { $0.schemaID == schemaID }
                 if prev != next
-                    || previousSchemaSummaries[schemaID]?.historyHash != nextSchemaSummaries[schemaID]?.historyHash
-                    || previousSchemaSummaries[schemaID]?.acceptedCount != nextSchemaSummaries[schemaID]?.acceptedCount {
+                    || Self.schemaSummaryChanged(previousSchemaSummaries[schemaID], nextSchemaSummaries[schemaID]) {
                     changedSchemaIDs.insert(schemaID)
                 }
             }
@@ -675,7 +762,10 @@ public final class AIAcceptedLearningStore:
             var hadCorruptedRows = false
 
             if let historyURL {
-                let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+                let currentStamp = Self.diskStateStamp(
+                    historyURL: historyURL,
+                    feedbackHistoryURL: feedbackHistoryURL
+                )
                 lock.lock()
                 let canUseCachedWindow = hasLoadedDiskState
                     && lastDiskStateStamp == currentStamp
@@ -700,10 +790,16 @@ public final class AIAcceptedLearningStore:
                         )
                     }
                     let boundedDiskRecords = Array(loaded.records.suffix(maxRecordCount))
+                    let invalidations = Self.loadFeedbackInvalidations(
+                        from: feedbackHistoryURL,
+                        decoder: Self.makeDecoder()
+                    )
                     externalEvents = applyExternalDiskReloadLocked(
                         reloadedRecords: boundedDiskRecords,
                         stamp: currentStamp,
-                        hadCorruptedRows: hadCorruptedRows
+                        hadCorruptedRows: hadCorruptedRows,
+                        invalidatedAcceptIDs: invalidations.acceptIDs,
+                        invalidatedTextHashes: invalidations.textHashes
                     )
                     nextRecords = loaded.records
                 }
@@ -740,7 +836,12 @@ public final class AIAcceptedLearningStore:
                 }
             }
 
-            let updatedStamp = historyURL.map(Self.diskStateStamp(historyURL:))
+            let updatedStamp = historyURL.map {
+                Self.diskStateStamp(historyURL: $0, feedbackHistoryURL: feedbackHistoryURL)
+            }
+            let invalidations = didCompact
+                ? Self.loadFeedbackInvalidations(from: feedbackHistoryURL, decoder: Self.makeDecoder())
+                : (acceptIDs: Set<UUID>(), textHashes: Set<String>())
             lock.lock()
             stateGeneration &+= 1
             records = nextRecords
@@ -750,12 +851,19 @@ public final class AIAcceptedLearningStore:
             if didCompact {
                 let generatedAt = Date()
                 if summary != nil {
-                    summary = Self.buildSummary(records: nextRecords, generatedAt: generatedAt)
+                    summary = Self.buildSummary(
+                        records: nextRecords,
+                        invalidatedAcceptIDs: invalidations.acceptIDs,
+                        invalidatedTextHashes: invalidations.textHashes,
+                        generatedAt: generatedAt
+                    )
                 }
                 for evictedSchemaID in evictedSchemaIDs where schemaSummaries[evictedSchemaID] != nil {
                     let retained = nextRecords.filter { $0.schemaID == evictedSchemaID }
                     schemaSummaries[evictedSchemaID] = Self.buildSummary(
                         records: retained,
+                        invalidatedAcceptIDs: invalidations.acceptIDs,
+                        invalidatedTextHashes: invalidations.textHashes,
                         generatedAt: generatedAt
                     )
                 }
@@ -776,11 +884,23 @@ public final class AIAcceptedLearningStore:
     private func applyExternalDiskReloadLocked(
         reloadedRecords: [AIAcceptedLearningRecord],
         stamp: DiskStateStamp,
-        hadCorruptedRows: Bool
+        hadCorruptedRows: Bool,
+        invalidatedAcceptIDs: Set<UUID>,
+        invalidatedTextHashes: Set<String>
     ) -> [AIAcceptedLearningSummaryReadyEvent] {
         let generatedAt = Date()
-        let nextSummary = Self.buildSummary(records: reloadedRecords, generatedAt: generatedAt)
-        let nextSchemaSummaries = Self.buildSchemaSummaries(records: reloadedRecords, generatedAt: generatedAt)
+        let nextSummary = Self.buildSummary(
+            records: reloadedRecords,
+            invalidatedAcceptIDs: invalidatedAcceptIDs,
+            invalidatedTextHashes: invalidatedTextHashes,
+            generatedAt: generatedAt
+        )
+        let nextSchemaSummaries = Self.buildSchemaSummaries(
+            records: reloadedRecords,
+            invalidatedAcceptIDs: invalidatedAcceptIDs,
+            invalidatedTextHashes: invalidatedTextHashes,
+            generatedAt: generatedAt
+        )
 
         lock.lock()
         stateGeneration &+= 1
@@ -804,8 +924,7 @@ public final class AIAcceptedLearningStore:
                 let prev = previousRecords.filter { $0.schemaID == schemaID }
                 let next = reloadedRecords.filter { $0.schemaID == schemaID }
                 if prev != next
-                    || previousSchemaSummaries[schemaID]?.historyHash != nextSchemaSummaries[schemaID]?.historyHash
-                    || previousSchemaSummaries[schemaID]?.acceptedCount != nextSchemaSummaries[schemaID]?.acceptedCount {
+                    || Self.schemaSummaryChanged(previousSchemaSummaries[schemaID], nextSchemaSummaries[schemaID]) {
                     changedSchemaIDs.insert(schemaID)
                 }
             }
@@ -855,7 +974,10 @@ public final class AIAcceptedLearningStore:
                 var updatedStamp: DiskStateStamp?
 
                 if let historyURL {
-                    let currentStamp = Self.diskStateStamp(historyURL: historyURL)
+                    let currentStamp = Self.diskStateStamp(
+                        historyURL: historyURL,
+                        feedbackHistoryURL: feedbackHistoryURL
+                    )
                     lock.lock()
                     let canReuseInMemory = hasLoadedDiskState
                         && lastDiskStateStamp == currentStamp
@@ -889,7 +1011,10 @@ public final class AIAcceptedLearningStore:
                                 encoder: Self.makeEncoder(),
                                 fileManager: fileManager
                             )
-                            updatedStamp = Self.diskStateStamp(historyURL: historyURL)
+                            updatedStamp = Self.diskStateStamp(
+                                historyURL: historyURL,
+                                feedbackHistoryURL: feedbackHistoryURL
+                            )
                         } else {
                             currentRecords = loaded.records
                             updatedStamp = currentStamp
@@ -901,9 +1026,23 @@ public final class AIAcceptedLearningStore:
                     lock.unlock()
                 }
 
+                let invalidations = Self.loadFeedbackInvalidations(
+                    from: feedbackHistoryURL,
+                    decoder: Self.makeDecoder()
+                )
                 let generatedAt = Date()
-                let nextSummary = Self.buildSummary(records: currentRecords, generatedAt: generatedAt)
-                let nextSchemaSummaries = Self.buildSchemaSummaries(records: currentRecords, generatedAt: generatedAt)
+                let nextSummary = Self.buildSummary(
+                    records: currentRecords,
+                    invalidatedAcceptIDs: invalidations.acceptIDs,
+                    invalidatedTextHashes: invalidations.textHashes,
+                    generatedAt: generatedAt
+                )
+                let nextSchemaSummaries = Self.buildSchemaSummaries(
+                    records: currentRecords,
+                    invalidatedAcceptIDs: invalidations.acceptIDs,
+                    invalidatedTextHashes: invalidations.textHashes,
+                    generatedAt: generatedAt
+                )
 
                 lock.lock()
                 stateGeneration &+= 1
@@ -918,8 +1057,7 @@ public final class AIAcceptedLearningStore:
                     let prev = previousRecords.filter { $0.schemaID == schemaID }
                     let next = currentRecords.filter { $0.schemaID == schemaID }
                     if prev != next
-                        || previousSchemaSummaries[schemaID]?.historyHash != nextSchemaSummaries[schemaID]?.historyHash
-                        || previousSchemaSummaries[schemaID]?.acceptedCount != nextSchemaSummaries[schemaID]?.acceptedCount {
+                        || Self.schemaSummaryChanged(previousSchemaSummaries[schemaID], nextSchemaSummaries[schemaID]) {
                         changedSchemaIDs.insert(schemaID)
                     }
                 }
@@ -976,17 +1114,42 @@ public final class AIAcceptedLearningStore:
         records: [AIAcceptedLearningRecord],
         generatedAt: Date
     ) -> AIAcceptedLanguageSummary? {
+        buildSummary(
+            records: records,
+            invalidatedAcceptIDs: [],
+            invalidatedTextHashes: [],
+            generatedAt: generatedAt
+        )
+    }
+
+    public static func buildSummary(
+        records: [AIAcceptedLearningRecord],
+        invalidatedAcceptIDs: Set<UUID>,
+        invalidatedTextHashes: Set<String>,
+        generatedAt: Date
+    ) -> AIAcceptedLanguageSummary? {
         guard !records.isEmpty else {
             return nil
         }
 
+        let activeRecords = records.filter { record in
+            if let acceptID = record.acceptID, invalidatedAcceptIDs.contains(acceptID) {
+                return false
+            }
+            if invalidatedTextHashes.contains(record.textHash) {
+                return false
+            }
+            return true
+        }
+
         var termScores: [String: (score: Double, source: String)] = [:]
-        for record in records {
+        for record in activeRecords {
             guard !TextProtection.containsSecretLikeContent(record.acceptedText) else {
                 continue
             }
             for term in record.extractedTerms {
-                guard let clean = LexicalContextBuilder.sanitizedAcceptedProfileText(term.text) else {
+                guard let clean = LexicalContextBuilder.sanitizedAcceptedProfileText(term.text),
+                      clean.count >= 2 else {
                     continue
                 }
                 let nextScore = min(1, max(0, term.score))
@@ -1014,7 +1177,7 @@ public final class AIAcceptedLearningStore:
             .prefix(32)
             .map { $0 }
 
-        let recentCommits = records
+        let recentCommits = activeRecords
             .suffix(16)
             .compactMap { boundedCommit($0.acceptedText) }
             .suffix(8)
@@ -1036,16 +1199,52 @@ public final class AIAcceptedLearningStore:
 
     private static func buildSchemaSummaries(
         records: [AIAcceptedLearningRecord],
+        invalidatedAcceptIDs: Set<UUID>,
+        invalidatedTextHashes: Set<String>,
         generatedAt: Date
     ) -> [String: AIAcceptedLanguageSummary] {
         Dictionary(
             uniqueKeysWithValues: Dictionary(grouping: records, by: \.schemaID).compactMap { schemaID, schemaRecords in
-                guard let summary = buildSummary(records: schemaRecords, generatedAt: generatedAt) else {
+                guard let summary = buildSummary(
+                    records: schemaRecords,
+                    invalidatedAcceptIDs: invalidatedAcceptIDs,
+                    invalidatedTextHashes: invalidatedTextHashes,
+                    generatedAt: generatedAt
+                ) else {
                     return nil
                 }
                 return (schemaID, summary)
             }
         )
+    }
+
+    private static func schemaSummaryChanged(
+        _ previous: AIAcceptedLanguageSummary?,
+        _ next: AIAcceptedLanguageSummary?
+    ) -> Bool {
+        previous?.historyHash != next?.historyHash
+            || previous?.acceptedCount != next?.acceptedCount
+            || previous?.termProfile != next?.termProfile
+            || previous?.recentAcceptedCommits != next?.recentAcceptedCommits
+    }
+
+    private static func loadFeedbackInvalidations(
+        from feedbackHistoryURL: URL?,
+        decoder: JSONDecoder
+    ) -> (acceptIDs: Set<UUID>, textHashes: Set<String>) {
+        guard let feedbackHistoryURL,
+              let data = try? readBoundedData(
+                  at: feedbackHistoryURL,
+                  limit: maximumAcceptedStoreFileByteCount
+              ) else {
+            return ([], [])
+        }
+        let decoded = decodeJSONLLines(
+            AIAcceptedFeedbackRecord.self,
+            from: data,
+            decoder: decoder
+        )
+        return AIAcceptedFeedbackStore.invalidatedIdentifiers(from: decoded.records)
     }
 
     private static func summaryReadyEvents(
@@ -1203,10 +1402,17 @@ public final class AIAcceptedLearningStore:
         return try? decoder.decode(AIAcceptedLanguageSummary.self, from: data)
     }
 
-    private static func diskStateStamp(historyURL: URL) -> DiskStateStamp {
+    private static func diskStateStamp(
+        historyURL: URL,
+        feedbackHistoryURL: URL?
+    ) -> DiskStateStamp {
         DiskStateStamp(
             history: fileStatStamp(at: historyURL),
-            clearMarker: acceptedLearningClearMarkerURL(historyURL: historyURL).flatMap(fileStatStamp(at:))
+            clearMarker: acceptedLearningClearMarkerURL(historyURL: historyURL).flatMap(fileStatStamp(at:)),
+            feedbackHistory: feedbackHistoryURL.flatMap(fileStatStamp(at:)),
+            feedbackClearMarker: feedbackHistoryURL
+                .flatMap { acceptedFeedbackClearMarkerURL(historyURL: $0) }
+                .flatMap(fileStatStamp(at:))
         )
     }
 

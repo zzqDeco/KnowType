@@ -225,7 +225,7 @@ final class LexicalProfileRuntimeTests: XCTestCase {
             selectionHistory: []
         )
         let initialRefresh = await waitUntil {
-            runtime.currentProfile()?.lexicalContext.recentCommits.contains(oldRecord.acceptedText) == true
+            runtime.currentProfile()?.lexicalContext.terms.contains { $0.text == "ObsoletePeerToken" } == true
         }
         XCTAssertTrue(initialRefresh)
 
@@ -250,7 +250,7 @@ final class LexicalProfileRuntimeTests: XCTestCase {
             guard let context = runtime.currentProfile()?.lexicalContext else {
                 return false
             }
-            return context.recentCommits == [retainedRecord.acceptedText]
+            return context.terms.contains { $0.text == "SurvivingPeerToken" }
                 && !context.terms.contains { $0.text == "ObsoletePeerToken" }
         }
         XCTAssertTrue(invalidatedRefresh)
@@ -321,15 +321,24 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         XCTAssertFalse(immediate.recentCommits.contains("JSON Schema 可以继续推进"))
         XCTAssertTrue(immediate.terms.contains { $0.text == "长期高频" })
 
-        // Background reload refreshes the store from disk and restores non-AI recent commits.
+        // Background reload refreshes the store from disk so the persisted profile no longer carries accepted-AI entries,
+        // while live recentCommits remains strictly scoped to current-session commits.
         let reloaded = await waitUntil {
-            runtime.lexicalContextSnapshot(
-                schemaID: "pinyin_simp",
-                recentCommits: [],
-                selectionHistory: []
-            )?.recentCommits.contains("普通提交保留") == true
+            guard let persisted = runtime.currentProfile()?.lexicalContext else {
+                return false
+            }
+            return !persisted.terms.contains { $0.source == "accepted-ai" }
+                && !persisted.sourceSummary.contains { $0.hasPrefix("accepted-ai-summary:") }
+                && persisted.terms.contains { $0.text == "长期高频" }
         }
         XCTAssertTrue(reloaded)
+        let afterReload = try XCTUnwrap(runtime.lexicalContextSnapshot(
+            schemaID: "pinyin_simp",
+            recentCommits: [],
+            selectionHistory: []
+        ))
+        XCTAssertTrue(afterReload.recentCommits.isEmpty)
+        XCTAssertTrue(afterReload.terms.contains { $0.text == "长期高频" })
     }
 
     func testBackToBackScheduleRefreshCoalescesAndSkipsUserDBReloadWhenMtimeUnchanged() async throws {

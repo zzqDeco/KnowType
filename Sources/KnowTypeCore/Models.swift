@@ -221,7 +221,9 @@ public struct LLMCandidateHint: Codable, Sendable, Equatable, Hashable {
 public struct LLMRequest: Codable, Sendable, Equatable {
     public var task: LLMTask
     public var lockedPrefix: String?
+    public var precedingContext: String?
     public var rawInput: String?
+    public var preedit: String?
     public var candidateHints: [LLMCandidateHint]
     public var locale: KnowTypeLocale
     public var appContext: String?
@@ -233,7 +235,9 @@ public struct LLMRequest: Codable, Sendable, Equatable {
     public init(
         task: LLMTask,
         lockedPrefix: String? = nil,
+        precedingContext: String? = nil,
         rawInput: String? = nil,
+        preedit: String? = nil,
         candidateHints: [LLMCandidateHint] = [],
         locale: KnowTypeLocale = .mixed,
         appContext: String? = nil,
@@ -244,7 +248,9 @@ public struct LLMRequest: Codable, Sendable, Equatable {
     ) {
         self.task = task
         self.lockedPrefix = lockedPrefix
+        self.precedingContext = precedingContext
         self.rawInput = rawInput
+        self.preedit = preedit
         self.candidateHints = candidateHints
         self.locale = locale
         self.appContext = appContext

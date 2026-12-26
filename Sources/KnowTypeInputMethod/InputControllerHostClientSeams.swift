@@ -100,6 +100,7 @@ protocol InputControllerClient: AnyObject, Sendable, InputClientGeometryProvidin
     func insertText(_ text: String, replacementRange: NSRange)
     func characterBeforeCaret() -> Character?
     func characterBeforeCaret(at selectedRange: NSRange) -> Character?
+    func precedingTextBeforeCaret(maxUTF16Length: Int) -> String?
 }
 
 extension InputControllerClient {
@@ -113,6 +114,10 @@ extension InputControllerClient {
 
     func characterBeforeCaret(at _: NSRange) -> Character? {
         characterBeforeCaret()
+    }
+
+    func precedingTextBeforeCaret(maxUTF16Length _: Int) -> String? {
+        nil
     }
 }
 
@@ -229,6 +234,62 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
             return surrogateText.last
         }
         return text.first
+    }
+
+    func precedingTextBeforeCaret(maxUTF16Length: Int) -> String? {
+        guard maxUTF16Length > 0 else {
+            return nil
+        }
+        let range = selectedRange
+        guard range.isValidCollapsedRange else {
+            return nil
+        }
+        if range.location == 0 {
+            return ""
+        }
+        let fetchLength = min(range.location, maxUTF16Length)
+        let fetchRange = NSRange(location: range.location - fetchLength, length: fetchLength)
+        guard let attributed = client.attributedSubstring(from: fetchRange) else {
+            return nil
+        }
+        return Self.strippingOrphanSurrogates(CFAttributedStringGetString(attributed as CFAttributedString))
+    }
+
+    static func strippingOrphanSurrogates(_ cfText: CFString) -> String {
+        let totalLength = CFStringGetLength(cfText)
+        var start = 0
+        var end = totalLength
+        if start < end, isUTF16TrailSurrogate(CFStringGetCharacterAtIndex(cfText, start)) {
+            start += 1
+        }
+        if start < end, isUTF16LeadSurrogate(CFStringGetCharacterAtIndex(cfText, end - 1)) {
+            end -= 1
+        }
+        guard start < end else {
+            return ""
+        }
+        if start == 0, end == totalLength {
+            return cfText as String
+        }
+        guard let sliced = CFStringCreateWithSubstring(
+            kCFAllocatorDefault,
+            cfText,
+            CFRange(location: start, length: end - start)
+        ) else {
+            return ""
+        }
+        return sliced as String
+    }
+
+    static func strippingOrphanSurrogates(_ text: String) -> String {
+        var result = strippingOrphanSurrogates(text as CFString)
+        if result.first == "\u{FFFD}" {
+            result.removeFirst()
+        }
+        if result.last == "\u{FFFD}" {
+            result.removeLast()
+        }
+        return result
     }
 
     private static func isUTF16LeadSurrogate(_ codeUnit: unichar) -> Bool {

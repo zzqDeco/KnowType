@@ -48,4 +48,35 @@ final class LexicalContextTests: XCTestCase {
             "KnowType"
         )
     }
+
+    func testLexicalContextFiltersSingleCharTermsAndSingleOccurrenceEndingsAndIsolatesRecentCommits() throws {
+        let snapshot = try XCTUnwrap(
+            LexicalContextBuilder().snapshot(
+                recentCommits: ["效果", "很差", "提示词", "设计", "有问题", "吗", "有问题"],
+                selectionHistory: ["的", "是", "我", "吗", "提示词", "效果"],
+                acceptedAITerms: [
+                    LexicalContextTerm(text: "OpenAPI", score: 0.8, source: "accepted-ai"),
+                    LexicalContextTerm(text: "的", score: 0.8, source: "accepted-ai")
+                ],
+                acceptedAIRecentCommits: ["几个月前的历史采纳"],
+                persistentRecentCommits: ["跨重启陈旧提交"]
+            )
+        )
+
+        let termTexts = Set(snapshot.terms.map(\.text))
+        XCTAssertFalse(termTexts.contains("的"))
+        XCTAssertFalse(termTexts.contains("是"))
+        XCTAssertFalse(termTexts.contains("我"))
+        XCTAssertFalse(termTexts.contains("吗"))
+        XCTAssertTrue(termTexts.contains("提示词"))
+        XCTAssertTrue(termTexts.contains("OpenAPI"))
+
+        XCTAssertEqual(snapshot.recentCommits, ["效果", "很差", "提示词", "设计", "有问题", "吗", "有问题"])
+        XCTAssertFalse(snapshot.recentCommits.contains("几个月前的历史采纳"))
+        XCTAssertFalse(snapshot.recentCommits.contains("跨重启陈旧提交"))
+
+        XCTAssertEqual(snapshot.toneProfile.endings, ["有问题"])
+        XCTAssertFalse(snapshot.toneProfile.endings.contains("设计"))
+        XCTAssertFalse(snapshot.toneProfile.endings.contains("很差"))
+    }
 }

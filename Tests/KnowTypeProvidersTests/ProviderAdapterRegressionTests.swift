@@ -1068,6 +1068,8 @@ final class ProviderAdapterRegressionTests: XCTestCase {
         let anthropicBody = try requestBodyObject(anthropicURLRequest)
         let anthropicThinking = try XCTUnwrap(anthropicBody["thinking"] as? [String: Any])
         XCTAssertEqual(anthropicThinking["type"] as? String, "disabled")
+        let anthropicTemperature = try XCTUnwrap(anthropicBody["temperature"] as? Double)
+        XCTAssertEqual(anthropicTemperature, 0.2, accuracy: 0.0001)
 
         let standardOpenAIClient = MockHTTPClient(json: #"{"choices":[{"message":{"content":"{\"candidates\":[{\"text\":\"好\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}}]}"#)
         let standardOpenAIProvider = OpenAIChatProvider(
@@ -1096,6 +1098,48 @@ final class ProviderAdapterRegressionTests: XCTestCase {
         _ = try await standardAnthropicProvider.complete(request)
         let standardAnthropicBody = try requestBodyObject(await standardAnthropicClient.capturedRequest())
         XCTAssertNil(standardAnthropicBody["thinking"])
+        XCTAssertNil(standardAnthropicBody["temperature"])
+    }
+
+    func testNonOfficialAnthropicGatewayTemperatureFallsBackAndCachesUnsupportedModel() async throws {
+        await ProviderRuntimeCapabilityState.reset()
+        let request = LLMRequest(task: .continuation, lockedPrefix: "今天天气真", locale: .zhCN, maxCandidates: 1)
+        let temperatureError = #"{"error":{"code":"InvalidParameter","message":"`temperature` only 0.6 is allowed for this model","type":"BadRequest"}}"#
+        let successJSON = #"{"content":[{"type":"text","text":"{\"candidates\":[{\"text\":\"晴朗\",\"confidence\":0.9,\"reason\":\"ok\"}]}"}]}"#
+        let client = SequencedMockHTTPClient(responses: [
+            (json: temperatureError, statusCode: 400),
+            (json: successJSON, statusCode: 200),
+            (json: successJSON, statusCode: 200)
+        ])
+        let configuration = ProviderConfiguration(
+            kind: .anthropicMessages,
+            baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/plan")!,
+            apiKey: "ark-key",
+            model: "temp-restricted-model"
+        )
+        let provider = AnthropicMessagesProvider(configuration: configuration, httpClient: client)
+
+        let first = try await provider.complete(request)
+        XCTAssertEqual(first.candidates.first?.text, "晴朗")
+        XCTAssertEqual(first.diagnostics, ["temperature_unsupported"])
+
+        let second = try await provider.complete(request)
+        XCTAssertEqual(second.candidates.first?.text, "晴朗")
+        XCTAssertEqual(second.diagnostics, ["temperature_unsupported_cached"])
+
+        let requests = await client.capturedRequests()
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(try XCTUnwrap(try requestBodyObject(requests[0])["temperature"] as? Double), 0.2, accuracy: 0.0001)
+        XCTAssertNil(try requestBodyObject(requests[1])["temperature"])
+        XCTAssertNil(try requestBodyObject(requests[2])["temperature"])
+
+        await ProviderRuntimeCapabilityState.reset()
+        let postResetClient = MockHTTPClient(json: successJSON)
+        let postResetProvider = AnthropicMessagesProvider(configuration: configuration, httpClient: postResetClient)
+        let third = try await postResetProvider.complete(request)
+        XCTAssertEqual(third.diagnostics, [])
+        let postResetBody = try requestBodyObject(await postResetClient.capturedRequest())
+        XCTAssertEqual(try XCTUnwrap(postResetBody["temperature"] as? Double), 0.2, accuracy: 0.0001)
     }
 
     func testVolcengineArkThinkingDisableFallsBackAndCachesUnsupportedModel() async throws {

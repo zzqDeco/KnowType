@@ -574,7 +574,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
 
     private struct CacheKey: Hashable {
         var lockedPrefix: String?
+        var precedingContext: String?
         var rawInput: String
+        var preedit: String?
         var appBundleID: String
         var localeRawValue: String
         var environmentHash: String
@@ -765,11 +767,20 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 contextDocuments["AI_FEEDBACK.md"] = feedbackContext.markdown
             }
 
+            let sanitizedPrecedingContext = request.precedingContext.flatMap {
+                TextProtection.containsSecretLikeContent($0) ? nil : $0
+            }
+            let sanitizedCandidateHints = request.candidateHints.filter { hint in
+                !TextProtection.containsSecretLikeContent(hint.text)
+                    && !(hint.comment.map(TextProtection.containsSecretLikeContent) ?? false)
+            }
             let llmRequest = LLMRequest(
                 task: .continuation,
                 lockedPrefix: request.lockedPrefix,
+                precedingContext: sanitizedPrecedingContext,
                 rawInput: request.rawInput,
-                candidateHints: [],
+                preedit: request.preedit,
+                candidateHints: sanitizedCandidateHints.map(\.llmHint),
                 locale: request.locale,
                 appContext: request.appBundleID,
                 maxCandidates: 1,
@@ -779,7 +790,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             let payloadFingerprint = try AIRequestBudget.fingerprint(for: llmRequest)
             let key = CacheKey(
                 lockedPrefix: request.lockedPrefix,
+                precedingContext: sanitizedPrecedingContext,
                 rawInput: request.rawInput,
+                preedit: request.preedit,
                 appBundleID: request.appBundleID ?? "",
                 localeRawValue: request.locale.rawValue,
                 environmentHash: environment.sha256,
@@ -856,6 +869,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             let result = Self.makeCandidate(
                 response: response,
                 lockedPrefix: request.lockedPrefix,
+                precedingContext: sanitizedPrecedingContext,
+                rawInput: request.rawInput,
+                candidateHints: sanitizedCandidateHints,
                 providerName: provider.providerName,
                 contextVersion: [
                     environment.sha256.prefix(12),
@@ -1160,7 +1176,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
 
     private static func isWithinInputByteBudget(_ request: AIRecommendationRequest) -> Bool {
         request.rawInput.utf8.count <= ProviderRequestBudget.rawInput
+            && request.preedit.map({ $0.utf8.count <= ProviderRequestBudget.preedit }) ?? true
             && request.lockedPrefix.map({ $0.utf8.count <= ProviderRequestBudget.lockedPrefix }) ?? true
+            && request.precedingContext.map({ $0.utf8.count <= ProviderRequestBudget.precedingContext }) ?? true
     }
 
     static func isEligibleForProviderDispatch(_ request: AIRecommendationRequest) -> Bool {
@@ -1179,6 +1197,9 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
     private static func makeCandidate(
         response: LLMResponse,
         lockedPrefix: String?,
+        precedingContext: String? = nil,
+        rawInput: String = "",
+        candidateHints: [AICandidateHint] = [],
         providerName: String,
         contextVersion: String
     ) -> CandidateBuildResult {
@@ -1212,12 +1233,20 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
                 continuation = sanitizedContinuation
                 prefixText = lockedPrefix
             } else {
-                let trimmed = rawCandidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
-                    rejectionReasons.append(ContinuationSanitizationReason.empty.rawValue)
+                let sanitized = stripEchoedPrecedingContext(
+                    rawCandidate.text,
+                    precedingContext: precedingContext,
+                    rawInput: rawInput,
+                    candidateHints: candidateHints
+                )
+                guard let cleaned = sanitized.text else {
+                    rejectionReasons.append(sanitized.reason.rawValue)
                     continue
                 }
-                displayText = trimmed
+                if sanitized.reason == .repeatedPrefixRepaired {
+                    repairedCount += 1
+                }
+                displayText = cleaned
                 continuation = nil
                 prefixText = ""
             }
@@ -1239,6 +1268,79 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             rejectionReasons: rejectionReasons,
             repairedCount: repairedCount
         )
+    }
+
+    private static let echoBoundaryCharacters: Set<Character> = [
+        ",", "，", ".", "。", ";", "；", ":", "：", "!", "！", "?", "？", "\n", "\r"
+    ]
+
+    private static func stripEchoedPrecedingContext(
+        _ rawText: String,
+        precedingContext: String?,
+        rawInput: String,
+        candidateHints: [AICandidateHint]
+    ) -> ContinuationSanitizationResult {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ContinuationSanitizationResult(text: nil, reason: .empty)
+        }
+        guard let cleanPreceding = precedingContext?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleanPreceding.isEmpty else {
+            return ContinuationSanitizationResult(text: trimmed, reason: .accepted)
+        }
+
+        let echoPrefixes = precedingEchoCandidates(from: cleanPreceding)
+        let normalizedRawInput = rawInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hintTexts = candidateHints
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        for echoPrefix in echoPrefixes {
+            let lowerEcho = echoPrefix.lowercased()
+            if !normalizedRawInput.isEmpty, normalizedRawInput.hasPrefix(lowerEcho) {
+                continue
+            }
+            if hintTexts.contains(where: { $0.hasPrefix(echoPrefix) }) {
+                continue
+            }
+            if trimmed == echoPrefix {
+                return ContinuationSanitizationResult(text: nil, reason: .sameAsPrefix)
+            }
+            if trimmed.hasPrefix(echoPrefix) {
+                var remainder = String(trimmed.dropFirst(echoPrefix.count))
+                if let prefixLast = echoPrefix.last,
+                   let remainderFirst = remainder.first,
+                   prefixLast == remainderFirst,
+                   echoBoundaryCharacters.contains(remainderFirst) {
+                    remainder.removeFirst()
+                }
+                let cleanedRemainder = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanedRemainder.isEmpty else {
+                    return ContinuationSanitizationResult(text: nil, reason: .noUsableSuffix)
+                }
+                return ContinuationSanitizationResult(text: cleanedRemainder, reason: .repeatedPrefixRepaired)
+            }
+        }
+        return ContinuationSanitizationResult(text: trimmed, reason: .accepted)
+    }
+
+    private static func precedingEchoCandidates(from cleanPreceding: String) -> [String] {
+        var candidates: [String] = [cleanPreceding]
+        var seen: Set<String> = [cleanPreceding]
+        var index = cleanPreceding.startIndex
+        while index < cleanPreceding.endIndex {
+            let character = cleanPreceding[index]
+            let nextIndex = cleanPreceding.index(after: index)
+            if echoBoundaryCharacters.contains(character), nextIndex < cleanPreceding.endIndex {
+                let suffix = String(cleanPreceding[nextIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let visibleCount = suffix.filter { !$0.isWhitespace && !$0.isNewline }.count
+                if visibleCount >= 4, seen.insert(suffix).inserted {
+                    candidates.append(suffix)
+                }
+            }
+            index = nextIndex
+        }
+        return candidates.sorted { $0.count > $1.count }
     }
 
     static func join(prefix: String, continuation: String) -> String {
@@ -1318,6 +1420,10 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
 
     private static func containsSecretLikeRecommendationText(_ request: AIRecommendationRequest) -> Bool {
         if TextProtection.containsSecretLikeContent(request.rawInput) {
+            return true
+        }
+        if let preedit = request.preedit,
+           TextProtection.containsSecretLikeContent(preedit) {
             return true
         }
         if let lockedPrefix = request.lockedPrefix,

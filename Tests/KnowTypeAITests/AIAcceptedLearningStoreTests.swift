@@ -992,7 +992,7 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
 
         XCTAssertTrue(snapshot.terms.contains { $0.text == "JSON" && $0.source == "accepted-ai" })
         XCTAssertTrue(snapshot.terms.contains { $0.text == "snake_case" })
-        XCTAssertTrue(snapshot.recentCommits.contains("JSON Schema 可以继续推进这个方案"))
+        XCTAssertTrue(snapshot.recentCommits.isEmpty)
         XCTAssertTrue(snapshot.sourceSummary.contains("accepted-ai-summary: terms=2 commits=1 history=abc123"))
         XCTAssertTrue(snapshot.sourceSummary.contains("rime-userdb: 1"))
     }
@@ -1021,7 +1021,7 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         )
 
         XCTAssertEqual(snapshot.terms.filter { $0.text == "JSON" }.count, 1)
-        XCTAssertEqual(snapshot.recentCommits.filter { $0 == "JSON Schema 可以继续推进这个方案" }.count, 1)
+        XCTAssertTrue(snapshot.recentCommits.isEmpty)
         XCTAssertFalse(snapshot.sourceSummary.contains("accepted-ai-summary: terms=1 commits=1 history=stale"))
         XCTAssertTrue(snapshot.sourceSummary.contains("accepted-ai-summary: terms=1 commits=1 history=fresh"))
         XCTAssertTrue(snapshot.sourceSummary.contains("rime-userdb-snapshot: abc"))
@@ -1041,7 +1041,7 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
 
         XCTAssertEqual(snapshot.recentCommits.filter { $0 == "JSON Schema 可以继续推进这个方案" }.count, 1)
         XCTAssertTrue(snapshot.recentCommits.contains("另外这个方向可以保留"))
-        XCTAssertTrue(snapshot.sourceSummary.contains("recent-commits: 1"))
+        XCTAssertTrue(snapshot.sourceSummary.contains("recent-commits: 2"))
         XCTAssertTrue(snapshot.sourceSummary.contains("accepted-ai: terms=0 commits=1"))
     }
 
@@ -1328,6 +1328,153 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertTrue(
             oversizedDiagnostics.events.contains { ($0.reason ?? "").hasPrefix("accepted_learning_read_failed:") }
         )
+    }
+
+    func testTermExtractorUsesWordSegmentationWithoutSlidingWindowNoise() {
+        let extractor = AIAcceptedTermExtractor()
+
+        let longSentenceTerms = Set(extractor.extractTerms(from: "我想测试一下输入法").map(\.text))
+        XCTAssertTrue(longSentenceTerms.contains("测试"))
+        XCTAssertTrue(longSentenceTerms.contains("输入法"))
+        XCTAssertFalse(longSentenceTerms.contains("一下输"))
+        XCTAssertFalse(longSentenceTerms.contains("下输"))
+        XCTAssertFalse(longSentenceTerms.contains("入法"))
+        XCTAssertFalse(longSentenceTerms.contains("想测试一"))
+
+        let compoundTerms = Set(extractor.extractTerms(from: "具身智能").map(\.text))
+        XCTAssertTrue(compoundTerms.contains("具身智能"))
+
+        let affixTerms = Set(extractor.extractTerms(from: "不是重点").map(\.text))
+        XCTAssertTrue(affixTerms.contains("重点"))
+        XCTAssertFalse(affixTerms.contains("不是重点"))
+    }
+
+    func testNegativeFeedbackInvalidatesRejectedRecordAcrossStoreAndMaintenanceRebuild() async throws {
+        let directory = temporaryDirectory()
+        let historyURL = directory.appendingPathComponent("accepted-ai-learning.jsonl")
+        let summaryURL = directory.appendingPathComponent("accepted-ai-summary.json")
+        let mirrorURL = directory.appendingPathComponent("ACCEPTED_AI_LEARNING.md")
+        let feedbackHistoryURL = directory.appendingPathComponent("accepted-ai-feedback.jsonl")
+        let feedbackSummaryURL = directory.appendingPathComponent("accepted-ai-feedback-summary.json")
+        let feedbackMirrorURL = directory.appendingPathComponent("ACCEPTED_AI_FEEDBACK.md")
+
+        let acceptedStore = AIAcceptedLearningStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            feedbackHistoryURL: feedbackHistoryURL,
+            summaryDelayNanoseconds: 0
+        )
+        let feedbackStore = AIAcceptedFeedbackStore(
+            historyURL: feedbackHistoryURL,
+            summaryURL: feedbackSummaryURL,
+            mirrorURL: feedbackMirrorURL,
+            summaryDelayNanoseconds: 0
+        )
+
+        let keptRecord = AIAcceptedLearningRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            rawInput: "jushenzhineng",
+            acceptedText: "具身智能",
+            provider: "anthropic_messages",
+            contextVersion: "ctx",
+            candidateSource: "ai:anthropic_messages"
+        )
+        let rejectedAcceptID = UUID()
+        let rejectedRecord = AIAcceptedLearningRecord(
+            acceptID: rejectedAcceptID,
+            schemaID: "pinyin_simp",
+            rawInput: "yingchuixue",
+            acceptedText: "樱桃雪",
+            provider: "anthropic_messages",
+            contextVersion: "ctx",
+            candidateSource: "ai:anthropic_messages"
+        )
+        let legacySlidingWindowRecord = AIAcceptedLearningRecord(
+            acceptID: UUID(),
+            schemaID: "pinyin_simp",
+            rawInput: "woxiangceshiyixiashurufa",
+            acceptedText: "我想测试一下输入法",
+            provider: "openai_chat",
+            contextVersion: "ctx",
+            candidateSource: "ai:openai_chat",
+            extractedTerms: [
+                LexicalContextTerm(text: "一下输", score: 0.64, source: "accepted-ai"),
+                LexicalContextTerm(text: "下输", score: 0.64, source: "accepted-ai")
+            ]
+        )
+
+        await acceptedStore.recordAcceptedAI(keptRecord)
+        await acceptedStore.recordAcceptedAI(rejectedRecord)
+        await acceptedStore.recordAcceptedAI(legacySlidingWindowRecord)
+
+        XCTAssertTrue(acceptedStore.snapshot()?.termProfile.contains { $0.text == "樱桃雪" } == true)
+
+        await feedbackStore.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: rejectedAcceptID,
+                schemaID: "pinyin_simp",
+                provider: "anthropic_messages",
+                contextVersion: "ctx",
+                acceptedTextHash: rejectedRecord.textHash,
+                deletedRanges: [
+                    AIAcceptedFeedbackTextRange(location: 9, length: 1),
+                    AIAcceptedFeedbackTextRange(location: 8, length: 1)
+                ],
+                deletedTexts: ["雪", "桃"],
+                deletedVisibleCharacterCount: 2,
+                deletedRatio: 2.0 / 3.0,
+                strength: .medium,
+                reason: "delete_idle"
+            )
+        )
+
+        let liveSummary = try XCTUnwrap(acceptedStore.snapshot())
+        XCTAssertEqual(liveSummary.acceptedCount, 3)
+        XCTAssertFalse(liveSummary.termProfile.contains { $0.text == "樱桃雪" })
+        XCTAssertFalse(liveSummary.recentAcceptedCommits.contains("樱桃雪"))
+        XCTAssertTrue(liveSummary.termProfile.contains { $0.text == "具身智能" })
+
+        let maintenance = AIAcceptedLearningMaintenance(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            feedbackHistoryURL: feedbackHistoryURL,
+            feedbackSummaryURL: feedbackSummaryURL,
+            feedbackMirrorURL: feedbackMirrorURL,
+            lexicalJSONURL: directory.appendingPathComponent("lexical-profile.json"),
+            lexicalMarkdownURL: directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        )
+        let status = try maintenance.rebuild()
+        XCTAssertTrue(status.summary.isCurrentWithHistory)
+        XCTAssertTrue(status.feedback.summary.isCurrentWithHistory)
+        XCTAssertTrue(status.warnings.isEmpty, "unexpected warnings: \(status.warnings)")
+
+        let rebuiltMirror = try String(contentsOf: mirrorURL, encoding: .utf8)
+        XCTAssertFalse(rebuiltMirror.contains("樱桃雪"))
+        XCTAssertFalse(rebuiltMirror.contains("- 一下输 ["))
+        XCTAssertFalse(rebuiltMirror.contains("- 下输 ["))
+        XCTAssertTrue(rebuiltMirror.contains("- 输入法 ["))
+        XCTAssertTrue(rebuiltMirror.contains("- 具身智能 ["))
+        let reloadedAfterRebuild = AIAcceptedLearningStore(
+            historyURL: historyURL,
+            summaryURL: summaryURL,
+            mirrorURL: mirrorURL,
+            feedbackHistoryURL: feedbackHistoryURL,
+            summaryDelayNanoseconds: 0
+        )
+        let rebuiltTerms = Set((reloadedAfterRebuild.snapshot()?.termProfile ?? []).map(\.text))
+        XCTAssertFalse(rebuiltTerms.contains("一下输"))
+        XCTAssertFalse(rebuiltTerms.contains("下输"))
+        XCTAssertFalse(rebuiltTerms.contains("樱桃雪"))
+        XCTAssertTrue(rebuiltTerms.contains("输入法"))
+        XCTAssertTrue(rebuiltTerms.contains("具身智能"))
+
+        let rebuiltFeedbackMirror = try String(contentsOf: feedbackMirrorURL, encoding: .utf8)
+        XCTAssertTrue(rebuiltFeedbackMirror.contains("- 桃雪"))
+        XCTAssertFalse(rebuiltFeedbackMirror.contains("\n- 桃\n"))
+        XCTAssertFalse(rebuiltFeedbackMirror.contains("\n- 雪\n"))
     }
 
     private func temporaryDirectory() -> URL {
