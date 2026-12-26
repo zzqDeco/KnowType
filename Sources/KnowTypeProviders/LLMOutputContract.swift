@@ -205,6 +205,55 @@ public enum ProviderRuntimeCapabilityState {
     public static func reset() async {
         await StructuredOutputCapabilityCache.shared.reset()
         await ThinkingDisableCapabilityCache.shared.reset()
+        await TemperatureCapabilityCache.shared.reset()
+    }
+}
+
+enum AnthropicSamplingPolicy {
+    static func shouldSendLowTemperatureByDefault(for baseURL: URL) -> Bool {
+        guard let host = baseURL.host(percentEncoded: false)?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        return host != "anthropic.com" && !host.hasSuffix(".anthropic.com")
+    }
+}
+
+actor TemperatureCapabilityCache {
+    static let shared = TemperatureCapabilityCache()
+
+    private var unsupportedKeys: Set<String> = []
+
+    func isUnsupported(for key: String) -> Bool {
+        unsupportedKeys.contains(key)
+    }
+
+    func markUnsupported(_ key: String) {
+        unsupportedKeys.insert(key)
+    }
+
+    func reset() {
+        unsupportedKeys.removeAll()
+    }
+}
+
+enum TemperatureFallback {
+    static let unsupportedDiagnostic = "temperature_unsupported"
+    static let unsupportedCachedDiagnostic = "temperature_unsupported_cached"
+
+    static func isTemperatureUnsupported(_ error: Error) -> Bool {
+        guard case .httpStatus(let status, let body) = error as? ProviderError,
+              status == 400 || status == 422 else {
+            return false
+        }
+        let lowercased = body.lowercased()
+        guard lowercased.contains("temperature") else {
+            return false
+        }
+        return StructuredOutputFallback.hasCapabilityFailureMarker(lowercased)
+            || (lowercased.contains("only") && lowercased.contains("allowed"))
     }
 }
 
@@ -268,6 +317,7 @@ enum ThinkingDisableFallback {
 struct ProviderCapabilityAttempt: Sendable {
     let outputMode: StructuredOutputMode
     let disableThinking: Bool
+    let includeAnthropicLowTemperature: Bool
     let diagnostics: [String]
 }
 
@@ -297,18 +347,35 @@ enum ProviderCapabilityFallbackExecutor {
             thinkingDisableCachedUnsupported = false
         }
         var disableThinking = defaultDisableThinking && !thinkingDisableCachedUnsupported
+
+        let defaultAnthropicLowTemperature = providerName == "anthropic_messages"
+            && AnthropicSamplingPolicy.shouldSendLowTemperatureByDefault(for: configuration.baseURL)
+        let temperatureCachedUnsupported: Bool
+        if defaultAnthropicLowTemperature {
+            temperatureCachedUnsupported = await TemperatureCapabilityCache.shared.isUnsupported(
+                for: cacheKey
+            )
+        } else {
+            temperatureCachedUnsupported = false
+        }
+        var includeAnthropicLowTemperature = defaultAnthropicLowTemperature && !temperatureCachedUnsupported
+
         var structuredDiagnostic: String? = outputMode == .jsonSchema
             ? nil
             : StructuredOutputFallback.unsupportedCachedDiagnostic
         var thinkingDiagnostic: String? = thinkingDisableCachedUnsupported
             ? ThinkingDisableFallback.unsupportedCachedDiagnostic
             : nil
+        var temperatureDiagnostic: String? = temperatureCachedUnsupported
+            ? TemperatureFallback.unsupportedCachedDiagnostic
+            : nil
 
         while true {
-            let diagnostics = [structuredDiagnostic, thinkingDiagnostic].compactMap { $0 }
+            let diagnostics = [structuredDiagnostic, thinkingDiagnostic, temperatureDiagnostic].compactMap { $0 }
             let attempt = ProviderCapabilityAttempt(
                 outputMode: outputMode,
                 disableThinking: disableThinking,
+                includeAnthropicLowTemperature: includeAnthropicLowTemperature,
                 diagnostics: diagnostics
             )
             do {
@@ -318,6 +385,12 @@ enum ProviderCapabilityFallbackExecutor {
                     await ThinkingDisableCapabilityCache.shared.markUnsupported(cacheKey)
                     disableThinking = false
                     thinkingDiagnostic = ThinkingDisableFallback.unsupportedDiagnostic
+                    continue
+                }
+                if includeAnthropicLowTemperature && TemperatureFallback.isTemperatureUnsupported(error) {
+                    await TemperatureCapabilityCache.shared.markUnsupported(cacheKey)
+                    includeAnthropicLowTemperature = false
+                    temperatureDiagnostic = TemperatureFallback.unsupportedDiagnostic
                     continue
                 }
                 if let nextMode = StructuredOutputFallback.nextFallbackMode(
