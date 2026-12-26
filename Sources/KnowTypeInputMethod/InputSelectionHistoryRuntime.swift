@@ -38,6 +38,14 @@ final class InputSelectionHistoryRuntime: @unchecked Sendable {
         )
     }
 
+    func removeLastSelectionIfMatching(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, recentSelections.last == trimmed else {
+            return
+        }
+        recentSelections.removeLast()
+    }
+
     private func recordRecentSelection(_ text: String) {
         recentSelections.append(text)
         trimToMaxEntries(&recentSelections)

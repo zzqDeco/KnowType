@@ -374,33 +374,35 @@ public struct AIAcceptedLearningMaintenance {
 
         try withAcceptedLearningFileLock(lockURL: lockURL, fileManager: fileManager) {
             let loaded = try loadRecordsOrThrow()
-            let records: [AIAcceptedLearningRecord]
+            let extractor = AIAcceptedTermExtractor()
+            let retainedRecords: [AIAcceptedLearningRecord]
+            var needsHistoryRewrite = false
             if loaded.corruptedLineCount > 0 || loaded.records.count > effectiveMaxRecordCount {
-                records = Array(loaded.records.suffix(effectiveMaxRecordCount))
-                try writeHistoryRecords(records)
+                retainedRecords = Array(loaded.records.suffix(effectiveMaxRecordCount))
+                needsHistoryRewrite = true
                 if loaded.corruptedLineCount > 0 {
                     rebuildWarnings.append("skipped_invalid_history_lines:\(loaded.corruptedLineCount)")
                 }
             } else {
-                records = loaded.records
+                retainedRecords = loaded.records
             }
 
-            let summary = AIAcceptedLearningStore.buildSummary(records: records, generatedAt: Date())
-            if let summary {
-                try atomicWrite(encode(summary), to: summaryURL)
-                try atomicWrite(
-                    Data(AIAcceptedLearningStore.renderMarkdown(summary, maxRecordCount: effectiveMaxRecordCount).utf8),
-                    to: mirrorURL
-                )
-            } else {
-                try removeIfExists(summaryURL)
-                try removeIfExists(mirrorURL)
+            var records = retainedRecords
+            for index in records.indices {
+                let reextracted = extractor.extractTerms(from: records[index].acceptedText)
+                if records[index].extractedTerms != reextracted {
+                    records[index].extractedTerms = reextracted
+                    needsHistoryRewrite = true
+                }
+            }
+            if needsHistoryRewrite {
+                try writeHistoryRecords(records)
             }
 
-            try withAcceptedFeedbackFileLock(
+            let invalidations = try withAcceptedFeedbackFileLock(
                 lockURL: acceptedFeedbackLockURL(historyURL: feedbackHistoryURL),
                 fileManager: fileManager
-            ) {
+            ) { () -> (acceptIDs: Set<UUID>, textHashes: Set<String>) in
                 let loadedFeedback = try loadFeedbackRecordsOrThrow()
                 let feedbackRecords: [AIAcceptedFeedbackRecord]
                 if loadedFeedback.corruptedLineCount > 0 || loadedFeedback.records.count > effectiveMaxRecordCount {
@@ -424,6 +426,24 @@ public struct AIAcceptedLearningMaintenance {
                     try removeIfExists(feedbackSummaryURL)
                     try removeIfExists(feedbackMirrorURL)
                 }
+                return AIAcceptedFeedbackStore.invalidatedIdentifiers(from: feedbackRecords)
+            }
+
+            let summary = AIAcceptedLearningStore.buildSummary(
+                records: records,
+                invalidatedAcceptIDs: invalidations.acceptIDs,
+                invalidatedTextHashes: invalidations.textHashes,
+                generatedAt: Date()
+            )
+            if let summary {
+                try atomicWrite(encode(summary), to: summaryURL)
+                try atomicWrite(
+                    Data(AIAcceptedLearningStore.renderMarkdown(summary, maxRecordCount: effectiveMaxRecordCount).utf8),
+                    to: mirrorURL
+                )
+            } else {
+                try removeIfExists(summaryURL)
+                try removeIfExists(mirrorURL)
             }
         }
         synchronizePeerAcceptedLearningStores(for: historyURL)

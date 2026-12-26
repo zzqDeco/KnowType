@@ -13,6 +13,19 @@ struct InputLexicalCommitContext: Sendable, Equatable {
     var text: String
     var schemaID: String
     var compositionID: Int
+    var clientID: ObjectIdentifier?
+
+    init(
+        text: String,
+        schemaID: String,
+        compositionID: Int,
+        clientID: ObjectIdentifier? = nil
+    ) {
+        self.text = text
+        self.schemaID = schemaID
+        self.compositionID = compositionID
+        self.clientID = clientID
+    }
 }
 
 protocol InputLexicalProfileManaging: Sendable {
@@ -35,10 +48,18 @@ extension LexicalProfileRuntime: InputLexicalProfileManaging {}
 final class InputLexicalCommitRuntime: @unchecked Sendable {
     static let defaultMaxRecentCommits = 32
 
+    private struct ActiveRollbackState {
+        var clientID: ObjectIdentifier?
+        var originalText: String
+        var remainingText: String
+        var schemaID: String
+    }
+
     private let selectionHistoryRuntime: InputSelectionHistoryRuntime
     private let lexicalProfileRuntime: any InputLexicalProfileManaging
     private let maxRecentCommits: Int
     private var recentLexicalCommits: [String] = []
+    private var activeRollbackState: ActiveRollbackState?
 
     init(
         selectionHistoryRuntime: InputSelectionHistoryRuntime,
@@ -73,12 +94,48 @@ final class InputLexicalCommitRuntime: @unchecked Sendable {
         if recentLexicalCommits.count > maxRecentCommits {
             recentLexicalCommits.removeFirst(recentLexicalCommits.count - maxRecentCommits)
         }
+        activeRollbackState = ActiveRollbackState(
+            clientID: context.clientID,
+            originalText: trimmed,
+            remainingText: trimmed,
+            schemaID: context.schemaID
+        )
         scheduleLexicalProfileRefresh(reason: "commit", schemaID: context.schemaID)
         return .compositionCommitted(
             text: trimmed,
             schemaID: context.schemaID,
             compositionID: context.compositionID
         )
+    }
+
+    func recordExternalDeleteBackward(clientID: ObjectIdentifier?) {
+        guard var state = activeRollbackState,
+              state.clientID == clientID,
+              !state.remainingText.isEmpty else {
+            activeRollbackState = nil
+            return
+        }
+        let previousRemaining = state.remainingText
+        state.remainingText.removeLast()
+        selectionHistoryRuntime.removeLastSelectionIfMatching(state.originalText)
+        let updatedRemaining = state.remainingText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if recentLexicalCommits.last == previousRemaining {
+            if updatedRemaining.isEmpty {
+                recentLexicalCommits.removeLast()
+                activeRollbackState = nil
+            } else {
+                recentLexicalCommits[recentLexicalCommits.count - 1] = updatedRemaining
+                state.remainingText = updatedRemaining
+                activeRollbackState = state
+            }
+        } else {
+            activeRollbackState = nil
+        }
+        scheduleLexicalProfileRefresh(reason: "delete_rollback", schemaID: state.schemaID)
+    }
+
+    func clearRollbackTracking() {
+        activeRollbackState = nil
     }
 
     func lexicalContextSnapshot(schemaID: String) -> LexicalContextSnapshot? {

@@ -839,6 +839,52 @@ final class AIAcceptedFeedbackStoreTests: XCTestCase {
         XCTAssertFalse(summary.replacementPatterns.contains { $0.contains("ok") })
     }
 
+    func testAvoidTermsCoalesceReverseBackspacesAndExcludeSingleCharacters() async throws {
+        let store = AIAcceptedFeedbackStore.inMemory()
+        let acceptID = UUID()
+        await store.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: acceptID,
+                schemaID: "pinyin_simp",
+                provider: "anthropic_messages",
+                contextVersion: "ctx",
+                acceptedTextHash: "hash-cherry",
+                deletedRanges: [
+                    AIAcceptedFeedbackTextRange(location: 9, length: 1),
+                    AIAcceptedFeedbackTextRange(location: 8, length: 1)
+                ],
+                deletedTexts: ["雪", "桃"],
+                deletedVisibleCharacterCount: 2,
+                deletedRatio: 2.0 / 3.0,
+                strength: .medium,
+                reason: "delete_idle"
+            )
+        )
+        await store.recordAcceptedFeedback(
+            AIAcceptedFeedbackRecord(
+                acceptID: UUID(),
+                schemaID: "pinyin_simp",
+                provider: "anthropic_messages",
+                contextVersion: "ctx",
+                acceptedTextHash: "hash-single",
+                deletedRanges: [AIAcceptedFeedbackTextRange(location: 5, length: 1)],
+                deletedTexts: ["的"],
+                deletedVisibleCharacterCount: 1,
+                deletedRatio: 0.5,
+                strength: .medium,
+                reason: "delete_idle"
+            )
+        )
+
+        let summary = try XCTUnwrap(store.snapshot()?.summary)
+        XCTAssertEqual(summary.avoidTerms, ["桃雪"])
+        XCTAssertFalse(summary.avoidTerms.contains("桃"))
+        XCTAssertFalse(summary.avoidTerms.contains("雪"))
+        XCTAssertFalse(summary.avoidTerms.contains("的"))
+        XCTAssertTrue(summary.invalidatedAcceptIDs.contains(acceptID))
+        XCTAssertTrue(summary.invalidatedTextHashes.contains("hash-cherry"))
+    }
+
     private func temporaryDirectory() -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeAcceptedFeedbackTests-\(UUID().uuidString)", isDirectory: true)
