@@ -85,8 +85,8 @@ final class CandidatePanelSnapshotTests: XCTestCase {
         }
 
         let osMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        if osMajorVersion != 15 && ProcessInfo.processInfo.environment["KNOWTYPE_ENFORCE_SNAPSHOTS"] != "1" {
-            throw XCTSkip("CandidatePanel pixel baselines target macOS 15; skipping pixel diff on macOS \(osMajorVersion)")
+        if osMajorVersion != 26 && ProcessInfo.processInfo.environment["KNOWTYPE_ENFORCE_SNAPSHOTS"] != "1" {
+            throw XCTSkip("CandidatePanel pixel baselines target macOS 26; skipping pixel diff on macOS \(osMajorVersion)")
         }
 
         guard FileManager.default.fileExists(atPath: baselineURL.path) else {
