@@ -6,11 +6,12 @@ Guidance for coding agents working in KnowType.
 
 KnowType is a macOS Chinese/English input method with AI-assisted continuation.
 
-- Language: Swift 6 (`swift-tools-version: 6.0` for macOS 15 CI compatibility; local Xcode Swift 6.2 supported)
+- Language: Swift 6 (`swift-tools-version: 6.0`; CI runs on `macos-latest` (`macos-26`); local Xcode Swift 6.2 supported)
 - Core package: Swift Package Manager
 - Input method host: AppKit + InputMethodKit
 - Candidate UI: custom AppKit panel
-- Settings app: SwiftUI
+- Settings UI: in-process SwiftUI window (`KnowType 设置...`)
+- Distribution: Universal 2 (`arm64` + `x86_64`) Developer ID signed & Apple notarized `.pkg` installing to `/Library/Input Methods/KnowType.app`
 
 The product rule is strict: correction may refine the prefix, but continuation must never rewrite the locked prefix. The input method does not provide a locked-prefix rewrite action.
 
@@ -38,6 +39,9 @@ git diff --check
 - `Sources/KnowTypeDiagnosticsTool/`: read-only CLI wrapper for `InstallationDiagnosticsSnapshot`.
 - `Sources/KnowTypeInputSourceTool/`: TIS registration, preference repair, and provider-storage migration CLI.
 - `Sources/KnowTypeAcceptedLearningTool/`: CLI for accepted-learning status, rebuild, and clear operations.
+- `scripts/build-inputmethod-bundle.sh`: builds `dist/KnowType.app` (supports `--universal`, embeds `Contents/Helpers/knowtype-inputsource-tool`, strips build-machine `LC_RPATH` entries, and signs strictly inside-out with Hardened Runtime when using a real identity).
+- `scripts/package-pkg.sh` & `scripts/package-release.sh`: packages the non-relocatable `/Library/Input Methods/KnowType.app` `.pkg` installer (with TIS-only `preinstall`/`postinstall`) and stapled app archive `.zip`.
+- Retired targets & scripts (do not reintroduce): `KnowTypeDemo`, `KnowTypeSettingsApp`, `KnowTypePreferencePane`, `KnowTypeLexiconTool`, `scripts/package-dmg.sh`, `scripts/create-local-system-policy-profile.sh`.
 - `Tests/`: unit tests for product behavior, providers, and input-method logic.
 
 ## Provider Rules
@@ -58,7 +62,7 @@ Continuation prompts must ask for continuation text only. The client must still 
   - `refactor/<desc>`
   - `test/<desc>`
   - `chore/<desc>`
-- `release/vX.Y.Z` branches are permanent, immutable release archives cut directly from `main` after bumping `CFBundleShortVersionString` in `Resources/InputMethod/Info.plist` via a PR to `main`. Pushing a new `release/vX.Y.Z` branch triggers `.github/workflows/release.yml`, which validates exact `main` and plist parity, builds/tests/packages, creates the permanent annotated `vX.Y.Z` tag, and publishes the GitHub Release. Never delete or rewrite a published release branch or tag; fixes require a new version.
+- `release/vX.Y.Z` branches are permanent, immutable release archives cut directly from `main` after bumping `CFBundleShortVersionString` in `Resources/InputMethod/Info.plist` via a PR to `main`. Pushing a new `release/vX.Y.Z` branch triggers `.github/workflows/release.yml` on `macos-latest` (`macos-26`), which validates exact `main` and plist parity, verifies non-beta Xcode, runs tests/smoke, builds a Universal 2 Developer ID signed `KnowType.app` and `.pkg`, notarizes and staples both artifacts via `notarytool`/`stapler`, recomputes post-staple checksums, creates the permanent annotated `vX.Y.Z` tag, and publishes the official latest GitHub Release. Never delete or rewrite a published release branch or tag; fixes require a new version.
 
 ## Commits
 

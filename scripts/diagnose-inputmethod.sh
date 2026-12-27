@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -u -o pipefail
 
-DEFAULT_BUNDLE_PATH="$HOME/Library/Input Methods/KnowType.app"
-BUNDLE_PATH="${KNOWTYPE_BUNDLE_PATH:-$DEFAULT_BUNDLE_PATH}"
+SYSTEM_BUNDLE_PATH="${KNOWTYPE_SYSTEM_BUNDLE_PATH:-/Library/Input Methods/KnowType.app}"
+USER_BUNDLE_PATH="$HOME/Library/Input Methods/KnowType.app"
+EXPLICIT_BUNDLE_PATH=0
+if [[ -n "${KNOWTYPE_BUNDLE_PATH:-}" ]]; then
+  BUNDLE_PATH="$KNOWTYPE_BUNDLE_PATH"
+  EXPLICIT_BUNDLE_PATH=1
+elif [[ -d "$SYSTEM_BUNDLE_PATH" ]]; then
+  BUNDLE_PATH="$SYSTEM_BUNDLE_PATH"
+else
+  BUNDLE_PATH="$USER_BUNDLE_PATH"
+fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCRIPTS_DIR="$SCRIPT_DIR"
@@ -62,6 +71,7 @@ while (($# > 0)); do
         exit 2
       fi
       BUNDLE_PATH="$2"
+      EXPLICIT_BUNDLE_PATH=1
       shift 2
       ;;
     -h|--help)
@@ -177,7 +187,14 @@ echo
 if [[ -d "$BUNDLE_PATH" ]]; then
   ok "bundle directory exists"
 else
-  fail "bundle directory is missing; run ./scripts/install-inputmethod.sh"
+  fail "bundle directory is missing; install KnowType.pkg or run ./scripts/install-inputmethod.sh"
+fi
+
+if [[ -d "$SYSTEM_BUNDLE_PATH" && -d "$USER_BUNDLE_PATH" ]]; then
+  if (( EXPLICIT_BUNDLE_PATH == 0 )) ||
+     [[ "$BUNDLE_PATH" == "$SYSTEM_BUNDLE_PATH" || "$BUNDLE_PATH" == "$USER_BUNDLE_PATH" ]]; then
+    warn "both system-level ($SYSTEM_BUNDLE_PATH) and user-level ($USER_BUNDLE_PATH) KnowType.app bundles exist simultaneously; remove the legacy user-level bundle to avoid LaunchServices/TIS split-brain"
+  fi
 fi
 
 INFO_PLIST="$BUNDLE_PATH/Contents/Info.plist"
@@ -237,7 +254,7 @@ if [[ -d "$BUNDLE_PATH" ]]; then
     if [[ -z "$STALE_LS_PATHS" ]]; then
       ok "LaunchServices has no stale KnowType bundle records"
     else
-      fail "LaunchServices has stale KnowType bundle records outside ~/Library/Input Methods/KnowType.app; dist/KnowType.app, release extraction, or backup paths can split helper selection from the real input menu. Reinstall with ./scripts/install-inputmethod.sh"
+      fail "LaunchServices has stale KnowType bundle records outside $BUNDLE_PATH; dist/KnowType.app, release extraction, or backup paths can split helper selection from the real input menu. Reinstall to refresh LaunchServices"
       while IFS= read -r path; do
         [[ -n "$path" ]] && info "stale LaunchServices path: $path"
       done <<<"$STALE_LS_PATHS"
@@ -277,15 +294,26 @@ else
   warn "input-source icon resource is missing"
 fi
 
+signing_kind="unknown"
 if command -v codesign >/dev/null 2>&1; then
   if codesign --verify --deep --strict "$BUNDLE_PATH" >/dev/null 2>&1; then
     ok "codesign verification passes"
   else
     fail "codesign verification failed"
   fi
-  CODESIGN_SUMMARY="$(codesign -dv "$BUNDLE_PATH" 2>&1 | awk '/^(Identifier|Authority|TeamIdentifier)=/ {print}' | paste -sd ', ' -)"
+  CODESIGN_DETAILS="$(codesign -dvvv "$BUNDLE_PATH" 2>&1 || true)"
+  CODESIGN_SUMMARY="$(printf '%s\n' "$CODESIGN_DETAILS" | awk '/^(Identifier|Authority|TeamIdentifier|Signature)=/ {print}' | paste -sd ', ' -)"
   if [[ -n "$CODESIGN_SUMMARY" ]]; then
     info "codesign: $CODESIGN_SUMMARY"
+  fi
+  if grep -q '^Authority=Developer ID Application:' <<<"$CODESIGN_DETAILS"; then
+    signing_kind="developer-id"
+  elif grep -q '^Authority=Apple Development:' <<<"$CODESIGN_DETAILS"; then
+    signing_kind="apple-development"
+  elif grep -q '^Signature=adhoc$' <<<"$CODESIGN_DETAILS"; then
+    signing_kind="adhoc"
+  else
+    signing_kind="other"
   fi
 else
   warn "codesign command is unavailable"
@@ -298,8 +326,12 @@ if command -v spctl >/dev/null 2>&1; then
     ok "Gatekeeper assessment accepts the installed bundle"
   else
     gatekeeper_rejected=1
-    warn "Gatekeeper assessment rejects this local build: $SPCTL_OUTPUT"
-    info "macOS 15 no longer supports spctl --add; for local Apple Development testing, generate a SystemPolicyRule profile with ./scripts/create-local-system-policy-profile.sh --open"
+    if [[ "$signing_kind" == "developer-id" ]]; then
+      fail "Gatekeeper assessment rejected Developer ID signed bundle: $SPCTL_OUTPUT"
+    else
+      warn "Gatekeeper assessment rejects this local (${signing_kind}) build: $SPCTL_OUTPUT"
+      info "Local Apple Development or ad-hoc builds are not notarized; use a Developer ID signed and notarized .pkg release for Gatekeeper acceptance"
+    fi
     info "Run this diagnostic with --logs to check for syspolicy GatekeeperPolicyScanError details"
   fi
 else

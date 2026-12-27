@@ -13,7 +13,6 @@ CONFIGURATION="${CONFIGURATION:-release}"
 SOURCE_MODE="build"
 FROM_BUNDLE=""
 FROM_RELEASE_ZIP=""
-FROM_DMG_PAYLOAD=""
 BACKUP_ENABLED=1
 VERIFY_ENABLED=1
 FORCE_STOP_HOST=0
@@ -38,7 +37,6 @@ Options:
   --configuration debug|release  SwiftPM build configuration. Defaults to CONFIGURATION or release.
   --from-bundle PATH             Install an existing KnowType.app instead of building from source.
   --from-release-zip PATH        Install KnowType.app from a release zip and validate release metadata when present.
-  --from-dmg-payload PATH        Install from a mounted Developer Preview DMG payload root.
   --no-backup                    Replace without creating an app backup.
   --keep-backups N               Keep the newest N app backups. Defaults to 3.
   --no-verify                    Skip codesign verification on the incoming bundle during preflight.
@@ -78,15 +76,6 @@ while (($# > 0)); do
       fi
       SOURCE_MODE="release-zip"
       FROM_RELEASE_ZIP="$2"
-      shift 2
-      ;;
-    --from-dmg-payload)
-      if (($# < 2)); then
-        echo "error: --from-dmg-payload requires a path" >&2
-        exit 2
-      fi
-      SOURCE_MODE="dmg-dev-preview"
-      FROM_DMG_PAYLOAD="$2"
       shift 2
       ;;
     --no-backup)
@@ -132,9 +121,8 @@ esac
 source_path_count=0
 [[ -n "$FROM_BUNDLE" ]] && source_path_count=$((source_path_count + 1))
 [[ -n "$FROM_RELEASE_ZIP" ]] && source_path_count=$((source_path_count + 1))
-[[ -n "$FROM_DMG_PAYLOAD" ]] && source_path_count=$((source_path_count + 1))
 if (( source_path_count > 1 )); then
-  echo "error: --from-bundle, --from-release-zip, and --from-dmg-payload are mutually exclusive" >&2
+  echo "error: --from-bundle and --from-release-zip are mutually exclusive" >&2
   exit 2
 fi
 if [[ ! "$KEEP_BACKUPS" =~ ^[0-9]+$ ]]; then
@@ -181,7 +169,6 @@ install_source_path_summary() {
     build) printf '%s' "$ROOT_DIR/dist/KnowType.app" ;;
     bundle) printf '%s' "$FROM_BUNDLE" ;;
     release-zip) printf '%s' "$FROM_RELEASE_ZIP" ;;
-    dmg-dev-preview) printf '%s' "$FROM_DMG_PAYLOAD" ;;
     *) printf '%s' "$SOURCE_MODE" ;;
   esac
 }
@@ -615,20 +602,6 @@ prepare_source_artifacts() {
         echo "warning: release-manifest.json was not found in or beside the release zip; install-state will record release-zip without commit metadata" >&2
       fi
       ;;
-    dmg-dev-preview)
-      local payload_root
-      payload_root="$(knowtype_canonical_bundle_path "$FROM_DMG_PAYLOAD")"
-      SOURCE_BUNDLE_PATH="$payload_root/Payload/KnowType.app"
-      SOURCE_RELEASE_MANIFEST="$payload_root/Resources/release-manifest.json"
-      if [[ ! -f "$SOURCE_RELEASE_MANIFEST" ]]; then
-        echo "error: Developer Preview DMG payload is missing Resources/release-manifest.json: $payload_root" >&2
-        exit 1
-      fi
-      SOURCE_RELEASE_MANIFEST_DIGEST="$(shasum -a 256 "$SOURCE_RELEASE_MANIFEST" | awk '{print $1}')"
-      validate_release_manifest_metadata "$SOURCE_RELEASE_MANIFEST" "$SOURCE_BUNDLE_PATH"
-      SOURCE_GIT_COMMIT="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "releaseCommit")"
-      SOURCE_GIT_TAG="$(release_manifest_field "$SOURCE_RELEASE_MANIFEST" "tag")"
-      ;;
   esac
 
   [[ -n "$SOURCE_BUNDLE_PATH" ]] || {
@@ -647,7 +620,6 @@ if (( DRY_RUN == 1 )); then
   echo "Source path: $(install_source_path_summary)"
   [[ -n "$FROM_BUNDLE" ]] && echo "Source bundle: $FROM_BUNDLE"
   [[ -n "$FROM_RELEASE_ZIP" ]] && echo "Source release zip: $FROM_RELEASE_ZIP"
-  [[ -n "$FROM_DMG_PAYLOAD" ]] && echo "Source DMG payload: $FROM_DMG_PAYLOAD"
   [[ -n "$SOURCE_BUNDLE_PATH" ]] && echo "Resolved source app: $SOURCE_BUNDLE_PATH"
   [[ -n "$SOURCE_GIT_TAG" ]] && echo "Release tag: $SOURCE_GIT_TAG"
   [[ -n "$SOURCE_GIT_COMMIT" ]] && echo "Release commit: $SOURCE_GIT_COMMIT"
@@ -728,10 +700,6 @@ if [[ "$SOURCE_MODE" == "build" ]]; then
 fi
 
 knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" 0
-
-if command -v xattr >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine "$TARGET_PATH" 2>/dev/null || true
-fi
 
 launchservices_cleanup_output="$(knowtype_unregister_launchservices_records_except "$TARGET_PATH" 0)"
 if [[ -n "$launchservices_cleanup_output" ]]; then

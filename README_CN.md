@@ -11,10 +11,11 @@ KnowType 是一款面向 macOS 的中英文输入法，使用 Swift 编写。它
 | 项目 | 当前状态 |
 |---|---|
 | 语言 | Swift 6（`swift-tools-version: 6.0`） |
-| 平台 | macOS 13+ |
+| 平台 | macOS 13+（Universal 2：`arm64` + `x86_64`） |
 | 核心包 | Swift Package Manager |
 | 输入法宿主 | AppKit + InputMethodKit |
-| 设置 UI | SwiftUI |
+| 设置 UI | SwiftUI（内置 `KnowType 设置...`） |
+| 分发方式 | Developer ID 签名并经 Apple 公证的 `.pkg` 安装包 |
 | 开发主干 | `main` |
 
 ## 为什么做 KnowType
@@ -57,18 +58,55 @@ Tab 上屏：       我觉得这个方案还有进一步优化空间
 
 ## 当前状态
 
-KnowType 目前是用于本地开发和手动验收的 MVP。它包含 Swift package、单元测试、
-本地 InputMethodKit app bundle、SwiftUI 设置宿主、provider profile 存储、
-Keychain-backed API key 和 Rime 产物准备脚本。
+KnowType 包含 Swift 6 核心包、单元测试、内置 `librime` 与输入源辅助工具的
+Universal 2（`arm64` + `x86_64`）InputMethodKit 应用包、进程内 SwiftUI
+设置窗口（`KnowType 设置...`）、事务式 provider profile 存储、Keychain API key
+存储，以及自动化签名与 Apple 公证 `.pkg` 发布流水线。
 
-它还不是公证安装器、自动更新程序或 App Store 应用。
+GitHub Releases 默认发布经 Developer ID 签名和 Apple 公证的 Universal 2 安装包
+`KnowType-vX.Y.Z-macos.pkg`（安装到 `/Library/Input Methods/KnowType.app`），
+以及校验文件 `KnowType-vX.Y.Z-macos.pkg.sha256`、已装订公证票据的应用归档
+`KnowType-vX.Y.Z-macos-app.zip`（含 `.sha256`）和旁路清单
+`release-manifest-pkg.json`、`release-manifest-zip.json`。
 
-GitHub Releases 默认同时提供名为 `KnowType-vX.Y.Z-macos-dev-preview.dmg` 的
-Developer Preview DMG，以及独立的旁路校验资产
-`KnowType-vX.Y.Z-macos-dev-preview.dmg.sha256`。DMG 内包含 `KnowType.app`、
-命令文件安装入口和 release manifest；Release 资产旁同时附带独立的 `release-manifest-dmg.json` 与 `release-manifest-zip.json`。该 DMG 没有 Developer ID 签名，也未公证；
-macOS 可能要求右键打开，或在“隐私与安全性”里点击“仍要打开”。旧的本地 MVP zip
-仍保留为开发者调试资产。
+当前不包含自动更新程序或 Mac App Store 分发。
+
+## 安装方式
+
+### 标准 macOS 安装包（推荐）
+
+1. 从 GitHub Releases 下载 `KnowType-vX.Y.Z-macos.pkg`（可选同时下载
+   `KnowType-vX.Y.Z-macos.pkg.sha256`）。
+2. 校验下载文件完整性（可选）：
+
+```bash
+cd ~/Downloads
+shasum -a 256 -c KnowType-vX.Y.Z-macos.pkg.sha256
+```
+
+3. 双击打开 `KnowType-vX.Y.Z-macos.pkg` 并按 macOS 安装器提示完成安装。
+   KnowType 会固定安装到 `/Library/Input Methods/KnowType.app`（禁止重定位），
+   自动迁移清理旧版用户目录 `~/Library/Input Methods/KnowType.app`，并通过官方
+   Carbon TIS API 完成输入源注册与启用。
+4. 若输入法尚未启用，打开 **系统设置 > 键盘 > 输入源** 添加 **知键 / KnowType**，
+   再从系统输入法菜单选择使用。
+5. 从输入法菜单点击 **KnowType 设置...**，即可一站式配置 AI Provider、查看运行状态
+   与可选“辅助功能”权限状态、打开编辑 `ENV.md` / `CORRECTION.md`，以及重建或清空
+   已采纳 AI 学习记录。
+
+如需卸载系统级或本地开发版（所有位于 `~/Library/Application Support/KnowType/` 的
+用户数据与钥匙串密钥都会完整保留）：
+
+```bash
+./scripts/uninstall-inputmethod.sh
+```
+
+或手动移除 `/Library/Input Methods/KnowType.app` 并清理安装器收据：
+
+```bash
+sudo rm -rf "/Library/Input Methods/KnowType.app"
+sudo pkgutil --forget com.knowtype.inputmethod.KnowType.pkg
+```
 
 ## 快速开始
 
@@ -84,15 +122,20 @@ swift build
 swift test
 ```
 
-## 安装本地输入法
+## 本地开发安装
 
-构建并安装本地开发 bundle：
+构建并安装本地开发 bundle 到 `~/Library/Input Methods`：
 
 ```bash
+./scripts/prepare-rime-artifacts.sh
 ./scripts/build-inputmethod-bundle.sh --configuration release
 ./scripts/install-inputmethod.sh
 ./scripts/diagnose-inputmethod.sh
 ```
+
+如需在本地构建 Universal 2（`arm64` + `x86_64`）bundle，可传入 `--universal`；
+如需在本地构建未签名 `.pkg` 进行冒烟验证，可运行
+`./scripts/package-pkg.sh --version X.Y.Z --skip-sign`。
 
 本地安装脚本会刷新传统 InputMethodKit app 注册，清理过期的 `.Mode`
 开发状态，从已安装 app 上下文注册并启用 KnowType parent input method 与可见 `.Hans` 输入模式，并修复 history 但不会把 KnowType 移到当前保留输入源之前；默认安装不改 selected preference，不会启动已安装的输入法 host，不会自动选择 KnowType，也不会在安装阶段初始化
@@ -128,11 +171,15 @@ macOS 输入法菜单中选中 KnowType，然后点击 `KnowType 设置...`。�
 macOS 原生 sidebar 和 grouped settings 页面；默认首页是面向普通用户的“概览”，用于
 查看输入法、AI 续写、Rime 用户数据与隐私状态；AI 续写页直接提供核心服务配置（协议、Base URL、
 模型、API Key、删除配置、显式清除 API Key、只读连接测试与配置损坏恢复），超时、
-自定义请求头和 Custom HTTP 模板位于可折叠的“高级参数”中；日志与诊断信息集中在“高级”
-故障排查页。“输入体验”页中的“恢复默认设置”仅重置标点与全半角偏好，不会改动 AI 续写或候选窗设置。
-本地安装不安装独立 Settings app 或系统设置 PreferencePane（`KnowTypePreferencePane` 已退役；
-`install-inputmethod.sh` 与 `uninstall-inputmethod.sh` 仅在确认非 symlink 且 bundle ID 为
-`com.knowtype.preferencepane` 后安全清理旧版残留 `KnowType.prefPane`）。
+自定义请求头和 Custom HTTP 模板位于可折叠的“高级参数”中；“输入体验”页展示可选的
+“辅助功能（可选）”权限状态（附带跳转系统设置按钮），其“恢复默认设置”仅重置标点与
+全半角偏好，不会改动 AI 续写或候选窗设置；“隐私与数据”页内置自包含操作入口，可直接
+打开编辑 `ENV.md` / `CORRECTION.md`、重建学习摘要或清空已采纳学习与反馈记录；日志
+与诊断信息集中在“高级”故障排查页。
+KnowType 不安装独立 Settings app 或系统设置 PreferencePane（`KnowTypeDemo`、
+`KnowTypeSettingsApp` 与 `KnowTypePreferencePane` 均已退役；安装与卸载脚本仅在
+确认非 symlink 且 bundle ID 为 `com.knowtype.preferencepane` 后安全清理旧版残留
+`KnowType.prefPane`）。
 
 首次安装或 mode id 迁移后，macOS 仍可能要求通过系统设置完成第三方输入源授权。
 打开“系统设置 > 键盘 > 输入源”，移除过期的 KnowType/知键条目，重新添加
@@ -168,25 +215,33 @@ generation 2，当前 app 会先把最新 profile 元数据无损转换为旧版
 
 本地 IME 行为仍需要在真实 host app 中打字验证。
 
-使用 GitHub Release DMG 时，先用发布页提供的 `.sha256` 文件校验下载的 DMG：
+GitHub Releases 发布的已装订公证票据应用归档 zip 也可通过脚本安装到
+`~/Library/Input Methods` 用于本地开发调试：
 
 ```bash
-cd ~/Downloads
-shasum -a 256 -c KnowType-v0.2.14-macos-dev-preview.dmg.sha256
-```
-
-打开 DMG 后运行 `Install KnowType.command`。如果 macOS 阻止运行，使用右键打开，
-或到“系统设置 > 隐私与安全性”点击“仍要打开”。安装命令会在诊断中记录
-`source=dmg-dev-preview`、release commit/tag 和 manifest digest，但不会启动输入法 host
-或做真实打字探测。
-
-旧的本地 MVP zip 仍可用于开发者调试：
-
-```bash
-./scripts/install-inputmethod.sh --from-release-zip ~/Downloads/KnowType-v0.2.14-macos-local-mvp.zip
+./scripts/install-inputmethod.sh --from-release-zip ~/Downloads/KnowType-vX.Y.Z-macos-app.zip
 ```
 
 ## 配置
+
+所有属于用户的 KnowType 数据统一存放在单个 Application Support 目录下（API Key
+单独存放在 macOS 钥匙串中）：
+
+```text
+~/Library/Application Support/KnowType/
+  providers.v2.json              事务式 Provider 配置元数据（0600）
+  Rime/                          原生 librime 用户词库与运行状态
+  AI/
+    ENV.md                       本地上下文记忆与 User Notes
+    CORRECTION.md                用户可编辑的 AI 纠偏说明
+    LEXICAL_PROFILE.md           本地 top-K 词汇画像镜像
+    lexical-profile.json         规范化本地词汇画像
+    accepted-ai-learning.jsonl   有界已采纳 AI 学习滑窗
+    accepted-ai-feedback.jsonl   有界采纳后编辑反馈滑窗
+    events/                      待处理与已归档的 Context Digest 批次
+  Backups/                       本地开发覆盖安装的回滚归档
+  install-state.json             本地开发安装状态元数据
+```
 
 Provider profile 以 `0600` 权限的 JSON 元数据保存，API key 单独保存在 macOS
 钥匙串的稳定按配置命名账户中（`knowtype.provider.<profileID>.apiKey`，并向后兼容
@@ -452,15 +507,34 @@ Resources/                      macOS bundle 资源
   自动打不可变 annotated tag `vX.Y.Z` 并发布 GitHub Release；已发布的 release 分支与
   tag 永不删除或改写，修复问题统一发新版本）
 
-使用 Conventional Commits，主题 PR 直接提向 `main`（必过 `Swift build and test`
-CI，采用 squash 或 rebase 合入）。代码变更运行 `swift test`；输入法热路径变更还要运行
-`./scripts/perf-input-hotpath.sh`。文档-only 变更至少运行 `git diff --check`。
+使用 Conventional Commits，主题 PR 直接提向 `main`（必过 `macos-latest` 上的
+`Swift build and test` CI，采用 squash 或 rebase 合入）。代码变更运行
+`swift test`；输入法热路径变更还要运行 `./scripts/perf-input-hotpath.sh`。文档-only
+变更至少运行 `git diff --check`。
+
+### 发布流水线 Secrets
+
+`.github/workflows/release.yml` 自动化 Developer ID 签名与 Apple 公证需要在仓库
+GitHub Actions Secrets 中配置以下凭据：
+
+| Secret | 用途 |
+|---|---|
+| `MACOS_DEV_ID_APP_P12_BASE64` | Base64 编码的 `Developer ID Application` 证书与私钥 `.p12` |
+| `MACOS_DEV_ID_APP_P12_PASSWORD` | `Developer ID Application` `.p12` 密码 |
+| `MACOS_DEV_ID_INSTALLER_P12_BASE64` | Base64 编码的 `Developer ID Installer` 证书与私钥 `.p12` |
+| `MACOS_DEV_ID_INSTALLER_P12_PASSWORD` | `Developer ID Installer` `.p12` 密码 |
+| `APPLE_TEAM_ID` | 10 位 Apple Developer Team ID |
+| `APPLE_NOTARY_KEY_P8_BASE64` | *（推荐鉴权）* Base64 编码的 App Store Connect API `.p8` 私钥 |
+| `APPLE_NOTARY_KEY_ID` | *（推荐鉴权）* App Store Connect API Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | *（推荐鉴权）* App Store Connect API Issuer ID |
+| `APPLE_ID` | *（备选鉴权）* 未配置 API Key 时使用的 Apple ID 邮箱 |
+| `APPLE_APP_SPECIFIC_PASSWORD` | *（备选鉴权）* 与 `APPLE_ID` 配套的 App 专用密码 |
 
 ## Roadmap / Non-Goals
 
 当前 non-goals：
 
-- 签名安装器、公证发行包、自动更新或 App Store 分发
+- 自动更新或 Mac App Store 分发
 - 不依赖授权本地词库就宣称完整真实世界拼音覆盖
 - 对所有 macOS host app 做通用兼容性承诺
 - 把本地 fallback 延续伪装成配置 provider 的输出
@@ -468,4 +542,4 @@ CI，采用 squash 或 rebase 合入）。代码变更运行 `swift test`；输�
 
 ## License
 
-License not declared yet.
+基于 [MIT License](LICENSE) 开源。
