@@ -37,8 +37,7 @@ extension InputControllerCoordinatorTestCase {
         conversionEngine: (any KnowTypeConversionEngine)? = nil,
         conversionEngineFactory: (@Sendable () -> any KnowTypeConversionEngine)? = nil,
         clientCompatibilityPolicy: InputClientCompatibilityPolicy = InputClientCompatibilityPolicy(),
-        screenProvider: any ScreenGeometryProviding = FixedInputControllerScreenProvider(),
-        asyncSuggestionDelayNanoseconds: UInt64 = 0
+        screenProvider: any ScreenGeometryProviding = FixedInputControllerScreenProvider()
     ) -> (
         InputControllerCoordinator,
         FakeInputControllerHost
@@ -73,8 +72,7 @@ extension InputControllerCoordinatorTestCase {
                 accessibilityProvider: NoopAccessibilityAnchorProvider(),
                 traceEnabled: false
             ),
-            enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh,
-            asyncSuggestionDelayNanoseconds: asyncSuggestionDelayNanoseconds
+            enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh
         )
         return (coordinator, host)
     }
@@ -1324,7 +1322,6 @@ struct FixedInputControllerScreenProvider: ScreenGeometryProviding {
 final class FakeInputControllerHost: InputControllerHost {
     var currentClientValue: InputControllerClient?
     private(set) var currentClientReadCount = 0
-    private(set) var updateCompositionCount = 0
     private(set) var panelStates: [CandidatePanelState] = []
     private(set) var candidatePanelFrames: [CandidatePanelFrame] = []
     private(set) var hideCandidatePanelCount = 0
@@ -1338,10 +1335,6 @@ final class FakeInputControllerHost: InputControllerHost {
 
     func resetReadCounts() {
         currentClientReadCount = 0
-    }
-
-    func updateComposition() {
-        updateCompositionCount += 1
     }
 
     func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale _: KnowTypeLocale) {
@@ -1479,6 +1472,7 @@ final class FakeInputControllerClient: InputControllerClient, @unchecked Sendabl
     }
     var selectedRangeValue = NSRange(location: 10, length: 0)
     var markedRangeValue: NSRange?
+    var windowLevelValue = 0
     var characterBeforeCaretValue: Character?
     var precedingTextBeforeCaretOverride: String??
     var simulatesAppKitTextBuffer = false
@@ -1502,6 +1496,10 @@ final class FakeInputControllerClient: InputControllerClient, @unchecked Sendabl
     var markedRange: NSRange? {
         markedRangeReadCount += 1
         return markedRangeValue
+    }
+
+    var windowLevel: Int {
+        windowLevelValue
     }
 
     func resetReadCounts() {

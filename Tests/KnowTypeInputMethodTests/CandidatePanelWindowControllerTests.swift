@@ -885,6 +885,67 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testSharedPanelControllerRebindsOwnerResetsGenerationAndIgnoresStalePreviousHide() {
+        let contentView = FakeCandidatePanelContentRenderer()
+        let window = FakeCandidatePanelWindow()
+        let firstHandler = FakeCandidatePanelInteractionHandler()
+        let secondHandler = FakeCandidatePanelInteractionHandler()
+        let controller = CandidatePanelWindowController(
+            screenProvider: fakeScreenProvider(),
+            contentView: contentView,
+            layoutEngine: layoutEngine(),
+            makePanel: { _ in window }
+        )
+        let anchor = CGRect(x: 100, y: 400, width: 0, height: 18)
+
+        controller.activate(interactionHandler: firstHandler)
+        controller.apply(frame: panelFrame(generation: 50, state: visibleState(anchor: anchor)), locale: .zhCN, for: firstHandler)
+        XCTAssertEqual(window.orderFrontCount, 1)
+
+        // Switching to a second controller resets generation tracking so gen 1 is NOT dropped,
+        // and routes panel interactions to the new active controller.
+        controller.activate(interactionHandler: secondHandler)
+        XCTAssertEqual(window.orderOutCount, 1)
+        controller.apply(frame: panelFrame(generation: 1, state: visibleState(anchor: anchor)), locale: .zhCN, for: secondHandler)
+        XCTAssertEqual(window.orderFrontCount, 2)
+
+        // Late hide from first controller must NOT hide second controller's active panel.
+        controller.apply(
+            frame: panelFrame(generation: 51, state: CandidatePanelState(), reason: .deactivate),
+            locale: .zhCN,
+            for: firstHandler
+        )
+        XCTAssertEqual(window.orderOutCount, 1)
+
+        contentView.interactionHandler?.candidatePanelContentDidCommit(.prefixCandidate(0))
+        XCTAssertEqual(firstHandler.committedSelections, [])
+        XCTAssertEqual(secondHandler.committedSelections, [.prefixCandidate(0)])
+    }
+
+    @MainActor
+    func testDynamicClientWindowLevelElevatesPanelAboveFloatingOverlaysAndRestoresPopUpMenuLevel() {
+        let contentView = FakeCandidatePanelContentRenderer()
+        let window = FakeCandidatePanelWindow()
+        let controller = CandidatePanelWindowController(
+            screenProvider: fakeScreenProvider(),
+            contentView: contentView,
+            layoutEngine: layoutEngine(),
+            makePanel: { _ in window }
+        )
+        let anchor = CGRect(x: 100, y: 400, width: 0, height: 18)
+
+        controller.update(state: visibleState(anchor: anchor, clientWindowLevel: 0), locale: .zhCN)
+        XCTAssertEqual(window.level, .popUpMenu)
+
+        let overlayLevel = NSWindow.Level.popUpMenu.rawValue + 50
+        controller.update(state: visibleState(anchor: anchor, clientWindowLevel: overlayLevel), locale: .zhCN)
+        XCTAssertEqual(window.level, NSWindow.Level(rawValue: overlayLevel + 1))
+
+        controller.update(state: visibleState(anchor: anchor, clientWindowLevel: 0), locale: .zhCN)
+        XCTAssertEqual(window.level, .popUpMenu)
+    }
+
     private func fakeScreenProvider() -> FakeCandidatePanelScreenProvider {
         FakeCandidatePanelScreenProvider(screens: fakeScreens())
     }
@@ -904,7 +965,8 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
         prefixTexts: [String] = [],
         paging: CandidatePanelPagingState = CandidatePanelPagingState(),
         layoutMode: CandidatePanelLayoutMode = .adaptive,
-        placementPreference: CandidatePanelPlacementPreference = .automatic
+        placementPreference: CandidatePanelPlacementPreference = .automatic,
+        clientWindowLevel: Int = 0
     ) -> CandidatePanelState {
         CandidatePanelState(
             windowState: CandidatePanelWindowState(
@@ -919,12 +981,12 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
                             confidence: 1,
                             correctionLevel: .light
                         )
-                    },
-                    continuationCandidates: []
+                    }
                 ),
                 paging: paging,
                 layoutMode: layoutMode,
-                placementPreference: placementPreference
+                placementPreference: placementPreference,
+                clientWindowLevel: clientWindowLevel
             )
         )
     }
@@ -1020,6 +1082,7 @@ private struct WindowControllerCandidatePanelTextMeasurer: CandidatePanelTextMea
 
 @MainActor
 private final class FakeCandidatePanelWindow: CandidatePanelWindowOperating {
+    var level: NSWindow.Level = .popUpMenu
     private(set) var frames: [NSRect] = []
     private(set) var contentSizes: [NSSize] = []
     private(set) var frameOrigins: [NSPoint] = []

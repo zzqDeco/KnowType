@@ -122,5 +122,39 @@ final class InputMethodMenuBuilderTests: XCTestCase {
             XCTAssertEqual(window.toolbarStyle, .unified)
         }
     }
+
+    func testApplicationMainMenuIncludesStandardAppEditAndWindowShortcuts() throws {
+        let mainMenu = KnowTypeApplicationMainMenuBuilder.makeMainMenu()
+        XCTAssertEqual(mainMenu.items.count, 3)
+
+        let appMenu = try XCTUnwrap(mainMenu.items[0].submenu)
+        let quitItem = try XCTUnwrap(appMenu.items.first { $0.keyEquivalent == "q" })
+        XCTAssertEqual(NSStringFromSelector(try XCTUnwrap(quitItem.action)), "terminate:")
+
+        let editMenu = try XCTUnwrap(mainMenu.items[1].submenu)
+        let editItemsByKey = Dictionary(
+            uniqueKeysWithValues: editMenu.items
+                .filter { !$0.isSeparatorItem }
+                .map { ($0.keyEquivalent, $0) }
+        )
+        let expectedEditSelectors: [(key: String, selector: String)] = [
+            ("z", "undo:"),
+            ("Z", "redo:"),
+            ("x", "cut:"),
+            ("c", "copy:"),
+            ("v", "paste:"),
+            ("a", "selectAll:")
+        ]
+        for expected in expectedEditSelectors {
+            let item = try XCTUnwrap(editItemsByKey[expected.key], "Missing Edit menu item for key \(expected.key)")
+            XCTAssertEqual(NSStringFromSelector(try XCTUnwrap(item.action)), expected.selector)
+            XCTAssertNil(item.target, "Edit menu item \(expected.selector) must target First Responder")
+        }
+
+        let windowMenu = try XCTUnwrap(mainMenu.items[2].submenu)
+        let closeItem = try XCTUnwrap(windowMenu.items.first { $0.keyEquivalent == "w" })
+        XCTAssertEqual(NSStringFromSelector(try XCTUnwrap(closeItem.action)), "performClose:")
+        XCTAssertNil(closeItem.target)
+    }
 }
 #endif

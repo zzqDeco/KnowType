@@ -6,7 +6,7 @@ import KnowTypeCore
 
 final class RimeConversionEngineTests: XCTestCase {
     func testUnavailableSessionTracksRawInputWithoutTraditionalCandidates() {
-        var engine = RimeConversionEngine(configuration: nil)
+        let engine = RimeConversionEngine(configuration: nil)
 
         XCTAssertFalse(engine.isNativeActive)
         XCTAssertTrue(engine.process(.text("w")).handled)
@@ -23,7 +23,7 @@ final class RimeConversionEngineTests: XCTestCase {
     }
 
     func testUnavailableSessionDoesNotCommitCandidateSelection() {
-        var engine = RimeConversionEngine(configuration: nil)
+        let engine = RimeConversionEngine(configuration: nil)
 
         _ = engine.process(.text("n"))
         _ = engine.process(.text("i"))
@@ -81,7 +81,7 @@ final class RimeConversionEngineTests: XCTestCase {
             userDataURL: userData,
             logURL: logs
         )
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
 
         engine.synchronizeInputMode(
             InputModeSnapshot(
@@ -116,7 +116,7 @@ final class RimeConversionEngineTests: XCTestCase {
             schemaID: "custom_schema"
         )
 
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
 
         XCTAssertFalse(fileManager.fileExists(atPath: userData.path))
         XCTAssertFalse(fileManager.fileExists(atPath: logs.path))
@@ -142,7 +142,7 @@ final class RimeConversionEngineTests: XCTestCase {
             userDataURL: userData,
             logURL: logs
         )
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
 
         XCTAssertFalse(fileManager.fileExists(atPath: userData.path))
         XCTAssertFalse(fileManager.fileExists(atPath: logs.path))
@@ -167,7 +167,7 @@ final class RimeConversionEngineTests: XCTestCase {
             userDataURL: userData,
             logURL: logs
         )
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
 
         XCTAssertTrue(engine.process(.text("\u{E9}")).handled)
         XCTAssertTrue(engine.process(.text("n")).handled)
@@ -308,7 +308,7 @@ final class RimeConversionEngineTests: XCTestCase {
     }
 
     func testUnavailableSessionPreservesRawBypassForNonASCIIInput() {
-        var engine = RimeConversionEngine(configuration: nil)
+        let engine = RimeConversionEngine(configuration: nil)
 
         XCTAssertTrue(engine.process(.text("n")).handled)
         XCTAssertTrue(engine.process(.text("i")).handled)
@@ -644,7 +644,7 @@ final class RimeConversionEngineTests: XCTestCase {
         XCTAssertEqual(NativeRimeSession.prewarmMetricsForTesting().sessionCreateCalls, 1)
         XCTAssertTrue(NativeRimeSession.prewarmMetricsForTesting().hasCachedSession)
 
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("n")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -666,7 +666,7 @@ final class RimeConversionEngineTests: XCTestCase {
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
 
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("w")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -691,7 +691,7 @@ final class RimeConversionEngineTests: XCTestCase {
         let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
         let fullWidthASCII = InputModeSnapshot(
             state: InputModeState(
                 textMode: .ascii,
@@ -733,7 +733,7 @@ final class RimeConversionEngineTests: XCTestCase {
         let sandbox = RimeProcessSandbox.directory
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
 
         XCTAssertTrue(engine.process(.text("n")).handled)
         guard engine.isNativeActive else {
@@ -768,7 +768,7 @@ final class RimeConversionEngineTests: XCTestCase {
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
 
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("s")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -798,7 +798,7 @@ final class RimeConversionEngineTests: XCTestCase {
         configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
         configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
 
-        var engine = RimeConversionEngine(configuration: configuration)
+        let engine = RimeConversionEngine(configuration: configuration)
         XCTAssertTrue(engine.process(.text("n")).handled)
         guard engine.isNativeActive else {
             throw XCTSkip("librime could not create a native session")
@@ -944,7 +944,7 @@ final class RimeConversionEngineTests: XCTestCase {
                 destroyedTags.append(Int(bitPattern: pointer))
             }
         ) {
-            var engine = RimeConversionEngine(configuration: configuration)
+            let engine = RimeConversionEngine(configuration: configuration)
             // First attempt fails transiently.
             XCTAssertTrue(engine.process(.text("n")).handled)
             XCTAssertFalse(engine.isNativeActive)
@@ -997,7 +997,7 @@ final class RimeConversionEngineTests: XCTestCase {
             }
             XCTAssertEqual(prewarmEntered.wait(timeout: .now() + 2), .success)
 
-            var engine = RimeConversionEngine(configuration: configuration)
+            let engine = RimeConversionEngine(configuration: configuration)
             XCTAssertTrue(NativeRimeSession.isSpeculativePrewarmInFlight)
             XCTAssertTrue(engine.canPreemptPendingNativePrewarm)
             XCTAssertTrue(engine.process(.text("n")).handled)
@@ -1180,7 +1180,7 @@ final class RimeConversionEngineTests: XCTestCase {
                 finished.signal()
             }
             XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
-            var engine = RimeConversionEngine(configuration: configB)
+            let engine = RimeConversionEngine(configuration: configB)
             _ = engine.process(.text("a"))
             release.signal()
             XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
@@ -1188,6 +1188,63 @@ final class RimeConversionEngineTests: XCTestCase {
             // Subsequent speculative prewarm must not remain permanently blocked by foregroundCreationRequested.
             XCTAssertTrue(NativeRimeSession.prewarm(configuration: configB))
         }
+    }
+
+    func testRimeConversionEngineUsesReferenceSemantics() {
+        let engine = RimeConversionEngine(configuration: nil)
+        let alias = engine
+
+        XCTAssertTrue(engine === alias)
+        XCTAssertTrue(engine.process(.text("w")).handled)
+        XCTAssertEqual(alias.snapshot.rawInput, "w")
+    }
+
+    func testClearPrewarmedSessionForShutdownDestroysCachedPointer() throws {
+        let root = temporaryDirectory(name: "rime-shutdown-clear-prewarm")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing.dylib"),
+            sharedDataURL: root.appendingPathComponent("share", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user", isDirectory: true),
+            logURL: root.appendingPathComponent("logs", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var destroyedTags: [Int] = []
+
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { _ in OpaquePointer(bitPattern: 88) },
+            destroy: { pointer in
+                lock.lock()
+                destroyedTags.append(Int(bitPattern: pointer))
+                lock.unlock()
+            }
+        ) {
+            XCTAssertTrue(NativeRimeSession.prewarm(configuration: configuration))
+            XCTAssertTrue(NativeRimeSession.hasPrewarmedSession(for: configuration))
+            NativeRimeSession.clearPrewarmedSessionForShutdown()
+            XCTAssertFalse(NativeRimeSession.hasPrewarmedSession(for: configuration))
+        }
+
+        XCTAssertEqual(destroyedTags, [88])
+    }
+
+    func testHomebrewLibrimeFallbackCandidatesRequireSourceTreeOptIn() {
+        let packagedCandidates = NativeRimeConfiguration.defaultLibraryCandidates(
+            includeSourceTreeArtifacts: false,
+            fileManager: .default,
+            currentDirectoryURL: URL(fileURLWithPath: "/tmp/repo", isDirectory: true)
+        ).map(\.path)
+        XCTAssertFalse(packagedCandidates.contains("/opt/homebrew/opt/librime/lib/librime.1.dylib"))
+        XCTAssertFalse(packagedCandidates.contains("/usr/local/opt/librime/lib/librime.1.dylib"))
+
+        let devCandidates = NativeRimeConfiguration.defaultLibraryCandidates(
+            includeSourceTreeArtifacts: true,
+            fileManager: .default,
+            currentDirectoryURL: URL(fileURLWithPath: "/tmp/repo", isDirectory: true)
+        ).map(\.path)
+        XCTAssertTrue(devCandidates.contains("/opt/homebrew/opt/librime/lib/librime.1.dylib"))
+        XCTAssertTrue(devCandidates.contains("/usr/local/opt/librime/lib/librime.1.dylib"))
     }
 }
 

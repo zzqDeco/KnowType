@@ -220,6 +220,86 @@ final class InputLexicalCommitRuntimeTests: XCTestCase {
         XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示次", "提示词"])
     }
 
+    func testExternalDeleteBackwardResetsOnSelectionDeleteOrCaretJumpAndTracksEmojiOffset() {
+        let profileManager = RecordingLexicalProfileManager()
+        let runtime = makeRuntime(profileManager: profileManager)
+        let clientToken = NSObject()
+        let clientID = ObjectIdentifier(clientToken)
+
+        // Selection delete (length > 0) clears rollback tracking without corrupting last commit.
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "提示词",
+                schemaID: "pinyin_simp",
+                compositionID: 1,
+                clientID: clientID,
+                postCommitCaretOffset: 13
+            )
+        )
+        runtime.recordExternalDeleteBackward(
+            clientID: clientID,
+            selectedRange: NSRange(location: 11, length: 2)
+        )
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示词"])
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.reason, "commit")
+
+        // Caret-jump (location != expectedCaretOffset) clears rollback tracking without corrupting last commit.
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "方案一",
+                schemaID: "pinyin_simp",
+                compositionID: 2,
+                clientID: clientID,
+                postCommitCaretOffset: 20
+            )
+        )
+        runtime.recordExternalDeleteBackward(
+            clientID: clientID,
+            selectedRange: NSRange(location: 4, length: 0)
+        )
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示词", "方案一"])
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.reason, "commit")
+
+        // Consecutive deletes at matching caret offsets (including emoji UTF-16 length 2) roll back cleanly.
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "好🚀",
+                schemaID: "pinyin_simp",
+                compositionID: 3,
+                clientID: clientID,
+                postCommitCaretOffset: 13
+            )
+        )
+        runtime.recordExternalDeleteBackward(
+            clientID: clientID,
+            selectedRange: NSRange(location: 13, length: 0)
+        )
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.reason, "delete_rollback")
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示词", "方案一", "好"])
+        // Host caret moved from 13 to 11 after deleting 2-UTF16-unit emoji.
+        runtime.recordExternalDeleteBackward(
+            clientID: clientID,
+            selectedRange: NSRange(location: 11, length: 0)
+        )
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示词", "方案一"])
+
+        // NSNotFound selectedRange keeps fallback rollback behavior working.
+        _ = runtime.recordCommit(
+            context: InputLexicalCommitContext(
+                text: "测试",
+                schemaID: "pinyin_simp",
+                compositionID: 4,
+                clientID: clientID,
+                postCommitCaretOffset: 30
+            )
+        )
+        runtime.recordExternalDeleteBackward(
+            clientID: clientID,
+            selectedRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertEqual(profileManager.scheduledRefreshes.last?.recentCommits, ["提示词", "方案一", "测"])
+    }
+
     private func makeRuntime(
         profileManager: RecordingLexicalProfileManager,
         maxRecentCommits: Int = InputLexicalCommitRuntime.defaultMaxRecentCommits

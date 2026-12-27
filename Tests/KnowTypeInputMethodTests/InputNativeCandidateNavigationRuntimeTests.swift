@@ -13,9 +13,6 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
                 correction("泥", source: ConversionCandidateSource.encode("rime-native", nativeIndex: 2)),
                 correction("n", source: "local", rawRange: KnowTypeCore.TextRange(start: 0, length: 1))
             ],
-            continuationCandidates: [
-                ContinuationCandidate(text: "好", lengthLevel: .medium, confidence: 0.8, provider: "test")
-            ],
             aiRecommendation: .ready(
                 AIRecommendationCandidate(
                     prefixText: "你",
@@ -42,10 +39,6 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
         XCTAssertEqual(
             runtime.inputCandidateSelection(for: .segmentCandidate(2), in: viewModel),
             InputCandidateSelection(text: "n", kind: .segmentCandidate(index: 2))
-        )
-        XCTAssertEqual(
-            runtime.inputCandidateSelection(for: .continuationCandidate(0), in: viewModel),
-            InputCandidateSelection(text: "好", kind: .continuationCandidate(index: 0))
         )
         XCTAssertEqual(
             runtime.inputCandidateSelection(for: .aiRecommendation, in: viewModel),
@@ -210,8 +203,6 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
                     rawRange: KnowTypeCore.TextRange(start: 0, length: 1)
                 )
             ],
-            lockedPrefix: nil,
-            continuationCandidates: [],
             latencyMs: 1
         )
 
@@ -233,7 +224,6 @@ final class InputNativeCandidateNavigationRuntimeTests: XCTestCase {
             let viewModel = CandidatePanelViewModel(
                 rawInput: "ni",
                 prefixCandidates: [correction("你", source: "local")],
-                continuationCandidates: [],
                 aiRecommendation: state
             )
             XCTAssertNil(

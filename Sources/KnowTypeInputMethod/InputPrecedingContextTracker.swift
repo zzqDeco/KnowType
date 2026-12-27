@@ -14,6 +14,7 @@ struct InputPrecedingContextTracker: Sendable {
     private var rollingBuffer = ""
     private var activeCompositionPrecedingContext: String?
     private var clientVerifiedNonEmptyHostRead = false
+    private var trackedPostCommitEndOffset: Int?
 
     var currentPrecedingContext: String? {
         activeCompositionPrecedingContext ?? Self.normalizeContextWindow(rollingBuffer)
@@ -27,8 +28,10 @@ struct InputPrecedingContextTracker: Sendable {
         if let observedClientID, observedClientID != clientID {
             rollingBuffer = ""
             clientVerifiedNonEmptyHostRead = false
+            trackedPostCommitEndOffset = nil
         }
         observedClientID = clientID
+        trackedPostCommitEndOffset = nil
 
         if queriesHostClient,
            let client,
@@ -46,6 +49,7 @@ struct InputPrecedingContextTracker: Sendable {
     mutating func recordCommittedText(
         _ text: String,
         client: InputControllerClient?,
+        postCommitCaretOffset: Int? = nil,
         updatesActiveComposition: Bool = false
     ) {
         guard !text.isEmpty else {
@@ -53,6 +57,7 @@ struct InputPrecedingContextTracker: Sendable {
         }
         syncClientIdentity(client)
         appendToRollingBuffer(text)
+        trackedPostCommitEndOffset = postCommitCaretOffset
         if updatesActiveComposition {
             activeCompositionPrecedingContext = Self.normalizeContextWindow(rollingBuffer)
         } else {
@@ -64,18 +69,57 @@ struct InputPrecedingContextTracker: Sendable {
         _ text: String,
         client: InputControllerClient?
     ) {
-        recordCommittedText(text, client: client, updatesActiveComposition: false)
+        guard !text.isEmpty else {
+            return
+        }
+        syncClientIdentity(client)
+        let nextTrackedOffset: Int?
+        if let expectedOffset = trackedPostCommitEndOffset,
+           let selectedRange = client?.selectedRange,
+           selectedRange.isValidNonNegativeRange {
+            if selectedRange.length > 0 || selectedRange.location != expectedOffset {
+                rollingBuffer = ""
+            }
+            nextTrackedOffset = selectedRange.length == 0
+                ? NSRange.safeOffsetEndLocation(
+                    from: selectedRange.location,
+                    byUTF16Length: (text as NSString).length
+                )
+                : nil
+        } else {
+            nextTrackedOffset = nil
+        }
+        appendToRollingBuffer(text)
+        trackedPostCommitEndOffset = nextTrackedOffset
+        activeCompositionPrecedingContext = nil
     }
 
-    mutating func recordIdleDeleteBackward(client: InputControllerClient?) {
+    mutating func recordIdleDeleteBackward(
+        client: InputControllerClient?,
+        selectedRange explicitSelectedRange: NSRange? = nil
+    ) {
         let clientID = client?.feedbackTrackingID
         if let observedClientID, observedClientID != clientID {
             reset()
             return
         }
         observedClientID = clientID
-        if !rollingBuffer.isEmpty {
-            rollingBuffer.removeLast()
+        let selectedRange = explicitSelectedRange ?? client?.selectedRange
+        if let selectedRange, selectedRange.isValidNonNegativeRange {
+            if selectedRange.length > 0 {
+                reset()
+                return
+            }
+            if let expectedOffset = trackedPostCommitEndOffset,
+               selectedRange.location != expectedOffset {
+                reset()
+                return
+            }
+        }
+        if let removed = rollingBuffer.popLast(),
+           let expectedOffset = trackedPostCommitEndOffset {
+            let removedUTF16Length = (String(removed) as NSString).length
+            trackedPostCommitEndOffset = max(0, expectedOffset - removedUTF16Length)
         }
         activeCompositionPrecedingContext = nil
     }
@@ -89,6 +133,7 @@ struct InputPrecedingContextTracker: Sendable {
         rollingBuffer = ""
         activeCompositionPrecedingContext = nil
         clientVerifiedNonEmptyHostRead = false
+        trackedPostCommitEndOffset = nil
     }
 
     private mutating func syncClientIdentity(_ client: InputControllerClient?) {
@@ -96,6 +141,7 @@ struct InputPrecedingContextTracker: Sendable {
         if let observedClientID, observedClientID != clientID {
             rollingBuffer = ""
             clientVerifiedNonEmptyHostRead = false
+            trackedPostCommitEndOffset = nil
         }
         observedClientID = clientID
     }

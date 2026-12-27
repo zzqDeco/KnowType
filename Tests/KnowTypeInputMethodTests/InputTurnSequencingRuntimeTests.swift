@@ -44,8 +44,7 @@ final class InputTurnSequencingRuntimeTests: XCTestCase {
                 .resetCompositionStateAfterLifecycleFinish,
                 .resetAnchorState,
                 .invalidateSuggestion,
-                .finishWriterLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: true),
-                .publishCompositionEnded(reason: .reset, compositionID: 4)
+                .finishWriterLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: true)
             ]
         )
     }
@@ -79,8 +78,7 @@ final class InputTurnSequencingRuntimeTests: XCTestCase {
                 .resetCompositionStateAfterLifecycleFinish,
                 .resetAnchorState,
                 .invalidateSuggestion,
-                .finishWriterLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: true),
-                .publishCompositionEnded(reason: .deactivate, compositionID: 9)
+                .finishWriterLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: true)
             ]
         )
     }
@@ -128,7 +126,6 @@ final class InputTurnSequencingRuntimeTests: XCTestCase {
                 .resetAnchorState,
                 .invalidateSuggestion,
                 .finishWriterLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: false),
-                .publishCompositionEnded(reason: .reset, compositionID: 12),
                 .insertDirectPassthroughText(" ")
             ]
         )
@@ -162,8 +159,7 @@ final class InputTurnSequencingRuntimeTests: XCTestCase {
             panelVisibilityReason: reason.panelVisibilityReason,
             finishedCompositionID: compositionID,
             commitText: commitText,
-            shouldClearOwnedMarkedText: shouldClearOwnedMarkedText,
-            shouldPublishCompositionEnded: true
+            shouldClearOwnedMarkedText: shouldClearOwnedMarkedText
         )
     }
 }

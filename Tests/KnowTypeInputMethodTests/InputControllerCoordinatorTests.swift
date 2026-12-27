@@ -388,8 +388,7 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         let (coordinator, host) = makeCoordinator(
             client: client,
             enablesAsyncSuggestionRefresh: true,
-            conversionEngine: SpaceUpdatingNativeConversionEngine(),
-            asyncSuggestionDelayNanoseconds: 200_000_000
+            conversionEngine: SpaceUpdatingNativeConversionEngine()
         )
 
         XCTAssertTrue(coordinator.handleText("n", client: client))
@@ -499,7 +498,6 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         let viewModel = try XCTUnwrap(host.panelStates.last?.windowState.viewModel)
 
         XCTAssertEqual(viewModel.prefixCandidates.map { $0.text }, ["你"])
-        XCTAssertTrue(viewModel.continuationCandidates.isEmpty)
     }
 
     func testNativeSpaceUsesRimeSpaceForDuplicateTextWithoutStableNativeIndex() {
@@ -610,7 +608,16 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
 
         let viewModel = host.panelStates.last?.windowState.viewModel
         XCTAssertFalse(viewModel?.prefixCandidates.isEmpty ?? true)
-        XCTAssertTrue(viewModel?.continuationCandidates.isEmpty == true)
+    }
+
+    func testClientWindowLevelPropagatesIntoPublishedCandidatePanelState() {
+        let client = FakeInputControllerClient()
+        client.windowLevelValue = 250
+        let (coordinator, host) = makeCoordinator(client: client)
+
+        XCTAssertTrue(coordinator.handleText("n", client: client))
+
+        XCTAssertEqual(host.panelStates.last?.windowState.clientWindowLevel, 250)
     }
 
     @MainActor

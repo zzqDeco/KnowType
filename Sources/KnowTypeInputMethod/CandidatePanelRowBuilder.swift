@@ -120,7 +120,6 @@ public struct CandidatePanelRowBuilder: Sendable {
     private func pageableRows(in viewModel: CandidatePanelViewModel) -> [CandidatePanelRowItem] {
         var rows: [CandidatePanelRowItem] = []
         let hasSuggestions = !viewModel.prefixCandidates.isEmpty
-            || !viewModel.continuationCandidates.isEmpty
             || viewModel.aiRecommendation.displayText != nil
             || !viewModel.symbolCandidates.isEmpty
         let hasPreeditDisplayText = viewModel.preeditDisplayText?.isEmpty == false
@@ -167,17 +166,6 @@ public struct CandidatePanelRowBuilder: Sendable {
         if viewModel.prefixCandidates.isEmpty,
            let aiRow = aiRecommendationRow(viewModel.aiRecommendation) {
             rows.append(aiRow)
-        }
-
-        for (index, candidate) in viewModel.continuationCandidates.enumerated() {
-            rows.append(
-                CandidatePanelRowItem(
-                    selection: .continuationCandidate(index),
-                    kind: .continuationCandidate,
-                    text: candidate.text,
-                    visualRole: .continuation
-                )
-            )
         }
 
         return rows

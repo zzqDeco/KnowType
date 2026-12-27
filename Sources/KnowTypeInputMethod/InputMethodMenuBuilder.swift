@@ -142,4 +142,85 @@ enum KnowTypeInputMethodMenuBuilder {
         return "\(textMode) · \(punctuationMode) · \(width)"
     }
 }
+
+public enum KnowTypeApplicationMainMenuBuilder {
+    @MainActor
+    public static func makeMainMenu() -> NSMenu {
+        let mainMenu = NSMenu(title: "MainMenu")
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "KnowType")
+        appMenu.addItem(
+            NSMenuItem(
+                title: "Quit KnowType",
+                action: #selector(NSApplication.terminate(_:)),
+                keyEquivalent: "q"
+            )
+        )
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(
+            NSMenuItem(
+                title: "Undo",
+                action: NSSelectorFromString("undo:"),
+                keyEquivalent: "z"
+            )
+        )
+        editMenu.addItem(
+            NSMenuItem(
+                title: "Redo",
+                action: NSSelectorFromString("redo:"),
+                keyEquivalent: "Z"
+            )
+        )
+        editMenu.addItem(.separator())
+        editMenu.addItem(
+            NSMenuItem(
+                title: "Cut",
+                action: #selector(NSText.cut(_:)),
+                keyEquivalent: "x"
+            )
+        )
+        editMenu.addItem(
+            NSMenuItem(
+                title: "Copy",
+                action: #selector(NSText.copy(_:)),
+                keyEquivalent: "c"
+            )
+        )
+        editMenu.addItem(
+            NSMenuItem(
+                title: "Paste",
+                action: #selector(NSText.paste(_:)),
+                keyEquivalent: "v"
+            )
+        )
+        editMenu.addItem(
+            NSMenuItem(
+                title: "Select All",
+                action: #selector(NSResponder.selectAll(_:)),
+                keyEquivalent: "a"
+            )
+        )
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(
+            NSMenuItem(
+                title: "Close",
+                action: #selector(NSWindow.performClose(_:)),
+                keyEquivalent: "w"
+            )
+        )
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        return mainMenu
+    }
+}
 #endif

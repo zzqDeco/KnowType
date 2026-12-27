@@ -8,14 +8,12 @@ public enum CandidatePanelRowKind: Sendable, Equatable {
     case rawInput
     case prefixCandidate
     case aiRecommendation
-    case continuationCandidate
     case symbolCandidate
 }
 
 public enum CandidatePanelVisualRole: Sendable, Equatable, Hashable {
     case lockedPrefix
     case aiRecommendation
-    case continuation
     case rawInput
     case symbolCandidate
     case status
@@ -31,7 +29,6 @@ public enum CandidatePanelSelection: Sendable, Equatable {
     case fullCandidate(Int)
     case segmentCandidate(Int)
     case aiRecommendation
-    case continuationCandidate(Int)
     case symbolCandidate(Int)
 }
 
@@ -83,8 +80,6 @@ public struct CandidatePanelRenderRow: Sendable, Equatable {
         switch visualRole {
         case .aiRecommendation:
             rolePrefix = isEnabled ? "AI 推荐" : "AI 状态"
-        case .continuation:
-            rolePrefix = "续写"
         case .symbolCandidate:
             rolePrefix = "符号"
         case .rawInput:
@@ -165,8 +160,6 @@ public struct CandidatePanelRenderer: Sendable {
                 } else {
                     shortcutLabel = nil
                 }
-            case .some(.continuationCandidate(let index)):
-                shortcutLabel = continuationShortcutLabel(atGlobalIndex: index)
             }
             return renderRow(from: item, selected: selection, shortcutLabel: shortcutLabel)
         }
@@ -209,15 +202,5 @@ public struct CandidatePanelRenderer: Sendable {
             currentPage: defaultPaging.pageIndex(forRowIndex: index, in: rows),
             pageSize: defaultPaging.pageSize
         )
-    }
-
-    private func continuationShortcutLabel(atGlobalIndex index: Int) -> String? {
-        guard index > 0 else {
-            return "⇥"
-        }
-        guard index < 9 else {
-            return nil
-        }
-        return "⌥\(index + 1)"
     }
 }

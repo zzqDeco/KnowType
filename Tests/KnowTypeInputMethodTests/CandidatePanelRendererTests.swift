@@ -19,26 +19,20 @@ final class CandidatePanelRendererTests: XCTestCase {
         )
     ]
 
-    private let continuationCandidates = [
-        ContinuationCandidate(
-            text: "还有进一步优化空间",
-            lengthLevel: .medium,
-            confidence: 0.9,
-            provider: "test"
-        ),
-        ContinuationCandidate(
-            text: "在落地成本上可能偏高",
-            lengthLevel: .medium,
-            confidence: 0.8,
-            provider: "test"
-        )
-    ]
-
     func testRendersChinesePanelAsCompactNativeStyleRowsWithoutHeadersOrPreview() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
             prefixCandidates: prefixCandidates,
-            continuationCandidates: continuationCandidates
+            aiRecommendation: .ready(
+                AIRecommendationCandidate(
+                    prefixText: "我觉得这个方案",
+                    continuationText: "还有进一步优化空间",
+                    displayText: "我觉得这个方案还有进一步优化空间",
+                    confidence: 0.9,
+                    provider: "test",
+                    contextVersion: "v1"
+                )
+            )
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(viewModel)
@@ -47,25 +41,21 @@ final class CandidatePanelRendererTests: XCTestCase {
             rendered.rows.map(\.kind),
             [
                 .prefixCandidate,
-                .prefixCandidate,
-                .continuationCandidate,
-                .continuationCandidate
+                .aiRecommendation,
+                .prefixCandidate
             ]
         )
         XCTAssertNil(rendered.previewText)
         XCTAssertEqual(rendered.rows[0].visualRole, .lockedPrefix)
-        XCTAssertEqual(rendered.rows[1].visualRole, .lockedPrefix)
-        XCTAssertEqual(rendered.rows[2].visualRole, .continuation)
-        XCTAssertEqual(rendered.rows[3].visualRole, .continuation)
+        XCTAssertEqual(rendered.rows[1].visualRole, .aiRecommendation)
+        XCTAssertEqual(rendered.rows[2].visualRole, .lockedPrefix)
         XCTAssertEqual(rendered.rows[0].shortcutLabel, "1")
-        XCTAssertEqual(rendered.rows[1].shortcutLabel, "2")
-        XCTAssertEqual(rendered.rows[2].shortcutLabel, "⇥")
-        XCTAssertEqual(rendered.rows[3].shortcutLabel, "⌥2")
+        XCTAssertEqual(rendered.rows[1].shortcutLabel, "⇥")
+        XCTAssertEqual(rendered.rows[2].shortcutLabel, "2")
         XCTAssertEqual(rendered.rows.map(\.selection), [
             .prefixCandidate(0),
-            .prefixCandidate(1),
-            .continuationCandidate(0),
-            .continuationCandidate(1)
+            .aiRecommendation,
+            .prefixCandidate(1)
         ])
         XCTAssertTrue(rendered.rows.allSatisfy(\.isEnabled))
     }
@@ -74,7 +64,6 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
             prefixCandidates: prefixCandidates,
-            continuationCandidates: [],
             aiRecommendation: .ready(
                 AIRecommendationCandidate(
                     prefixText: "我觉得这个方案",
@@ -102,7 +91,6 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
             prefixCandidates: prefixCandidates,
-            continuationCandidates: [],
             aiRecommendation: .pending(requestID: UUID())
         )
 
@@ -121,8 +109,7 @@ final class CandidatePanelRendererTests: XCTestCase {
     func testRendersRawInputOnlyWhenNoSuggestionsExist() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "this is teh plan",
-            prefixCandidates: [],
-            continuationCandidates: []
+            prefixCandidates: []
         )
 
         let rendered = CandidatePanelRenderer(locale: .enUS).render(viewModel)
@@ -136,8 +123,7 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "ni",
             preeditDisplayText: "ni",
-            prefixCandidates: prefixCandidates,
-            continuationCandidates: []
+            prefixCandidates: prefixCandidates
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(viewModel)
@@ -156,8 +142,7 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "ni",
             modeStatusText: "中 · 中文标点 · 半角",
-            prefixCandidates: prefixCandidates,
-            continuationCandidates: []
+            prefixCandidates: prefixCandidates
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(viewModel)
@@ -174,7 +159,6 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "",
             prefixCandidates: [],
-            continuationCandidates: [],
             symbolCandidates: [
                 InputSymbolCandidate(text: "、"),
                 InputSymbolCandidate(text: "/"),
@@ -200,7 +184,6 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "",
             prefixCandidates: [],
-            continuationCandidates: [],
             symbolCandidates: symbols.map { InputSymbolCandidate(text: $0) }
         )
 
@@ -218,8 +201,7 @@ final class CandidatePanelRendererTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "hou xuan",
             preeditDisplayText: "hou xuan",
-            prefixCandidates: prefixCandidates(count: 12),
-            continuationCandidates: []
+            prefixCandidates: prefixCandidates(count: 12)
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(
@@ -234,73 +216,75 @@ final class CandidatePanelRendererTests: XCTestCase {
         XCTAssertEqual(rendered.rows.count, 7)
     }
 
-    func testMarksSelectedContinuationRow() {
+    func testMarksSelectedAIRecommendationRow() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
             prefixCandidates: [prefixCandidates[0]],
-            continuationCandidates: continuationCandidates
+            aiRecommendation: .ready(
+                AIRecommendationCandidate(
+                    prefixText: "我觉得这个方案",
+                    continuationText: "还有进一步优化空间",
+                    displayText: "我觉得这个方案还有进一步优化空间",
+                    confidence: 0.9,
+                    provider: "test",
+                    contextVersion: "v1"
+                )
+            )
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(
             viewModel,
-            selected: .continuationCandidate(1)
+            selected: .aiRecommendation
         )
 
         XCTAssertFalse(rendered.rows[0].isSelected)
-        XCTAssertFalse(rendered.rows[1].isSelected)
-        XCTAssertTrue(rendered.rows[2].isSelected)
+        XCTAssertTrue(rendered.rows[1].isSelected)
     }
 
-    func testOmitsContinuationRowsWhenEmpty() {
+    func testOmitsAIRecommendationRowWhenIdle() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
-            prefixCandidates: prefixCandidates,
-            continuationCandidates: []
+            prefixCandidates: prefixCandidates
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(viewModel)
 
-        XCTAssertFalse(rendered.rows.contains { $0.kind == .continuationCandidate })
+        XCTAssertFalse(rendered.rows.contains { $0.kind == .aiRecommendation })
         XCTAssertEqual(rendered.rows.map(\.kind), [.prefixCandidate, .prefixCandidate])
         XCTAssertNil(rendered.previewText)
     }
 
-    func testAllShortcutableCandidatesAreRendered() {
+    func testAllShortcutableCandidatesAndSlotTwoAIRecommendationAreRendered() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
             prefixCandidates: prefixCandidates + [
                 CorrectionCandidate(text: "我觉得这个方向", source: "local", confidence: 0.7, correctionLevel: .contextual),
                 CorrectionCandidate(text: "我觉得这个方法", source: "local", confidence: 0.6, correctionLevel: .contextual)
             ],
-            continuationCandidates: continuationCandidates + [
-                ContinuationCandidate(
-                    text: "但是需要更多测试数据",
-                    lengthLevel: .medium,
-                    confidence: 0.7,
-                    provider: "test"
-                ),
-                ContinuationCandidate(
-                    text: "可以先做小范围验证",
-                    lengthLevel: .medium,
-                    confidence: 0.6,
-                    provider: "test"
+            aiRecommendation: .ready(
+                AIRecommendationCandidate(
+                    prefixText: "我觉得这个方案",
+                    continuationText: "还有进一步优化空间",
+                    displayText: "我觉得这个方案还有进一步优化空间",
+                    confidence: 0.9,
+                    provider: "test",
+                    contextVersion: "v1"
                 )
-            ]
+            )
         )
 
         let rendered = CandidatePanelRenderer(locale: .mixed).render(viewModel)
 
         XCTAssertEqual(rendered.rows.filter { $0.kind == .prefixCandidate }.count, 4)
-        XCTAssertEqual(rendered.rows.filter { $0.kind == .continuationCandidate }.count, 2)
-        XCTAssertEqual(rendered.rows.map(\.shortcutLabel), ["1", "2", "3", "4", "⇥", "⌥2"])
-        XCTAssertEqual(rendered.rows.suffix(2).map(\.visualRole), [.continuation, .continuation])
+        XCTAssertEqual(rendered.rows.filter { $0.kind == .aiRecommendation }.count, 1)
+        XCTAssertEqual(rendered.rows.map(\.shortcutLabel), ["1", "⇥", "2", "3", "4"])
+        XCTAssertEqual(rendered.rows[1].visualRole, .aiRecommendation)
     }
 
     func testRendersOnlyVisiblePageRows() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "hou xuan",
-            prefixCandidates: prefixCandidates(count: 12),
-            continuationCandidates: []
+            prefixCandidates: prefixCandidates(count: 12)
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(
@@ -318,8 +302,7 @@ final class CandidatePanelRendererTests: XCTestCase {
     func testRendererInfersVisiblePageFromSelectionWhenPagingIsOmitted() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "hou xuan",
-            prefixCandidates: prefixCandidates(count: 12),
-            continuationCandidates: []
+            prefixCandidates: prefixCandidates(count: 12)
         )
 
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(
@@ -331,68 +314,32 @@ final class CandidatePanelRendererTests: XCTestCase {
         XCTAssertTrue(rendered.rows[4].isSelected)
     }
 
-    func testContinuationShortcutLabelsStayGlobalAcrossPages() {
-        let viewModel = CandidatePanelViewModel(
-            rawInput: "continue",
-            prefixCandidates: [],
-            continuationCandidates: (0..<11).map {
-                ContinuationCandidate(
-                    text: "续写\($0 + 1)",
-                    lengthLevel: .medium,
-                    confidence: 0.9,
-                    provider: "test"
-                )
-            }
+    func testAIRecommendationShortcutLabelMatchesTabAndOptionOneCommitActions() {
+        let aiState = AIRecommendationState.ready(
+            AIRecommendationCandidate(
+                prefixText: "我觉得这个方案",
+                continuationText: "还有进一步优化空间",
+                displayText: "我觉得这个方案还有进一步优化空间",
+                confidence: 0.9,
+                provider: "test",
+                contextVersion: "v1"
+            )
         )
-
-        let rendered = CandidatePanelRenderer(locale: .mixed).render(
-            viewModel,
-            selected: .continuationCandidate(9),
-            paging: CandidatePanelPagingState(currentPage: 1)
-        )
-
-        XCTAssertEqual(rendered.rows.map(\.text), ["续写7", "续写8", "续写9", "续写10", "续写11"])
-        XCTAssertEqual(rendered.rows.map(\.shortcutLabel), ["⌥7", "⌥8", "⌥9", nil, nil])
-        XCTAssertTrue(rendered.rows[3].isSelected)
-    }
-
-    func testOptionShortcutLabelsMatchCommitActions() {
         let viewModel = CandidatePanelViewModel(
             rawInput: "wo jue de zhege fangan",
             prefixCandidates: prefixCandidates,
-            continuationCandidates: continuationCandidates
+            aiRecommendation: aiState
         )
         let rendered = CandidatePanelRenderer(locale: .mixed).render(viewModel)
-        let controller = InputCompositionController()
 
-        XCTAssertEqual(rendered.rows[2].shortcutLabel, "⇥")
-        XCTAssertEqual(rendered.rows[3].shortcutLabel, "⌥2")
+        XCTAssertEqual(rendered.rows[1].shortcutLabel, "⇥")
         XCTAssertEqual(
-            controller.handle(
-                action: .tab,
-                prefixCandidates: prefixCandidates,
-                continuationCandidates: continuationCandidates,
-                originalText: viewModel.rawInput
-            ),
+            InputCommitResultPolicy.aiShortcutResult(for: .tab, aiRecommendationState: aiState),
             .commit("我觉得这个方案还有进一步优化空间")
         )
         XCTAssertEqual(
-            controller.handle(
-                action: .optionNumber(1),
-                prefixCandidates: prefixCandidates,
-                continuationCandidates: continuationCandidates,
-                originalText: viewModel.rawInput
-            ),
+            InputCommitResultPolicy.aiShortcutResult(for: .optionNumber(1), aiRecommendationState: aiState),
             .commit("我觉得这个方案还有进一步优化空间")
-        )
-        XCTAssertEqual(
-            controller.handle(
-                action: .optionNumber(2),
-                prefixCandidates: prefixCandidates,
-                continuationCandidates: continuationCandidates,
-                originalText: viewModel.rawInput
-            ),
-            .commit("我觉得这个方案在落地成本上可能偏高")
         )
     }
 

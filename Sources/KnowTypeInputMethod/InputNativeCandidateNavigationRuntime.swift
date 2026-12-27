@@ -113,14 +113,6 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
                 kind: .segmentCandidate(index: index),
                 nativeCandidateIndex: ConversionCandidateSource.nativeIndex(from: candidate.source)
             )
-        case .continuationCandidate(let index):
-            guard viewModel.continuationCandidates.indices.contains(index) else {
-                return nil
-            }
-            return InputCandidateSelection(
-                text: viewModel.continuationCandidates[index].text,
-                kind: .continuationCandidate(index: index)
-            )
         case .aiRecommendation:
             guard viewModel.aiRecommendation.isSelectableRecommendation,
                   let text = viewModel.aiRecommendation.displayText,
@@ -325,7 +317,7 @@ final class InputNativeCandidateNavigationRuntime: @unchecked Sendable {
         switch selection.kind {
         case .prefixCandidate, .fullCandidate:
             return true
-        case .rawInput, .segmentCandidate, .continuationCandidate, .aiRecommendation, .symbolCandidate:
+        case .rawInput, .segmentCandidate, .aiRecommendation, .symbolCandidate:
             return false
         }
     }

@@ -91,6 +91,7 @@ struct InputClientMarkedText: @unchecked Sendable {
 protocol InputControllerClient: AnyObject, Sendable, InputClientGeometryProviding {
     var bundleIdentifier: String? { get }
     var feedbackTrackingID: ObjectIdentifier { get }
+    var windowLevel: Int { get }
 
     func setMarkedText(
         _ text: InputClientMarkedText,
@@ -106,6 +107,10 @@ protocol InputControllerClient: AnyObject, Sendable, InputClientGeometryProvidin
 extension InputControllerClient {
     var feedbackTrackingID: ObjectIdentifier {
         ObjectIdentifier(self)
+    }
+
+    var windowLevel: Int {
+        0
     }
 
     func characterBeforeCaret() -> Character? {
@@ -124,7 +129,6 @@ extension InputControllerClient {
 protocol InputControllerHost: AnyObject {
     var currentClient: InputControllerClient? { get }
 
-    func updateComposition()
     func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale)
     func scheduleDelayedReanchor(_ operation: @escaping @Sendable () -> Void)
     func schedulePostInsertCaretVerification(_ operation: @escaping @Sendable () -> Void)
@@ -172,6 +176,10 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
 
     var feedbackTrackingID: ObjectIdentifier {
         ObjectIdentifier(client as AnyObject)
+    }
+
+    var windowLevel: Int {
+        Int(client.windowLevel())
     }
 
     var selectedRange: NSRange {

@@ -282,7 +282,7 @@ final class CandidatePanelSnapshotTests: XCTestCase {
                 row(.prefixCandidate, selection: .prefixCandidate(0), shortcut: "1", text: "方案一", selected: true, role: .lockedPrefix),
                 row(.aiRecommendation, selection: .aiRecommendation, shortcut: "2", text: "AI 建议", role: .aiRecommendation),
                 row(.prefixCandidate, selection: .prefixCandidate(1), shortcut: "3", text: "方案二", role: .lockedPrefix),
-                row(.continuationCandidate, selection: .continuationCandidate(0), shortcut: "⇥", text: "继续", role: .continuation)
+                row(.aiRecommendation, selection: .aiRecommendation, shortcut: "⇥", text: "继续", role: .aiRecommendation)
             ]
         )
     }
@@ -296,7 +296,7 @@ final class CandidatePanelSnapshotTests: XCTestCase {
                 row(.aiRecommendation, selection: .aiRecommendation, shortcut: "2", text: "AI 推荐句", role: .aiRecommendation),
                 row(.prefixCandidate, selection: .prefixCandidate(1), shortcut: "3", text: "完整方案", role: .lockedPrefix),
                 row(.prefixCandidate, selection: .prefixCandidate(2), shortcut: "4", text: "风险评估", role: .lockedPrefix),
-                row(.continuationCandidate, selection: .continuationCandidate(0), shortcut: "⇥", text: "继续推进", role: .continuation)
+                row(.aiRecommendation, selection: .aiRecommendation, shortcut: "⇥", text: "继续推进", role: .aiRecommendation)
             ]
         )
     }
@@ -373,8 +373,6 @@ private struct SnapshotCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
             return min(CGFloat(row.text.count) * 16, 210)
         case .aiRecommendation:
             return min(CGFloat(row.text.count) * 15, 290)
-        case .continuation:
-            return min(CGFloat(row.text.count) * 15, 230)
         case .symbolCandidate:
             return min(CGFloat(row.text.count) * 16, 180)
         case .rawInput, .status:

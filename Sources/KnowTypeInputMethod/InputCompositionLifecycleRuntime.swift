@@ -15,7 +15,6 @@ struct InputCompositionLifecycleFinishPlan: Sendable, Equatable {
     var finishedCompositionID: Int
     var commitText: String?
     var shouldClearOwnedMarkedText: Bool
-    var shouldPublishCompositionEnded: Bool
 }
 
 enum CompositionLifecycleFinishReason: String, Sendable, Equatable {
@@ -84,8 +83,7 @@ final class InputCompositionLifecycleRuntime: @unchecked Sendable {
             finishedCompositionID: compositionSnapshot.compositionID,
             commitText: commitText,
             shouldClearOwnedMarkedText: reason.shouldClearMarkedTextWhenEndingWithoutCommit
-                && (compositionSnapshot.hasActiveTextComposition || hasNativeComposition),
-            shouldPublishCompositionEnded: true
+                && (compositionSnapshot.hasActiveTextComposition || hasNativeComposition)
         )
     }
 }

@@ -104,62 +104,15 @@ public struct CorrectionCandidate: Codable, Sendable, Equatable {
     }
 }
 
-public struct LockedPrefix: Codable, Sendable, Equatable {
-    public var text: String
-    public var rawInput: String
-    public var candidateID: String
-    public var protectedRanges: [ProtectedRange]
-
-    public init(
-        text: String,
-        rawInput: String,
-        candidateID: String,
-        protectedRanges: [ProtectedRange] = []
-    ) {
-        self.text = text
-        self.rawInput = rawInput
-        self.candidateID = candidateID
-        self.protectedRanges = protectedRanges
-    }
-}
-
-public struct ContinuationCandidate: Codable, Sendable, Equatable {
-    public var text: String
-    public var lengthLevel: ContinuationLengthLevel
-    public var confidence: Double
-    public var provider: String
-    public var reason: String?
-
-    public init(
-        text: String,
-        lengthLevel: ContinuationLengthLevel,
-        confidence: Double,
-        provider: String,
-        reason: String? = nil
-    ) {
-        self.text = text
-        self.lengthLevel = lengthLevel
-        self.confidence = confidence
-        self.provider = provider
-        self.reason = reason
-    }
-}
-
 public struct SuggestionResponse: Codable, Sendable, Equatable {
     public var prefixCandidates: [CorrectionCandidate]
-    public var lockedPrefix: LockedPrefix?
-    public var continuationCandidates: [ContinuationCandidate]
     public var latencyMs: Int
 
     public init(
         prefixCandidates: [CorrectionCandidate],
-        lockedPrefix: LockedPrefix?,
-        continuationCandidates: [ContinuationCandidate],
-        latencyMs: Int
+        latencyMs: Int = 0
     ) {
         self.prefixCandidates = prefixCandidates
-        self.lockedPrefix = lockedPrefix
-        self.continuationCandidates = continuationCandidates
         self.latencyMs = latencyMs
     }
 }

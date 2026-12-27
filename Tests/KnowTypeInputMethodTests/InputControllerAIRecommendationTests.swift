@@ -391,39 +391,6 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         XCTAssertEqual(host.hideCandidatePanelCount, 1)
     }
 
-    func testConfirmedLockedPrefixTextPreservesUserWhitespaceForAIRequest() {
-        let suggestion = SuggestionResponse(
-            prefixCandidates: [],
-            lockedPrefix: LockedPrefix(
-                text: "  我觉得这个方案 \n",
-                rawInput: "wojuedezhegefangan",
-                candidateID: "test"
-            ),
-            continuationCandidates: [],
-            latencyMs: 0
-        )
-
-        XCTAssertEqual(
-            InputControllerCoordinator.confirmedLockedPrefixText(for: suggestion),
-            "  我觉得这个方案 \n"
-        )
-    }
-
-    func testConfirmedLockedPrefixTextReturnsNilForWhitespaceOnlyPrefix() {
-        let suggestion = SuggestionResponse(
-            prefixCandidates: [],
-            lockedPrefix: LockedPrefix(
-                text: " \n\t ",
-                rawInput: " ",
-                candidateID: "test"
-            ),
-            continuationCandidates: [],
-            latencyMs: 0
-        )
-
-        XCTAssertNil(InputControllerCoordinator.confirmedLockedPrefixText(for: suggestion))
-    }
-
     @MainActor
     func testAIRecommendationRequestDropsRealtimeCandidateHints() async throws {
         let client = FakeInputControllerClient()
@@ -626,9 +593,9 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     }
 
     @MainActor
-    func testProtectedAppInputCanUseAIRecommendationButDoesNotReachLaterLexicalProfile() async throws {
+    func testOrdinaryProseInXcodeReachesLexicalProfileWhileSecretLikeTextRemainsBlocked() async throws {
         let client = FakeInputControllerClient()
-        client.bundleIdentifier = "com.apple.Terminal"
+        client.bundleIdentifier = "com.apple.dt.Xcode"
         let provider = RecordingContinuationProvider()
         let aiProvider = RecordingAIRecommendationProvider()
         let (coordinator, _) = makeCoordinator(
@@ -638,18 +605,10 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             enablesAsyncSuggestionRefresh: true
         )
 
-        for character in "secretphrase" {
+        // Commit secret-like text in Xcode: must NOT reach later lexical profile.
+        for character in "sk-proj-abcdefghijklmnopqrstuvwxyz" {
             XCTAssertTrue(coordinator.handleText(String(character), client: client))
         }
-        var protectedRequests: [AIRecommendationRequest] = []
-        for _ in 0..<60 {
-            protectedRequests = await aiProvider.requests
-            if !protectedRequests.isEmpty {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTAssertFalse(protectedRequests.isEmpty)
         XCTAssertTrue(
             coordinator.handle(
                 stroke: InputKeyStroke(text: "\r", keyCode: 36),
@@ -657,38 +616,29 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             )
         )
 
+        // Commit ordinary Chinese prose in Xcode: MUST reach later lexical profile.
         for character in "wojuedezhegefagnan" {
             XCTAssertTrue(coordinator.handleText(String(character), client: client))
         }
-        var requestsAfterProtectedSelection: [AIRecommendationRequest] = []
-        for _ in 0..<60 {
-            requestsAfterProtectedSelection = await aiProvider.requests
-            if requestsAfterProtectedSelection.count > protectedRequests.count {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTAssertGreaterThan(requestsAfterProtectedSelection.count, protectedRequests.count)
         XCTAssertTrue(coordinator.handleText(" ", client: client))
-        XCTAssertFalse(requestsAfterProtectedSelection.isEmpty)
 
         client.bundleIdentifier = "com.example.host"
         for character in "zhegeapi" {
             XCTAssertTrue(coordinator.handleText(String(character), client: client))
         }
 
-        var unprotectedRequest: AIRecommendationRequest?
+        var laterRequest: AIRecommendationRequest?
         for _ in 0..<60 {
             let requests = await aiProvider.requests
-            unprotectedRequest = requests.last { $0.rawInput == "zhegeapi" }
-            if unprotectedRequest != nil {
+            laterRequest = requests.last { $0.rawInput == "zhegeapi" }
+            if laterRequest != nil {
                 break
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        let request = try XCTUnwrap(unprotectedRequest)
-        XCTAssertFalse(request.lexicalContext?.markdown.contains("secretphrase") ?? false)
-        XCTAssertFalse(request.lexicalContext?.markdown.contains("我觉得这个方案") ?? false)
+        let request = try XCTUnwrap(laterRequest)
+        XCTAssertFalse(request.lexicalContext?.markdown.contains("sk-proj-abcdefghijklmnopqrstuvwxyz") ?? false)
+        XCTAssertTrue(request.lexicalContext?.markdown.contains("我觉得这个方案") == true)
     }
 
     @MainActor
@@ -720,7 +670,6 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
 
         XCTAssertFalse(host.panelStates.last?.windowState.viewModel.prefixCandidates.isEmpty == true)
         XCTAssertEqual(host.panelStates.last?.windowState.viewModel.aiRecommendation.displayText, "AI 已关闭")
-        XCTAssertTrue(host.panelStates.last?.windowState.viewModel.continuationCandidates.isEmpty == true)
     }
 
     @MainActor
@@ -1049,7 +998,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     }
 
     @MainActor
-    func testProtectedAppAcceptedAIRecommendationDoesNotRecordAcceptedLearningHistory() async throws {
+    func testOrdinaryProseAcceptedAIRecommendationInTerminalRecordsAcceptedLearningHistory() async throws {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
         let aiProvider = RecordingAIRecommendationProvider(continuation: "JSON Schema 可以继续")
@@ -1081,14 +1030,17 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
             )
         )
 
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        let recorded = await waitUntilOnMainActor {
+            acceptedLearning.allRecords().count == 1
+        }
+        XCTAssertTrue(recorded)
         XCTAssertEqual(client.insertTextWrites.last?.text, "JSON Schema 可以继续")
-        XCTAssertTrue(acceptedLearning.allRecords().isEmpty)
-        XCTAssertNil(acceptedLearning.snapshot())
+        XCTAssertEqual(acceptedLearning.allRecords().first?.appBundleID, "com.apple.Terminal")
+        XCTAssertEqual(acceptedLearning.allRecords().first?.acceptedText, "JSON Schema 可以继续")
     }
 
     @MainActor
-    func testProtectedAppAcceptedAIRecommendationDoesNotRecordAcceptedFeedback() async throws {
+    func testOrdinaryProseAcceptedAIRecommendationInTerminalRecordsAcceptedFeedback() async throws {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.apple.Terminal"
         let aiProvider = RecordingAIRecommendationProvider(continuation: "JSON Schema 可以继续")
@@ -1127,10 +1079,13 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
                 client: client
             )
         )
-        try? await Task.sleep(nanoseconds: 100_000_000)
 
-        XCTAssertTrue(acceptedFeedback.allRecords().isEmpty)
-        XCTAssertNil(acceptedFeedback.snapshot())
+        let recorded = await waitUntilOnMainActor {
+            acceptedFeedback.allRecords().count == 1
+        }
+        XCTAssertTrue(recorded)
+        XCTAssertEqual(acceptedFeedback.allRecords().first?.appBundleID, "com.apple.Terminal")
+        XCTAssertEqual(acceptedFeedback.allRecords().first?.deletedTexts, ["续"])
     }
 
     @MainActor
@@ -1475,6 +1430,87 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         XCTAssertEqual(request.rawInput, "detishici")
         XCTAssertEqual(request.preedit, "de ti shi ci")
         XCTAssertEqual(request.candidateHints.map(\.text), ["的提示词", "的"])
+    }
+
+    @MainActor
+    func testIdleDeleteAfterCaretJumpOrSelectionDeleteDoesNotCorruptLastCommittedWord() async throws {
+        let client = FakeInputControllerClient()
+        client.simulatesAppKitTextBuffer = true
+        client.simulatedDocumentText = "前缀："
+        client.selectedRangeValue = NSRange(location: (client.simulatedDocumentText as NSString).length, length: 0)
+        client.precedingTextBeforeCaretOverride = .some("")
+        let aiProvider = RecordingAIRecommendationProvider(continuation: "继续")
+        let engine = ScriptedSegmentedConversionEngine(
+            entries: [
+                "huoshan": (preedit: "huo shan", candidates: ["火山方舟"]),
+                "zhegeapi": (preedit: "zhe ge api", candidates: ["这个 API"])
+            ]
+        )
+        let (coordinator, _) = makeCoordinator(
+            client: client,
+            provider: RecordingContinuationProvider(),
+            aiRecommendationProvider: aiProvider,
+            enablesAsyncSuggestionRefresh: true,
+            conversionEngine: engine
+        )
+
+        // Commit "火山方舟" at offset 3 -> caret advances to offset 7.
+        for character in "huoshan" {
+            XCTAssertTrue(coordinator.handleText(String(character), client: client))
+        }
+        XCTAssertTrue(coordinator.handleText(" ", client: client))
+        XCTAssertEqual(client.selectedRangeValue, NSRange(location: 7, length: 0))
+
+        // Simulate user moving caret away (to offset 1) and pressing Backspace.
+        client.selectedRangeValue = NSRange(location: 1, length: 0)
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "\u{7F}", keyCode: 51),
+                client: client
+            )
+        )
+
+        // Next composition must see nil precedingContext (reset, NOT corrupted "火山方")
+        // AND lexical commits must still retain full "火山方舟".
+        for character in "zhegeapi" {
+            XCTAssertTrue(coordinator.handleText(String(character), client: client))
+        }
+        let hasCaretJumpRequest = await waitUntil {
+            await aiProvider.requests.contains { $0.rawInput == "zhegeapi" }
+        }
+        XCTAssertTrue(hasCaretJumpRequest)
+        let afterJumpRequests = await aiProvider.requests
+        let afterJumpRequest = try XCTUnwrap(afterJumpRequests.last { $0.rawInput == "zhegeapi" })
+        XCTAssertNil(afterJumpRequest.precedingContext)
+        XCTAssertTrue(afterJumpRequest.lexicalContext?.markdown.contains("火山方舟") == true)
+        XCTAssertFalse(afterJumpRequest.lexicalContext?.markdown.contains("火山方\n") == true)
+
+        // Cancel composition, commit again, select range (length > 0), and press Backspace.
+        XCTAssertTrue(coordinator.handle(stroke: InputKeyStroke(text: "\u{1B}", keyCode: 53), client: client))
+        client.selectedRangeValue = NSRange(location: (client.simulatedDocumentText as NSString).length, length: 0)
+        for character in "huoshan" {
+            XCTAssertTrue(coordinator.handleText(String(character), client: client))
+        }
+        XCTAssertTrue(coordinator.handleText(" ", client: client))
+        let endLocation = client.selectedRangeValue.location
+        client.selectedRangeValue = NSRange(location: endLocation - 2, length: 2)
+        XCTAssertFalse(
+            coordinator.handle(
+                stroke: InputKeyStroke(text: "\u{7F}", keyCode: 51),
+                client: client
+            )
+        )
+
+        for character in "zhegeapi" {
+            XCTAssertTrue(coordinator.handleText(String(character), client: client))
+        }
+        let hasSelectionDeleteRequest = await waitUntil {
+            await aiProvider.requests.filter { $0.rawInput == "zhegeapi" }.count >= 2
+        }
+        XCTAssertTrue(hasSelectionDeleteRequest)
+        let afterSelectionRequests = await aiProvider.requests
+        let afterSelectionRequest = try XCTUnwrap(afterSelectionRequests.last { $0.rawInput == "zhegeapi" })
+        XCTAssertNil(afterSelectionRequest.precedingContext)
     }
 }
 

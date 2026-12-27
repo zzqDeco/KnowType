@@ -7,7 +7,6 @@ enum InputTurnSequenceViolationCode: String, Sendable, Equatable {
     case lifecycleResetBeforeHide = "lifecycle_reset_before_hide"
     case lifecycleClearAfterReset = "lifecycle_clear_after_reset"
     case lifecycleInsertAfterReset = "lifecycle_insert_after_reset"
-    case lifecyclePublishEndedBeforeFinishWriter = "lifecycle_publish_ended_before_finish_writer"
     case nativeSyncBeforeInsert = "native_sync_before_insert"
     case nativePublishBeforeSync = "native_publish_before_sync"
     case directPassthroughClearsMarkedText = "direct_passthrough_clears_marked_text"
@@ -94,13 +93,6 @@ struct InputTurnSequenceValidator: Sendable {
         if let lifecycleInsertIndex = sequence.effects.firstIndex(where: { $0.isCommittedTextInsert }),
            lifecycleInsertIndex > resetIndex {
             violations.append(violation(.lifecycleInsertAfterReset, sequence: sequence, index: lifecycleInsertIndex))
-        }
-        if let publishEndedIndex = sequence.effects.firstIndex(where: { $0.isCompositionEndedPublication }),
-           let finishWriterIndex = sequence.effects.firstIndex(where: { $0.isWriterLifecycleFinish }),
-           publishEndedIndex < finishWriterIndex {
-            violations.append(
-                violation(.lifecyclePublishEndedBeforeFinishWriter, sequence: sequence, index: publishEndedIndex)
-            )
         }
     }
 
@@ -190,8 +182,6 @@ extension InputTurnEffect {
             return "invalidateSuggestion"
         case .finishWriterLifecycle:
             return "finishWriterLifecycle"
-        case .publishCompositionEnded:
-            return "publishCompositionEnded"
         case .cancelAIFeedback:
             return "cancelAIFeedback"
         case .insertDirectPassthroughText:
@@ -237,11 +227,6 @@ extension InputTurnEffect {
 
     fileprivate var isWriterLifecycleFinish: Bool {
         if case .finishWriterLifecycle = self { return true }
-        return false
-    }
-
-    fileprivate var isCompositionEndedPublication: Bool {
-        if case .publishCompositionEnded = self { return true }
         return false
     }
 

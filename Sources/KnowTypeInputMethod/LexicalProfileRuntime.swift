@@ -304,7 +304,21 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                     preReadURL = cachedParse?.schemaID == activeContext.schemaID ? cachedParse?.fileURL : nil
                 }
 
-                if cacheMatchesLocatedURL,
+                let shouldSkipCacheForSync: Bool
+                if let syncScheduler = rimeMaintenanceService as? any RimeUserDBTextSnapshotSyncScheduling {
+                    shouldSkipCacheForSync = await syncScheduler.shouldSyncUserDBTextSnapshot(
+                        schemaID: activeContext.schemaID,
+                        locatedURL: preReadURL
+                    )
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                } else {
+                    shouldSkipCacheForSync = false
+                }
+
+                if !shouldSkipCacheForSync,
+                   cacheMatchesLocatedURL,
                    let cached = cachedParse,
                    cached.schemaID == activeContext.schemaID,
                    let cachedStamp = cached.fileStamp,
@@ -344,7 +358,11 @@ final class LexicalProfileRuntime: @unchecked Sendable {
                     snapshotURL = snapshot.fileURL
                     snapshotModifiedAt = snapshot.modifiedAt
                     let verifiedStamp: UserDBFileStamp?
-                    if let preReadURL,
+                    if shouldSkipCacheForSync {
+                        verifiedStamp = (postReadStamp != nil && postReadStamp == postParseStamp)
+                            ? postParseStamp
+                            : nil
+                    } else if let preReadURL,
                        preReadURL.standardizedFileURL == snapshotURL.standardizedFileURL {
                         verifiedStamp = (preReadStamp != nil
                             && preReadStamp == postReadStamp

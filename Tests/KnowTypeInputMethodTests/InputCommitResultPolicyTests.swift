@@ -74,7 +74,7 @@ final class InputCommitResultPolicyTests: XCTestCase {
         )
     }
 
-    func testAIShortcutPolicyLeavesOtherOptionNumbersForLegacyContinuations() {
+    func testAIShortcutPolicyReturnsNilForNonFirstOptionNumbers() {
         XCTAssertNil(InputCommitResultPolicy.aiShortcutResult(for: .optionNumber(2), aiRecommendationState: readyAI))
     }
 
@@ -83,11 +83,6 @@ final class InputCommitResultPolicyTests: XCTestCase {
             prefixCandidates: [
                 CorrectionCandidate(text: "我觉得这个方案", source: "rime:0", confidence: 0.95, correctionLevel: .contextual),
                 CorrectionCandidate(text: "我觉得这个方法", source: "rime:1", confidence: 0.85, correctionLevel: .contextual)
-            ],
-            lockedPrefix: LockedPrefix(text: "我觉得这个方案", rawInput: "wojuedezhegefangan", candidateID: "rime:0"),
-            continuationCandidates: [
-                ContinuationCandidate(text: "还有进一步优化空间", lengthLevel: .medium, confidence: 0.9, provider: "test"),
-                ContinuationCandidate(text: "在落地成本上可能偏高", lengthLevel: .medium, confidence: 0.8, provider: "test")
             ],
             latencyMs: 5
         )
@@ -99,12 +94,11 @@ final class InputCommitResultPolicyTests: XCTestCase {
             suggestionRawInput: "wojuedezhegefangan",
             selectedCandidate: .prefixCandidate(index: 1)
         )
-        let selectedContinuation = InputSessionCommitPolicy.result(
+        let defaultSpace = InputSessionCommitPolicy.result(
             for: .space,
             rawInput: "wojuedezhegefangan",
             suggestion: suggestion,
-            suggestionRawInput: "wojuedezhegefangan",
-            selectedCandidate: .continuationCandidate(index: 1)
+            suggestionRawInput: "wojuedezhegefangan"
         )
         let staleResult = InputSessionCommitPolicy.result(
             for: .space,
@@ -114,7 +108,7 @@ final class InputCommitResultPolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(selectedPrefix, .commit("我觉得这个方法"))
-        XCTAssertEqual(selectedContinuation, .commit("我觉得这个方案在落地成本上可能偏高"))
+        XCTAssertEqual(defaultSpace, .commit("我觉得这个方案"))
         XCTAssertEqual(staleResult, .noAction)
 
         XCTAssertEqual(
@@ -145,14 +139,12 @@ final class InputCommitResultPolicyTests: XCTestCase {
         )
     }
 
-    func testOptionNumberOnNonFirstPrefixDoesNotCommitPrefixWithoutContinuations() {
+    func testOptionNumberOnNonFirstPrefixReturnsNoAction() {
         let suggestion = SuggestionResponse(
             prefixCandidates: [
                 CorrectionCandidate(text: "你好", source: "rime:0", confidence: 0.95, correctionLevel: .contextual),
                 CorrectionCandidate(text: "拟好", source: "rime:1", confidence: 0.85, correctionLevel: .contextual)
             ],
-            lockedPrefix: LockedPrefix(text: "你好", rawInput: "nihao", candidateID: "rime:0"),
-            continuationCandidates: [],
             latencyMs: 5
         )
 
