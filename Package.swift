@@ -36,7 +36,11 @@ let package = Package(
         .target(
             name: "KnowTypeAI",
             dependencies: ["KnowTypeCore", "KnowTypeProviders"],
-            path: "Sources/KnowTypeAI"
+            path: "Sources/KnowTypeAI",
+            linkerSettings: [
+                .linkedFramework("ApplicationServices", .when(platforms: [.macOS])),
+                .linkedFramework("Security", .when(platforms: [.macOS]))
+            ]
         ),
         .target(
             name: "KnowTypeRimeBridge",

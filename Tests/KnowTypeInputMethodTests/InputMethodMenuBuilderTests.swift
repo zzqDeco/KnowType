@@ -156,5 +156,84 @@ final class InputMethodMenuBuilderTests: XCTestCase {
         XCTAssertEqual(NSStringFromSelector(try XCTUnwrap(closeItem.action)), "performClose:")
         XCTAssertNil(closeItem.target)
     }
+
+    func testPreferencesWindowPostsWindowDidShowNotificationOnShowAndReopen() throws {
+        final class Counter: @unchecked Sendable {
+            var count = 0
+        }
+        let center = NotificationCenter()
+        let controller = KnowTypePreferencesWindowController(
+            rootView: makeInMemorySettingsRootView(),
+            notificationCenter: center
+        )
+        let counter = Counter()
+        let token = center.addObserver(
+            forName: KnowTypeSettingsNotifications.windowDidShow,
+            object: controller.window,
+            queue: nil
+        ) { _ in
+            counter.count += 1
+        }
+        defer { center.removeObserver(token) }
+
+        controller.showWindow(nil)
+        controller.showWindow(nil)
+
+        XCTAssertEqual(counter.count, 2)
+        controller.close()
+    }
+
+    func testSavingSettingsImmediatelySyncsInputModeAndRuntimePreferencesToCoordinator() throws {
+        let center = NotificationCenter()
+        let suiteName = "KnowTypeLiveSyncTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let inputModeStore = UserDefaultsInputModePreferenceStore(defaults: defaults)
+        let runtimeStore = UserDefaultsInputMethodRuntimePreferenceStore(defaults: defaults)
+        let inputModeViewModel = InputModePreferencesViewModel(store: inputModeStore, notificationCenter: center)
+        let runtimeViewModel = RuntimePreferencesViewModel(store: runtimeStore, notificationCenter: center)
+
+        let client = FakeInputControllerClient()
+        let host = FakeInputControllerHost()
+        host.currentClientValue = client
+        let coordinator = InputControllerCoordinator(
+            provider: nil,
+            inputModePreferenceStore: inputModeStore,
+            runtimePreferenceStore: runtimeStore,
+            initialAppBundleID: client.bundleIdentifier,
+            conversionEngine: FixtureNativeConversionEngine(),
+            host: host,
+            anchorResolver: CandidateAnchorResolver(
+                screenProvider: FixedInputControllerScreenProvider(),
+                accessibilityProvider: NoopAccessibilityAnchorProvider(),
+                traceEnabled: false
+            ),
+            enablesAsyncSuggestionRefresh: false,
+            notificationCenter: center
+        )
+
+        XCTAssertEqual(coordinator.currentInputModeState().symbolWidth, .halfWidth)
+
+        // Changing global symbol width in Settings immediately updates coordinator & menu bar without any keystroke or 1s delay.
+        inputModeViewModel.setGlobalSymbolWidth(.fullWidth)
+        XCTAssertEqual(coordinator.currentInputModeState().symbolWidth, .fullWidth)
+
+        let menu = KnowTypeInputMethodMenuBuilder.makeMenu(
+            target: NSObject(),
+            runtimePreferences: runtimeStore.loadPreferences(),
+            inputModeState: coordinator.currentInputModeState()
+        )
+        XCTAssertEqual(menu.items[1].title, "中文输入 · 中文标点 · 全角")
+
+        // Changing runtime preference (cloud continuation) also propagates immediately to menu & coordinator.
+        runtimeViewModel.setCloudContinuationEnabled(false)
+        let updatedMenu = KnowTypeInputMethodMenuBuilder.makeMenu(
+            target: NSObject(),
+            runtimePreferences: runtimeStore.loadPreferences(),
+            inputModeState: coordinator.currentInputModeState()
+        )
+        XCTAssertEqual(updatedMenu.items[0].state, .off)
+    }
 }
 #endif

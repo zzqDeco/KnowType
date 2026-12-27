@@ -55,6 +55,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private let latencyTracer = InputLatencyTracer()
     private var lastInputModePreferenceReload = Date.distantPast
     private var lastRuntimePreferenceReload = Date.distantPast
+    private let preferenceNotificationCenter: NotificationCenter
+    private var preferenceNotificationTokens: [NSObjectProtocol] = []
     private let startupDebugStartedAt: Date
 
     private var compositionState: InputCompositionStateSnapshot {
@@ -96,7 +98,8 @@ final class InputControllerCoordinator: @unchecked Sendable {
         inputClientWriter: InputClientWriteCoordinator = InputClientWriteCoordinator(),
         host: InputControllerHost,
         anchorResolver: CandidateAnchorResolver,
-        enablesAsyncSuggestionRefresh: Bool = true
+        enablesAsyncSuggestionRefresh: Bool = true,
+        notificationCenter: NotificationCenter = .default
     ) {
         let startupDebugStartedAt = Date()
         let inputModePreferences = inputModePreferenceStore.loadPreferences()
@@ -165,10 +168,42 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
         self.anchorResolver = anchorResolver
         self.enablesAsyncSuggestionRefresh = enablesAsyncSuggestionRefresh
+        self.preferenceNotificationCenter = notificationCenter
         self.conversionEngine.synchronizeInputMode(self.inputModeSnapshot)
+
+        let inputModeToken = notificationCenter.addObserver(
+            forName: InputModePreferences.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                self?.reloadInputModePreferencesForExternalChange()
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.reloadInputModePreferencesForExternalChange()
+                }
+            }
+        }
+        let runtimeToken = notificationCenter.addObserver(
+            forName: InputMethodRuntimePreferences.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                self?.reloadRuntimePreferencesForExternalChange()
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.reloadRuntimePreferencesForExternalChange()
+                }
+            }
+        }
+        self.preferenceNotificationTokens = [inputModeToken, runtimeToken]
     }
 
     deinit {
+        for token in preferenceNotificationTokens {
+            preferenceNotificationCenter.removeObserver(token)
+        }
         aiRecommendationRuntime.cancelTasksSilently()
         lexicalCommitRuntime.cancelRefresh()
         taskSupervisor.cancelAll()
@@ -500,6 +535,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
         taskSupervisor.cancelAll()
         resetPunctuationSessionContext()
         _ = finishCompositionLifecycle(reason: .close, client: client, commitPolicy: .none)
+    }
+
+    func reloadInputModePreferencesForExternalChange() {
+        lastInputModePreferenceReload = .distantPast
+        reloadInputModePreferencesIfNeeded()
     }
 
     func reloadRuntimePreferencesForExternalChange() {
@@ -2266,10 +2306,11 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return
         }
         loadedGlobalSymbolWidth = globalSymbolWidth
+        let previousGeneration = inputModeSnapshot.generation
         let transition = inputModeStateRuntime.synchronizeConfiguredSymbolWidth(globalSymbolWidth)
         inputModeSnapshot = transition.current
         conversionEngine.synchronizeInputMode(inputModeSnapshot)
-        guard transition.didChange else {
+        guard transition.didChange || transition.current.generation != previousGeneration else {
             return
         }
         resetPunctuationSessionContext()

@@ -149,11 +149,3 @@ final class RetryableDefaultProviderProfileStore: ProviderProfileStore, @uncheck
         try resolveStore().deleteSecretIfUnreferenced(secretName, from: secretStore)
     }
 }
-
-struct FailingProviderProfileStoreError: Error, CustomStringConvertible, LocalizedError {
-    let description: String
-
-    var errorDescription: String? {
-        description
-    }
-}

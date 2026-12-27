@@ -10,6 +10,8 @@ public final class KnowTypePreferencesWindowController: NSWindowController {
     @MainActor
     private static var sharedInstance: KnowTypePreferencesWindowController?
 
+    private let notificationCenter: NotificationCenter
+
     @MainActor
     public static var shared: KnowTypePreferencesWindowController {
         shared { KnowTypePreferencesWindowController() }
@@ -33,18 +35,28 @@ public final class KnowTypePreferencesWindowController: NSWindowController {
     }
 
     public convenience init() {
-        self.init(window: Self.makeWindow())
+        self.init(window: Self.makeWindow(), notificationCenter: .default)
     }
 
-    convenience init(rootView: KnowTypeSettingsRootView) {
-        self.init(window: Self.makeWindow(rootView: rootView))
+    convenience init(
+        rootView: KnowTypeSettingsRootView,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.init(window: Self.makeWindow(rootView: rootView), notificationCenter: notificationCenter)
     }
 
     public override init(window: NSWindow?) {
+        self.notificationCenter = .default
+        super.init(window: window ?? Self.makeWindow())
+    }
+
+    init(window: NSWindow?, notificationCenter: NotificationCenter) {
+        self.notificationCenter = notificationCenter
         super.init(window: window ?? Self.makeWindow())
     }
 
     public required init?(coder: NSCoder) {
+        self.notificationCenter = .default
         super.init(coder: coder)
         window = Self.makeWindow()
     }
@@ -57,6 +69,10 @@ public final class KnowTypePreferencesWindowController: NSWindowController {
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
+        notificationCenter.post(
+            name: KnowTypeSettingsNotifications.windowDidShow,
+            object: window
+        )
     }
 
     private static func makeWindow(

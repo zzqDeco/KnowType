@@ -53,6 +53,9 @@ public struct InputMethodRuntimePreferences: Codable, Sendable, Equatable {
     }
 
     public static let standard = InputMethodRuntimePreferences()
+    public static let didChangeNotification = Notification.Name(
+        "com.knowtype.preferences.runtimeDidChange"
+    )
 
     public var effectiveCandidatePageSize: Int {
         switch candidateLayoutMode {

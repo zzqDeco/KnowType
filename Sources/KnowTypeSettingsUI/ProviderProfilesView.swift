@@ -5,8 +5,10 @@ public struct ProviderProfilesView: View {
     @ObservedObject private var inputModeViewModel: InputModePreferencesViewModel
     @ObservedObject private var runtimePreferencesViewModel: RuntimePreferencesViewModel
     @StateObject private var diagnosticsViewModel = InstallationDiagnosticsViewModel()
+    @StateObject private var aiMaintenanceViewModel = AIMaintenanceViewModel()
     @State private var selectedSection: SettingsSection = .overview
     @State private var searchText = ""
+    private let notificationCenter: NotificationCenter
 
     public init(
         viewModel: ProviderProfilesViewModel,
@@ -16,6 +18,19 @@ public struct ProviderProfilesView: View {
         self.viewModel = viewModel
         self.inputModeViewModel = inputModeViewModel
         self.runtimePreferencesViewModel = runtimePreferencesViewModel
+        self.notificationCenter = .default
+    }
+
+    init(
+        viewModel: ProviderProfilesViewModel,
+        inputModeViewModel: InputModePreferencesViewModel,
+        runtimePreferencesViewModel: RuntimePreferencesViewModel,
+        notificationCenter: NotificationCenter
+    ) {
+        self.viewModel = viewModel
+        self.inputModeViewModel = inputModeViewModel
+        self.runtimePreferencesViewModel = runtimePreferencesViewModel
+        self.notificationCenter = notificationCenter
     }
 
     public var body: some View {
@@ -25,8 +40,18 @@ public struct ProviderProfilesView: View {
             settingsDetail(for: selectedSection)
         }
         .onAppear {
+            let diagnostics = diagnosticsViewModel
+            aiMaintenanceViewModel.onDiagnosticsShouldRefresh = { [weak diagnostics] in
+                await diagnostics?.refresh()
+            }
             runtimePreferencesViewModel.reload()
             inputModeViewModel.reload()
+        }
+        .onReceive(notificationCenter.publisher(for: KnowTypeSettingsNotifications.windowDidShow)) { _ in
+            runtimePreferencesViewModel.reload()
+            inputModeViewModel.reload()
+            diagnosticsViewModel.triggerRefresh()
+            _ = viewModel.reloadProfilesOnWindowReopen()
         }
     }
 
@@ -47,14 +72,21 @@ public struct ProviderProfilesView: View {
             )
         case .input:
             InputExperienceSettingsView(
-                inputModeViewModel: inputModeViewModel
+                inputModeViewModel: inputModeViewModel,
+                diagnosticsViewModel: diagnosticsViewModel
             )
         case .candidates:
             CandidateSettingsView(viewModel: runtimePreferencesViewModel)
         case .privacy:
-            PrivacySettingsView(runtimePreferencesViewModel: runtimePreferencesViewModel)
+            PrivacySettingsView(
+                runtimePreferencesViewModel: runtimePreferencesViewModel,
+                aiMaintenanceViewModel: aiMaintenanceViewModel
+            )
         case .advanced:
-            AdvancedDiagnosticsSettingsView(diagnosticsViewModel: diagnosticsViewModel)
+            AdvancedDiagnosticsSettingsView(
+                diagnosticsViewModel: diagnosticsViewModel,
+                aiMaintenanceViewModel: aiMaintenanceViewModel
+            )
         }
     }
 }

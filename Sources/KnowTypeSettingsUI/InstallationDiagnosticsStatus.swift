@@ -78,8 +78,22 @@ enum InstallationBundleStatus: Equatable, Sendable {
     case missing
 }
 
+enum SettingsSigningTrustTone: Equatable, Sendable {
+    case verified
+    case info
+    case warning
+    case error
+}
+
 struct InstallationDiagnosticsStatus: Equatable, Sendable {
+    var snapshot: InstallationDiagnosticsSnapshot
     var bundleStatus: InstallationBundleStatus
+    var bundleExists: Bool
+    var codeSigning: InstallationDiagnosticsSnapshot.CodeSigningSection
+    var signingTrustSummary: String
+    var signingTrustTone: SettingsSigningTrustTone
+    var accessibilityTrusted: Bool
+    var duplicateBundlePaths: [String]
     var failures: [String]
     var warnings: [String]
     var installRows: [SettingsKeyValuePresentation]
@@ -95,13 +109,21 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         applicationSupportURL: URL? = nil,
         homeDirectoryURL: URL? = nil,
         inputMethodBundleURL: URL? = nil,
+        runningBundleURL: URL? = InstallationDiagnosticsSnapshot.defaultRunningBundleURL(),
+        systemInputMethodsURL: URL? = nil,
+        codeSigningInspector: any BundleCodeSigningInspecting = SecurityBundleCodeSigningInspector(),
+        accessibilityTrusted: Bool? = nil,
         runtimePreferences: InputMethodRuntimePreferences = UserDefaultsInputMethodRuntimePreferenceStore.defaultStore().loadPreferences()
     ) {
         let snapshot = InstallationDiagnosticsSnapshot.collect(
             fileManager: fileManager,
             homeDirectoryURL: homeDirectoryURL,
             applicationSupportURL: applicationSupportURL,
-            inputMethodBundleURL: inputMethodBundleURL
+            inputMethodBundleURL: inputMethodBundleURL,
+            runningBundleURL: runningBundleURL,
+            systemInputMethodsURL: systemInputMethodsURL,
+            codeSigningInspector: codeSigningInspector,
+            accessibilityTrusted: accessibilityTrusted
         )
         self.init(snapshot: snapshot, runtimePreferences: runtimePreferences)
     }
@@ -110,6 +132,16 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         snapshot: InstallationDiagnosticsSnapshot,
         runtimePreferences: InputMethodRuntimePreferences
     ) {
+        self.snapshot = snapshot
+        self.bundleExists = snapshot.bundle.exists
+        self.codeSigning = snapshot.codeSigning
+        self.accessibilityTrusted = snapshot.accessibilityTrusted
+        self.duplicateBundlePaths = snapshot.bundle.duplicateBundlePaths
+
+        let signingDisplay = Self.signingTrustDisplay(snapshot.codeSigning)
+        self.signingTrustSummary = signingDisplay.text
+        self.signingTrustTone = signingDisplay.tone
+
         if snapshot.bundle.exists,
            snapshot.bundle.executableExists,
            snapshot.failures.isEmpty,
@@ -118,26 +150,51 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         } else {
             bundleStatus = .missing
         }
-        failures = snapshot.failures
-        warnings = snapshot.warnings
+        failures = snapshot.failures.map(Self.localizedFailureMessage(for:))
+        warnings = snapshot.warnings.map(Self.localizedWarningMessage(for:))
 
         let installState = snapshot.install.state
-        installRows = [
+        var resolvedInstallRows = [
             Self.row("settings.diagnostics.install.version", snapshot.bundle.versionBuild ?? Self.missing()),
+            Self.row("settings.diagnostics.install.signing", signingDisplay.text)
+        ]
+        if let teamIdentifier = snapshot.codeSigning.teamIdentifier, !teamIdentifier.isEmpty {
+            resolvedInstallRows.append(
+                Self.row("settings.diagnostics.install.teamIdentifier", teamIdentifier)
+            )
+        }
+        resolvedInstallRows.append(contentsOf: [
             Self.row("settings.diagnostics.install.source", Self.installSourceDisplay(installState?.source)),
             Self.row("settings.diagnostics.install.commit", installState?.gitCommit ?? Self.missing()),
             Self.row("settings.diagnostics.install.tag", installState?.gitTag ?? Self.missing()),
             Self.row("settings.diagnostics.install.manifest", installState?.releaseManifestDigest ?? Self.missing()),
             Self.row("settings.diagnostics.install.installedAt", installState?.installedAt ?? Self.missing()),
             Self.row("settings.diagnostics.install.path", snapshot.bundle.path)
-        ]
+        ])
+        if !snapshot.bundle.duplicateBundlePaths.isEmpty {
+            resolvedInstallRows.append(
+                Self.row(
+                    "settings.diagnostics.install.duplicatePaths",
+                    snapshot.bundle.duplicateBundlePaths.joined(separator: " / ")
+                )
+            )
+        }
+        installRows = resolvedInstallRows
 
         runtimeRows = [
             Self.row("settings.diagnostics.runtime.bundle", Self.exists(snapshot.bundle.exists)),
             Self.row("settings.diagnostics.runtime.executable", Self.exists(snapshot.bundle.executableExists)),
             Self.row("settings.diagnostics.runtime.rimeDylib", Self.exists(snapshot.rime.dylibExists)),
             Self.row("settings.diagnostics.runtime.rimeData", Self.exists(snapshot.rime.dataExists)),
-            Self.row("settings.diagnostics.runtime.rimeUserData", snapshot.rime.userDataPath)
+            Self.row("settings.diagnostics.runtime.rimeUserData", snapshot.rime.userDataPath),
+            Self.row(
+                "settings.diagnostics.runtime.accessibility",
+                SettingsLocalization.string(
+                    snapshot.accessibilityTrusted
+                        ? "settings.input.accessibility.trusted"
+                        : "settings.input.accessibility.notTrusted"
+                )
+            )
         ]
 
         aiRows = [
@@ -275,12 +332,97 @@ struct InstallationDiagnosticsStatus: Equatable, Sendable {
         SettingsLocalization.string("settings.diagnostics.status.unreadable")
     }
 
-    private static func installSourceDisplay(_ source: String?) -> String {
+    func formattedDiagnosticsJSON() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(snapshot)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func signingTrustDisplay(
+        _ codeSigning: InstallationDiagnosticsSnapshot.CodeSigningSection
+    ) -> (text: String, tone: SettingsSigningTrustTone) {
+        switch codeSigning.signatureKind {
+        case .invalid:
+            return (SettingsLocalization.string("settings.diagnostics.signing.invalid"), .error)
+        case .developerID:
+            guard codeSigning.isValid else {
+                return (SettingsLocalization.string("settings.diagnostics.signing.invalid"), .error)
+            }
+            if codeSigning.hardenedRuntime {
+                return (SettingsLocalization.string("settings.diagnostics.signing.developerID"), .verified)
+            }
+            return (SettingsLocalization.string("settings.diagnostics.signing.developerIDNoHardenedRuntime"), .warning)
+        case .appleDevelopment:
+            guard codeSigning.isValid else {
+                return (SettingsLocalization.string("settings.diagnostics.signing.invalid"), .error)
+            }
+            return (SettingsLocalization.string("settings.diagnostics.signing.appleDevelopment"), .info)
+        case .adHoc, .unsigned:
+            return (SettingsLocalization.string("settings.diagnostics.signing.unsignedOrAdHoc"), .warning)
+        }
+    }
+
+    static func localizedFailureMessage(for code: String) -> String {
+        let key: String
+        switch code {
+        case "bundle_missing":
+            key = "settings.diagnostics.failure.bundleMissing"
+        case "executable_missing":
+            key = "settings.diagnostics.failure.executableMissing"
+        case "info_plist_missing":
+            key = "settings.diagnostics.failure.infoPlistMissing"
+        case "info_plist_invalid":
+            key = "settings.diagnostics.failure.infoPlistInvalid"
+        case "bundle_identifier_mismatch":
+            key = "settings.diagnostics.failure.bundleIdentifierMismatch"
+        case "input_mode_missing":
+            key = "settings.diagnostics.failure.inputModeMissing"
+        case "rime_dylib_missing":
+            key = "settings.diagnostics.failure.rimeDylibMissing"
+        case "rime_data_missing":
+            key = "settings.diagnostics.failure.rimeDataMissing"
+        case "settings_ui_bundle_missing":
+            key = "settings.diagnostics.failure.settingsUIBundleMissing"
+        case "codesign_invalid":
+            key = "settings.diagnostics.failure.codesignInvalid"
+        default:
+            return code
+        }
+        return SettingsLocalization.string(key)
+    }
+
+    static func localizedWarningMessage(for code: String) -> String {
+        let key: String
+        switch code {
+        case "duplicate_input_method_bundles":
+            key = "settings.diagnostics.warning.duplicateInputMethodBundles"
+        case "install_state_missing":
+            key = "settings.diagnostics.warning.installStateMissing"
+        case "install_state_version_mismatch":
+            key = "settings.diagnostics.warning.installStateVersionMismatch"
+        case "provider_storage_legacy_diverged":
+            key = "settings.diagnostics.warning.providerStorageLegacyDiverged"
+        case "provider_storage_legacy_unmigrated":
+            key = "settings.diagnostics.warning.providerStorageLegacyUnmigrated"
+        case "accepted_learning_history_unreadable":
+            key = "settings.diagnostics.warning.acceptedLearningHistoryUnreadable"
+        case "accepted_feedback_history_unreadable":
+            key = "settings.diagnostics.warning.acceptedFeedbackHistoryUnreadable"
+        default:
+            return code
+        }
+        return SettingsLocalization.string(key)
+    }
+
+    static func installSourceDisplay(_ source: String?) -> String {
         guard let source, !source.isEmpty else {
             return Self.missing()
         }
         let key: String
         switch source {
+        case "pkg":
+            key = "settings.diagnostics.install.source.pkg"
         case "dmg-dev-preview":
             key = "settings.diagnostics.install.source.dmgDevPreview"
         case "release-zip":

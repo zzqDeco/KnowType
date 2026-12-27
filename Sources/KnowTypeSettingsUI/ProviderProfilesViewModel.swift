@@ -70,7 +70,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
         } catch {
             resolvedFile = ProviderProfilesFile()
             resolvedProfiles = []
-            resolvedErrorMessage = error.localizedDescription
+            resolvedErrorMessage = ProviderUserFacingErrorFormatter.message(for: error)
         }
 
         let firstProfile = resolvedProfiles.first
@@ -109,6 +109,37 @@ public final class ProviderProfilesViewModel: ObservableObject {
 
     public var canDeleteSelectedProfile: Bool {
         selectedProfileID != nil
+    }
+
+    public var isEditingNewDraft: Bool {
+        !profiles.contains(where: { $0.id == draft.id })
+    }
+
+    public var hasUnsavedChanges: Bool {
+        guard let savedProfile = profiles.first(where: { $0.id == draft.id }) else {
+            return true
+        }
+        if !draftHeaderValidationErrors.isEmpty {
+            return true
+        }
+        var normalizedDraft = draft
+        normalizedDraft.apiKey = draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return normalizedDraft != ProviderProfileDraft(profile: savedProfile)
+    }
+
+    public var canSaveDraft: Bool {
+        guard !isPersistenceBlocked else {
+            return false
+        }
+        return isEditingNewDraft || hasUnsavedChanges
+    }
+
+    @discardableResult
+    public func reloadProfilesOnWindowReopen() -> Bool {
+        if isPersistenceBlocked || !hasUnsavedChanges {
+            return reloadProfiles()
+        }
+        return refreshProfilesReadOnlyPreservingDraft()
     }
 
     public func selectProfile(id: String) {
@@ -261,7 +292,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             if isRevisionConflict(error) {
                 refreshAfterRevisionConflict()
             } else {
-                lastErrorMessage = error.localizedDescription
+                lastErrorMessage = ProviderUserFacingErrorFormatter.message(for: error)
             }
             return false
         }
@@ -314,7 +345,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             if isRevisionConflict(error) {
                 refreshAfterRevisionConflict()
             } else {
-                lastErrorMessage = error.localizedDescription
+                lastErrorMessage = ProviderUserFacingErrorFormatter.message(for: error)
             }
             return false
         }
@@ -390,7 +421,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             if isRevisionConflict(error) {
                 refreshAfterRevisionConflict()
             } else {
-                lastErrorMessage = error.localizedDescription
+                lastErrorMessage = ProviderUserFacingErrorFormatter.message(for: error)
             }
             return false
         }
@@ -427,7 +458,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             resetConnectionStatus()
             return true
         } catch {
-            let message = error.localizedDescription
+            let message = ProviderUserFacingErrorFormatter.message(for: error)
             profiles = []
             selectedProfileID = nil
             lastErrorMessage = message
@@ -482,7 +513,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             resetConnectionStatus()
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            lastErrorMessage = ProviderUserFacingErrorFormatter.message(for: error)
             return false
         }
     }
@@ -500,7 +531,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
         do {
             activatedProfile = try validatedCurrentServiceProfile(profile)
         } catch {
-            savedConnectionStatus = .failure(error.localizedDescription)
+            savedConnectionStatus = .failure(ProviderUserFacingErrorFormatter.message(for: error))
             throw error
         }
         let updatedProfiles = profiles.map { existing in
@@ -519,7 +550,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
                 refreshAfterRevisionConflict()
                 throw ProviderProfilesViewModelError.staleBaseline
             }
-            lastErrorMessage = error.localizedDescription
+            lastErrorMessage = ProviderUserFacingErrorFormatter.message(for: error)
             throw error
         }
         profiles = updatedFile.profiles
@@ -606,7 +637,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             if isRevisionConflict(error) {
                 refreshProfilesReadOnlyPreservingDraft()
             }
-            draftConnectionStatus = .failure(error.localizedDescription)
+            draftConnectionStatus = .failure(ProviderUserFacingErrorFormatter.message(for: error))
             return false
         }
     }
@@ -672,7 +703,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             if isRevisionConflict(error) {
                 refreshProfilesReadOnlyPreservingDraft()
             }
-            savedConnectionStatus = .failure(error.localizedDescription)
+            savedConnectionStatus = .failure(ProviderUserFacingErrorFormatter.message(for: error))
             return false
         }
     }
@@ -869,7 +900,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
             }
             return true
         } catch {
-            let message = error.localizedDescription
+            let message = ProviderUserFacingErrorFormatter.message(for: error)
             profiles = []
             selectedProfileID = nil
             lastErrorMessage = message
@@ -906,7 +937,7 @@ public final class ProviderProfilesViewModel: ObservableObject {
         } catch {
             return String(
                 format: SettingsLocalization.string("settings.provider.error.credentialCleanupFailed"),
-                error.localizedDescription
+                ProviderUserFacingErrorFormatter.message(for: error)
             )
         }
     }

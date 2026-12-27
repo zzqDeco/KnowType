@@ -1,11 +1,201 @@
 import Foundation
 import KnowTypeCore
 import KnowTypeProviders
+#if canImport(ApplicationServices)
+import ApplicationServices
+#endif
 #if canImport(CoreFoundation)
 import CoreFoundation
 #endif
+#if canImport(Security)
+import Security
+#endif
+
+public protocol BundleCodeSigningInspecting: Sendable {
+    func inspect(bundleURL: URL) -> InstallationDiagnosticsSnapshot.CodeSigningSection
+}
+
+public struct SecurityBundleCodeSigningInspector: BundleCodeSigningInspecting {
+    public init() {}
+
+    public func inspect(bundleURL: URL) -> InstallationDiagnosticsSnapshot.CodeSigningSection {
+        #if canImport(Security) && os(macOS)
+        let fileManager = FileManager.default
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: bundleURL.path, isDirectory: &isDir), isDir.boolValue else {
+            return .init(signatureKind: .unsigned, isValid: false)
+        }
+
+        let hasCodeSignatureDir = fileManager.fileExists(
+            atPath: bundleURL.appendingPathComponent("Contents/_CodeSignature", isDirectory: true).path
+        )
+
+        var staticCodeRef: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(bundleURL as CFURL, SecCSFlags(), &staticCodeRef)
+        guard createStatus == errSecSuccess, let staticCode = staticCodeRef else {
+            if createStatus == errSecCSUnsigned || !hasCodeSignatureDir {
+                return .init(signatureKind: .unsigned, isValid: false)
+            }
+            return .init(signatureKind: .invalid, isValid: false)
+        }
+
+        var infoRef: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)),
+            &infoRef
+        )
+        let info = infoRef as? [String: Any]
+        let hasSigningIdentifier = (info?[kSecCodeInfoIdentifier as String] as? String)?.isEmpty == false
+
+        var validityError: Unmanaged<CFError>?
+        let validityFlags = SecCSFlags(
+            rawValue: UInt32(kSecCSStrictValidate) | UInt32(kSecCSCheckNestedCode)
+        )
+        let validityStatus = SecStaticCodeCheckValidityWithErrors(
+            staticCode,
+            validityFlags,
+            nil,
+            &validityError
+        )
+        validityError?.release()
+
+        let flags = (info?[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        let hardenedRuntime = (flags & SecCodeSignatureFlags.runtime.rawValue) != 0
+        let teamIdentifier = Self.nonEmpty(info?[kSecCodeInfoTeamIdentifier as String] as? String)
+        let authority = Self.extractLeafAuthority(from: info)
+
+        if validityStatus != errSecSuccess,
+           !hasSigningIdentifier,
+           !hasCodeSignatureDir,
+           (validityStatus == errSecCSUnsigned
+            || validityStatus == errSecCSBadObjectFormat
+            || validityStatus == errSecCSBadBundleFormat
+            || validityStatus == errSecCSStaticCodeNotFound) {
+            return .init(
+                signatureKind: .unsigned,
+                teamIdentifier: nil,
+                authority: nil,
+                hardenedRuntime: false,
+                isValid: false
+            )
+        }
+
+        guard validityStatus == errSecSuccess else {
+            return .init(
+                signatureKind: .invalid,
+                teamIdentifier: teamIdentifier,
+                authority: authority,
+                hardenedRuntime: hardenedRuntime,
+                isValid: false
+            )
+        }
+
+        guard infoStatus == errSecSuccess, hasSigningIdentifier else {
+            return .init(
+                signatureKind: .unsigned,
+                teamIdentifier: nil,
+                authority: nil,
+                hardenedRuntime: false,
+                isValid: false
+            )
+        }
+
+        let signatureKind = Self.classifyValidSignature(flags: flags, authority: authority)
+        return .init(
+            signatureKind: signatureKind,
+            teamIdentifier: teamIdentifier,
+            authority: authority,
+            hardenedRuntime: hardenedRuntime,
+            isValid: true
+        )
+        #else
+        return .init(signatureKind: .unsigned, isValid: false)
+        #endif
+    }
+
+    static func classifyValidSignature(
+        flags: UInt32,
+        authority: String?
+    ) -> InstallationDiagnosticsSnapshot.SignatureKind {
+        #if canImport(Security) && os(macOS)
+        let adHocFlag = SecCodeSignatureFlags.adhoc.rawValue
+        #else
+        let adHocFlag: UInt32 = 0x0002
+        #endif
+        if (flags & adHocFlag) != 0 {
+            return .adHoc
+        }
+        if let authority, authority.hasPrefix("Developer ID Application:") {
+            return .developerID
+        }
+        if let authority, authority.hasPrefix("Apple Development:") {
+            return .appleDevelopment
+        }
+        return .adHoc
+    }
+
+    #if canImport(Security) && os(macOS)
+    private static func extractLeafAuthority(from info: [String: Any]?) -> String? {
+        guard let certificates = info?[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certificates.first else {
+            return nil
+        }
+        var commonName: CFString?
+        guard SecCertificateCopyCommonName(leaf, &commonName) == errSecSuccess,
+              let name = commonName as String?,
+              !name.isEmpty else {
+            return nil
+        }
+        return name
+    }
+    #endif
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+}
 
 public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
+    public static let expectedBundleIdentifier = "com.knowtype.inputmethod.KnowType"
+    public static let expectedInputModeIdentifier = "com.knowtype.inputmethod.KnowType.Hans"
+    public static let defaultSystemInputMethodsDirectoryURL = URL(
+        fileURLWithPath: "/Library/Input Methods",
+        isDirectory: true
+    )
+
+    public enum SignatureKind: String, Codable, Equatable, Sendable {
+        case developerID = "developer-id"
+        case appleDevelopment = "apple-development"
+        case adHoc = "ad-hoc"
+        case unsigned
+        case invalid
+    }
+
+    public struct CodeSigningSection: Codable, Equatable, Sendable {
+        public var signatureKind: SignatureKind
+        public var teamIdentifier: String?
+        public var authority: String?
+        public var hardenedRuntime: Bool
+        public var isValid: Bool
+
+        public init(
+            signatureKind: SignatureKind,
+            teamIdentifier: String? = nil,
+            authority: String? = nil,
+            hardenedRuntime: Bool = false,
+            isValid: Bool = false
+        ) {
+            self.signatureKind = signatureKind
+            self.teamIdentifier = teamIdentifier
+            self.authority = authority
+            self.hardenedRuntime = hardenedRuntime
+            self.isValid = isValid
+        }
+    }
     public struct InstallStateRecord: Codable, Equatable, Sendable {
         public var schemaVersion: Int?
         public var installedAt: String?
@@ -32,6 +222,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         public var bundleIdentifier: String?
         public var executableExists: Bool
         public var plistError: String?
+        public var hasVisibleInputMode: Bool
+        public var duplicateBundlePaths: [String]
 
         public var versionBuild: String? {
             let resolvedVersion = version?.isEmpty == false ? version : nil
@@ -127,6 +319,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var install: InstallSection
     public var bundle: BundleSection
+    public var codeSigning: CodeSigningSection
+    public var accessibilityTrusted: Bool
     public var rime: RimeSection
     public var ai: ProviderProfilesSection
     public var userData: UserDataSection
@@ -136,6 +330,21 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
 
     private static let maximumMetadataFileByteCount = 256 * 1_024
 
+    public static func defaultRunningBundleURL() -> URL? {
+        guard Bundle.main.bundleIdentifier == expectedBundleIdentifier else {
+            return nil
+        }
+        return Bundle.main.bundleURL
+    }
+
+    public static func defaultAccessibilityTrusted() -> Bool {
+        #if canImport(ApplicationServices) && os(macOS)
+        return AXIsProcessTrusted()
+        #else
+        return false
+        #endif
+    }
+
     public static func collect(
         fileManager: FileManager = .default,
         homeDirectoryURL: URL? = nil,
@@ -143,7 +352,11 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         inputMethodBundleURL: URL? = nil,
         installStateURL: URL? = nil,
         backupRootURL: URL? = nil,
-        rimeUserDataURL: URL? = nil
+        rimeUserDataURL: URL? = nil,
+        runningBundleURL: URL? = InstallationDiagnosticsSnapshot.defaultRunningBundleURL(),
+        systemInputMethodsURL: URL? = nil,
+        codeSigningInspector: any BundleCodeSigningInspecting = SecurityBundleCodeSigningInspector(),
+        accessibilityTrusted: Bool? = nil
     ) -> InstallationDiagnosticsSnapshot {
         let homeURL = homeDirectoryURL ?? fileManager.homeDirectoryForCurrentUser
         let supportURL: URL
@@ -155,8 +368,34 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         } else {
             supportURL = KnowTypeApplicationSupport.directoryURL(fileManager: fileManager, create: false)
         }
-        let bundleURL = inputMethodBundleURL ?? homeURL
+        let resolvedSystemInputMethodsURL = systemInputMethodsURL ?? defaultSystemInputMethodsDirectoryURL
+        let systemBundleURL = resolvedSystemInputMethodsURL
+            .appendingPathComponent("KnowType.app", isDirectory: true)
+        let userBundleURL = homeURL
             .appendingPathComponent("Library/Input Methods/KnowType.app", isDirectory: true)
+
+        let systemBundleExists = isDirectory(at: systemBundleURL, fileManager: fileManager)
+        let userBundleExists = isDirectory(at: userBundleURL, fileManager: fileManager)
+        let duplicateBundlePaths: [String]
+        if systemBundleExists,
+           userBundleExists,
+           systemBundleURL.standardizedFileURL.path != userBundleURL.standardizedFileURL.path {
+            duplicateBundlePaths = [systemBundleURL.path, userBundleURL.path]
+        } else {
+            duplicateBundlePaths = []
+        }
+
+        let bundleURL: URL
+        if let inputMethodBundleURL {
+            bundleURL = inputMethodBundleURL
+        } else if let runningBundleURL {
+            bundleURL = runningBundleURL
+        } else if systemBundleExists {
+            bundleURL = systemBundleURL
+        } else {
+            bundleURL = userBundleURL
+        }
+
         let resolvedInstallStateURL = installStateURL ?? supportURL
             .appendingPathComponent("install-state.json", isDirectory: false)
         let resolvedBackupRootURL = backupRootURL ?? supportURL
@@ -164,7 +403,15 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         let resolvedRimeUserDataURL = rimeUserDataURL ?? supportURL
             .appendingPathComponent("Rime", isDirectory: true)
 
-        let bundle = collectBundle(at: bundleURL, fileManager: fileManager)
+        let bundle = collectBundle(
+            at: bundleURL,
+            duplicateBundlePaths: duplicateBundlePaths,
+            fileManager: fileManager
+        )
+        let codeSigning = bundle.exists
+            ? codeSigningInspector.inspect(bundleURL: bundleURL)
+            : CodeSigningSection(signatureKind: .unsigned, isValid: false)
+        let resolvedAccessibilityTrusted = accessibilityTrusted ?? defaultAccessibilityTrusted()
         let installState = loadInstallState(at: resolvedInstallStateURL)
         let providerProfiles = collectProviderProfiles(supportURL: supportURL, fileManager: fileManager)
         let backups = collectBackups(rootURL: resolvedBackupRootURL, fileManager: fileManager)
@@ -204,6 +451,13 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             failures.append("info_plist_missing")
         } else if bundle.plistError != nil {
             failures.append("info_plist_invalid")
+        } else {
+            if bundle.bundleIdentifier != expectedBundleIdentifier {
+                failures.append("bundle_identifier_mismatch")
+            }
+            if !bundle.hasVisibleInputMode {
+                failures.append("input_mode_missing")
+            }
         }
         if !rime.dylibExists {
             failures.append("rime_dylib_missing")
@@ -218,8 +472,27 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         if !isDirectory(at: settingsUIBundleURL, fileManager: fileManager) {
             failures.append("settings_ui_bundle_missing")
         }
+        if codeSigning.signatureKind == .invalid {
+            failures.append("codesign_invalid")
+        }
+
+        if !duplicateBundlePaths.isEmpty {
+            warnings.append("duplicate_input_method_bundles")
+        }
+
+        let normalizedBundlePath = bundleURL.standardizedFileURL.path
+        let isSystemInstallBundle = bundle.exists && (
+            normalizedBundlePath == systemBundleURL.standardizedFileURL.path
+                || normalizedBundlePath == defaultSystemInputMethodsDirectoryURL
+                    .appendingPathComponent("KnowType.app", isDirectory: true)
+                    .standardizedFileURL
+                    .path
+        )
+        let isDeveloperIDBundle = codeSigning.signatureKind == .developerID
         if installState == nil {
-            warnings.append("install_state_missing")
+            if !isSystemInstallBundle && !isDeveloperIDBundle {
+                warnings.append("install_state_missing")
+            }
         } else if let bundleVersion = bundle.version,
                   let stateVersion = installState?.version,
                   !bundleVersion.isEmpty,
@@ -227,6 +500,16 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
                   bundleVersion != stateVersion {
             warnings.append("install_state_version_mismatch")
         }
+
+        switch providerProfiles.storageState {
+        case .legacyDiverged:
+            warnings.append("provider_storage_legacy_diverged")
+        case .legacyUnmigrated:
+            warnings.append("provider_storage_legacy_unmigrated")
+        case .canonical, .missing:
+            break
+        }
+
         if acceptedLearning.history.readError != nil {
             warnings.append("accepted_learning_history_unreadable")
         }
@@ -255,6 +538,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
                 state: installState
             ),
             bundle: bundle,
+            codeSigning: codeSigning,
+            accessibilityTrusted: resolvedAccessibilityTrusted,
             rime: rime,
             ai: providerProfiles,
             userData: userData,
@@ -277,6 +562,13 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         }
 
         return [
+            summaryLine("bundle.path", bundle.path),
+            summaryLine("bundle.duplicateCount", "\(bundle.duplicateBundlePaths.count)"),
+            summaryLine("codeSigning.signatureKind", codeSigning.signatureKind.rawValue),
+            summaryLine("codeSigning.isValid", codeSigning.isValid ? "yes" : "no"),
+            summaryLine("codeSigning.hardenedRuntime", codeSigning.hardenedRuntime ? "yes" : "no"),
+            summaryLine("codeSigning.teamIdentifier", codeSigning.teamIdentifier ?? ""),
+            summaryLine("accessibility.trusted", accessibilityTrusted ? "yes" : "no"),
             summaryLine("provider.storageState", ai.storageState.rawValue),
             summaryLine("provider.path", ai.path),
             summaryLine("provider.exists", ai.exists ? "yes" : "no"),
@@ -315,13 +607,18 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
 
     // MARK: - Collection Helpers
 
-    private static func collectBundle(at bundleURL: URL, fileManager: FileManager) -> BundleSection {
+    private static func collectBundle(
+        at bundleURL: URL,
+        duplicateBundlePaths: [String],
+        fileManager: FileManager
+    ) -> BundleSection {
         let infoURL = bundleURL.appendingPathComponent("Contents/Info.plist", isDirectory: false)
         let executableURL = bundleURL.appendingPathComponent("Contents/MacOS/KnowTypeInputMethodApp", isDirectory: false)
         var version: String?
         var build: String?
         var bundleIdentifier: String?
         var plistError: String?
+        var hasVisibleInputMode = false
 
         if isRegularFile(at: infoURL, fileManager: fileManager) {
             do {
@@ -331,6 +628,11 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
                     version = plist["CFBundleShortVersionString"] as? String
                     build = plist["CFBundleVersion"] as? String
                     bundleIdentifier = plist["CFBundleIdentifier"] as? String
+                    if let componentDict = plist["ComponentInputModeDict"] as? [String: Any],
+                       let modeList = componentDict["tsInputModeListKey"] as? [String: Any],
+                       modeList[expectedInputModeIdentifier] is [String: Any] {
+                        hasVisibleInputMode = true
+                    }
                 } else {
                     plistError = "NonDictionaryRoot"
                 }
@@ -347,7 +649,9 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             bundleIdentifier: bundleIdentifier,
             executableExists: isRegularFile(at: executableURL, fileManager: fileManager)
                 && fileManager.isExecutableFile(atPath: executableURL.path),
-            plistError: plistError
+            plistError: plistError,
+            hasVisibleInputMode: hasVisibleInputMode,
+            duplicateBundlePaths: duplicateBundlePaths
         )
     }
 

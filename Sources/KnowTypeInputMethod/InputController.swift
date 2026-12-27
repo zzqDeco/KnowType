@@ -29,11 +29,22 @@ enum InputMethodLexicalProfileRuntime {
 }
 
 private enum InputMethodInputModeRuntime {
-    static let shared = ProcessInputModeStateRuntime(
-        initialSymbolWidth: UserDefaultsInputModePreferenceStore.defaultStore()
-            .loadPreferences()
-            .globalSymbolWidth
-    )
+    private static let preferenceStore = UserDefaultsInputModePreferenceStore.defaultStore()
+    static let shared: ProcessInputModeStateRuntime = {
+        let runtime = ProcessInputModeStateRuntime(
+            initialSymbolWidth: preferenceStore.loadPreferences().globalSymbolWidth
+        )
+        _ = NotificationCenter.default.addObserver(
+            forName: InputModePreferences.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            _ = runtime.synchronizeConfiguredSymbolWidth(
+                preferenceStore.loadPreferences().globalSymbolWidth
+            )
+        }
+        return runtime
+    }()
 }
 
 private enum InputMethodAIRuntime {
@@ -206,6 +217,10 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         do {
             let preferences = try KnowTypeInputMethodMenuBuilder.toggleAIContinuation(in: runtimePreferenceStore)
             coordinator.reloadRuntimePreferencesForExternalChange()
+            NotificationCenter.default.post(
+                name: InputMethodRuntimePreferences.didChangeNotification,
+                object: nil
+            )
             inputControllerLogger.notice("AI continuation menu toggle enabled=\(preferences.cloudContinuationEnabled, privacy: .public)")
         } catch {
             inputControllerLogger.error("AI continuation menu toggle failed: \(error.localizedDescription, privacy: .public)")

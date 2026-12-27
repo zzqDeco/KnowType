@@ -60,6 +60,7 @@ struct KnowTypeDiagnosticsTool {
         }
 
         var bundlePath: String?
+        var systemInputMethodsPath: String?
         var installStatePath: String?
         var backupRootPath: String?
         var appSupportPath: String?
@@ -83,6 +84,9 @@ struct KnowTypeDiagnosticsTool {
                 index += 1
             case "--bundle-path":
                 bundlePath = try nextValue(after: index, in: values, flag: arg)
+                index += 2
+            case "--system-input-methods-dir":
+                systemInputMethodsPath = try nextValue(after: index, in: values, flag: arg)
                 index += 2
             case "--install-state-path":
                 installStatePath = try nextValue(after: index, in: values, flag: arg)
@@ -112,6 +116,8 @@ struct KnowTypeDiagnosticsTool {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedAppSupport = appSupportPath
             ?? (envAppSupport?.isEmpty == false ? envAppSupport : nil)
+        let resolvedSystemInputMethods = systemInputMethodsPath
+            ?? env["KNOWTYPE_SYSTEM_INPUT_METHODS_DIR"].flatMap { $0.isEmpty ? nil : $0 }
         let resolvedInstallState = installStatePath
             ?? env["KNOWTYPE_INSTALL_STATE_PATH"].flatMap { $0.isEmpty ? nil : $0 }
         let resolvedBackupRoot = backupRootPath
@@ -128,7 +134,8 @@ struct KnowTypeDiagnosticsTool {
             inputMethodBundleURL: bundlePath.map { URL(fileURLWithPath: $0, isDirectory: true) },
             installStateURL: resolvedInstallState.map { URL(fileURLWithPath: $0, isDirectory: false) },
             backupRootURL: resolvedBackupRoot.map { URL(fileURLWithPath: $0, isDirectory: true) },
-            rimeUserDataURL: resolvedRimeUserData.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            rimeUserDataURL: resolvedRimeUserData.map { URL(fileURLWithPath: $0, isDirectory: true) },
+            systemInputMethodsURL: resolvedSystemInputMethods.map { URL(fileURLWithPath: $0, isDirectory: true) }
         )
 
         if shellSummary {
@@ -174,6 +181,8 @@ struct KnowTypeDiagnosticsTool {
               --shell-summary              Print key=value summary lines for shell scripts.
               --strict                     Exit non-zero when snapshot.failures is non-empty.
               --bundle-path PATH           Inspect a specific KnowType.app bundle path.
+              --system-input-methods-dir PATH
+                                           Override /Library/Input Methods directory path.
               --install-state-path PATH    Override install-state.json path.
               --backup-root PATH           Override Backups directory path.
               --app-support-dir PATH       Override Application Support/KnowType directory path.
