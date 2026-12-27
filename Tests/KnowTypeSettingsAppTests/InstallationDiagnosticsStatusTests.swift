@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import KnowTypeAI
 import KnowTypeCore
 import KnowTypeProviders
 import XCTest
@@ -189,6 +190,9 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             applicationSupportURL: support,
             homeDirectoryURL: home,
             inputMethodBundleURL: bundle,
+            runningBundleURL: nil,
+            systemInputMethodsURL: root.appendingPathComponent("SystemInputMethods", isDirectory: true),
+            accessibilityTrusted: true,
             runtimePreferences: InputMethodRuntimePreferences(
                 cloudContinuationEnabled: true
             )
@@ -196,10 +200,12 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
 
         XCTAssertEqual(status.bundleStatus, .installed(version: "0.2.0 (2026052401)"))
         XCTAssertEqual(value("版本", in: status.installRows), "0.2.0 (2026052401)")
+        XCTAssertEqual(value("代码签名", in: status.installRows), "未签名 / 临时签名构建")
         XCTAssertEqual(value("来源", in: status.installRows), "开发者预览 DMG")
         XCTAssertEqual(value("Commit", in: status.installRows), "abc123")
         XCTAssertEqual(value("Manifest", in: status.installRows), "digest123")
         XCTAssertEqual(value("Rime dylib", in: status.runtimeRows), "存在")
+        XCTAssertEqual(value("辅助功能（可选）", in: status.runtimeRows), "已授权")
         XCTAssertEqual(value("云端续写", in: status.aiRows), "已启用")
         XCTAssertFalse(status.aiRows.contains { $0.label == "本地 fallback" })
         XCTAssertTrue(value("默认 provider", in: status.aiRows).contains("gpt-5.3-codex-spark"))
@@ -488,6 +494,115 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         XCTAssertEqual(status.bundleStatus, .missing)
         XCTAssertEqual(value("主程序可执行文件", in: status.runtimeRows), "缺失")
         XCTAssertFalse(status.failures.isEmpty)
+        XCTAssertTrue(status.failures.contains("KnowType 主程序可执行文件缺失或缺少执行权限。"))
+    }
+
+    func testLocalizedDiagnosticCodesSigningBadgesPkgSourceAndJSONExport() throws {
+        XCTAssertEqual(InstallationDiagnosticsStatus.installSourceDisplay("pkg"), "官方安装包 (.pkg)")
+
+        let failureCodes = [
+            "bundle_missing",
+            "executable_missing",
+            "info_plist_missing",
+            "info_plist_invalid",
+            "bundle_identifier_mismatch",
+            "input_mode_missing",
+            "rime_dylib_missing",
+            "rime_data_missing",
+            "settings_ui_bundle_missing",
+            "codesign_invalid"
+        ]
+        for code in failureCodes {
+            let localized = InstallationDiagnosticsStatus.localizedFailureMessage(for: code)
+            XCTAssertNotEqual(localized, code, "Expected localized Chinese message for failure \(code)")
+            XCTAssertFalse(localized.contains(code), "Localized failure must not leak raw code: \(localized)")
+        }
+
+        let warningCodes = [
+            "duplicate_input_method_bundles",
+            "install_state_missing",
+            "install_state_version_mismatch",
+            "provider_storage_legacy_diverged",
+            "provider_storage_legacy_unmigrated",
+            "accepted_learning_history_unreadable",
+            "accepted_feedback_history_unreadable"
+        ]
+        for code in warningCodes {
+            let localized = InstallationDiagnosticsStatus.localizedWarningMessage(for: code)
+            XCTAssertNotEqual(localized, code, "Expected localized Chinese message for warning \(code)")
+            XCTAssertFalse(localized.contains(code), "Localized warning must not leak raw code: \(localized)")
+        }
+
+        let devIDValid = InstallationDiagnosticsStatus.signingTrustDisplay(
+            .init(signatureKind: .developerID, teamIdentifier: "TEAM123", authority: "Developer ID Application: KnowType", hardenedRuntime: true, isValid: true)
+        )
+        XCTAssertEqual(devIDValid.text, "官方签名版本 (Developer ID)")
+        XCTAssertEqual(devIDValid.tone, .verified)
+
+        let devIDNoHR = InstallationDiagnosticsStatus.signingTrustDisplay(
+            .init(signatureKind: .developerID, teamIdentifier: "TEAM123", authority: "Developer ID Application: KnowType", hardenedRuntime: false, isValid: true)
+        )
+        XCTAssertEqual(devIDNoHR.text, "Developer ID 签名（未启用 Hardened Runtime）")
+        XCTAssertEqual(devIDNoHR.tone, .warning)
+
+        let appleDev = InstallationDiagnosticsStatus.signingTrustDisplay(
+            .init(signatureKind: .appleDevelopment, teamIdentifier: "DEV123", authority: "Apple Development: Dev", hardenedRuntime: false, isValid: true)
+        )
+        XCTAssertEqual(appleDev.text, "本地开发构建 (Apple Development)")
+        XCTAssertEqual(appleDev.tone, .info)
+
+        let adHoc = InstallationDiagnosticsStatus.signingTrustDisplay(
+            .init(signatureKind: .adHoc, isValid: true)
+        )
+        XCTAssertEqual(adHoc.text, "未签名 / 临时签名构建")
+        XCTAssertEqual(adHoc.tone, .warning)
+
+        let invalid = InstallationDiagnosticsStatus.signingTrustDisplay(
+            .init(signatureKind: .invalid, isValid: false)
+        )
+        XCTAssertEqual(invalid.text, "签名校验失败")
+        XCTAssertEqual(invalid.tone, .error)
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diag-json-export-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let systemInputMethods = root.appendingPathComponent("SystemInputMethods", isDirectory: true)
+        let systemBundle = systemInputMethods.appendingPathComponent("KnowType.app", isDirectory: true)
+        let userBundle = root.appendingPathComponent("Home/Library/Input Methods/KnowType.app", isDirectory: true)
+        try makeBundle(at: systemBundle, version: "1.0.0", build: "10")
+        try makeBundle(at: userBundle, version: "0.9.0", build: "9")
+
+        let status = InstallationDiagnosticsStatus(
+            applicationSupportURL: root.appendingPathComponent("Support/KnowType", isDirectory: true),
+            homeDirectoryURL: root.appendingPathComponent("Home", isDirectory: true),
+            runningBundleURL: nil,
+            systemInputMethodsURL: systemInputMethods,
+            codeSigningInspector: StubCodeSigningInspector(
+                section: .init(
+                    signatureKind: .developerID,
+                    teamIdentifier: "TEAM123456",
+                    authority: "Developer ID Application: KnowType (TEAM123456)",
+                    hardenedRuntime: true,
+                    isValid: true
+                )
+            ),
+            accessibilityTrusted: false,
+            runtimePreferences: .standard
+        )
+
+        XCTAssertEqual(status.bundleStatus, .installed(version: "1.0.0 (10)"))
+        XCTAssertEqual(value("代码签名", in: status.installRows), "官方签名版本 (Developer ID)")
+        XCTAssertEqual(value("签名团队", in: status.installRows), "TEAM123456")
+        XCTAssertTrue(value("重复安装路径", in: status.installRows).contains(systemBundle.path))
+        XCTAssertEqual(value("辅助功能（可选）", in: status.runtimeRows), "未授权（可选）")
+        XCTAssertTrue(status.warnings.contains { $0.contains("/Library/Input Methods") })
+
+        let jsonString = try status.formattedDiagnosticsJSON()
+        let decoded = try JSONDecoder().decode(
+            InstallationDiagnosticsSnapshot.self,
+            from: Data(jsonString.utf8)
+        )
+        XCTAssertEqual(decoded, status.snapshot)
     }
 
     private func makeBundle(at url: URL, version: String, build: String, includeExecutable: Bool = true) throws {
@@ -515,7 +630,15 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",
             "CFBundleShortVersionString": version,
-            "CFBundleVersion": build
+            "CFBundleVersion": build,
+            "ComponentInputModeDict": [
+                "tsInputModeListKey": [
+                    "com.knowtype.inputmethod.KnowType.Hans": [
+                        "TISInputSourceID": "com.knowtype.inputmethod.KnowType.Hans",
+                        "tsInputModeIsVisibleKey": true
+                    ]
+                ]
+            ]
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: contents.appendingPathComponent("Info.plist"))
@@ -538,5 +661,13 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
 
     nonisolated private static func isRunningOffMainThread() -> Bool {
         !Thread.isMainThread
+    }
+}
+
+private struct StubCodeSigningInspector: BundleCodeSigningInspecting {
+    let section: InstallationDiagnosticsSnapshot.CodeSigningSection
+
+    func inspect(bundleURL _: URL) -> InstallationDiagnosticsSnapshot.CodeSigningSection {
+        section
     }
 }

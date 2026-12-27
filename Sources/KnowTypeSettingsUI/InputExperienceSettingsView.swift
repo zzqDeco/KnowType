@@ -3,6 +3,7 @@ import SwiftUI
 
 struct InputExperienceSettingsView: View {
     @ObservedObject var inputModeViewModel: InputModePreferencesViewModel
+    @ObservedObject var diagnosticsViewModel: InstallationDiagnosticsViewModel
 
     var body: some View {
         SettingsForm(title: SettingsSection.input.title) {
@@ -28,6 +29,24 @@ struct InputExperienceSettingsView: View {
                 }
             }
 
+            Section(settingsString("settings.input.section.accessibility")) {
+                LabeledContent(
+                    settingsString("settings.input.accessibility.status"),
+                    value: accessibilityStatusValue
+                )
+                Text(settingsString("settings.input.accessibility.note"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button {
+                    openSystemURL(SettingsSupportURLs.accessibilityPrivacySettings)
+                } label: {
+                    Label(
+                        settingsString("settings.input.accessibility.openSettings"),
+                        systemImage: "hand.raised"
+                    )
+                }
+            }
+
             Section(settingsString("settings.input.section.behavior")) {
                 DisclosureGroup(settingsString("settings.input.disclosure.workflow")) {
                     LabeledContent(settingsString("settings.input.host"), value: settingsString("settings.input.host.value"))
@@ -39,6 +58,20 @@ struct InputExperienceSettingsView: View {
                 }
             }
         }
+        .task {
+            await diagnosticsViewModel.refreshIfNeeded()
+        }
+    }
+
+    private var accessibilityStatusValue: String {
+        guard let status = diagnosticsViewModel.status else {
+            return settingsString("settings.overview.input.checking")
+        }
+        return settingsString(
+            status.accessibilityTrusted
+                ? "settings.input.accessibility.trusted"
+                : "settings.input.accessibility.notTrusted"
+        )
     }
 
     private var globalWidthBinding: Binding<InputSymbolWidth> {
@@ -53,15 +86,24 @@ struct CandidateSettingsView: View {
     @ObservedObject var viewModel: RuntimePreferencesViewModel
 
     var body: some View {
+        let isAdaptive = viewModel.preferences.candidateLayoutMode == .adaptive
+
         SettingsForm(title: SettingsSection.candidates.title) {
             Section(settingsString("settings.candidates.section.display")) {
-                Picker(settingsString("settings.candidates.pageSize"), selection: candidatePageSizeBinding) {
-                    Text("6").tag(6)
-                    Text("9").tag(9)
-                }
                 Picker(settingsString("settings.candidates.layout"), selection: candidateLayoutModeBinding) {
                     Text(settingsString("settings.candidates.layout.adaptive")).tag(CandidatePanelLayoutMode.adaptive)
                     Text(settingsString("settings.candidates.layout.vertical")).tag(CandidatePanelLayoutMode.verticalPreferred)
+                }
+                Picker(settingsString("settings.candidates.pageSize"), selection: candidatePageSizeBinding) {
+                    ForEach(CandidatePageSizeOption.allCases) { option in
+                        Text("\(option.rawValue)").tag(option)
+                    }
+                }
+                .disabled(isAdaptive)
+                if isAdaptive {
+                    Text(settingsString("settings.candidates.pageSize.adaptiveNote"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 LabeledContent(settingsString("settings.candidates.adaptivePage"), value: settingsString("settings.candidates.adaptivePage.value"))
                 LabeledContent(settingsString("settings.candidates.verticalPage"), value: settingsString("settings.candidates.verticalPage.value"))
@@ -87,10 +129,15 @@ struct CandidateSettingsView: View {
         }
     }
 
-    private var candidatePageSizeBinding: Binding<Int> {
+    private var candidatePageSizeBinding: Binding<CandidatePageSizeOption> {
         Binding(
-            get: { viewModel.preferences.candidatePageSize },
-            set: { viewModel.setCandidatePageSize($0) }
+            get: {
+                CandidatePageSizeOption.effectiveSelection(
+                    storedValue: viewModel.preferences.candidatePageSize,
+                    layoutMode: viewModel.preferences.candidateLayoutMode
+                )
+            },
+            set: { viewModel.setCandidatePageSize($0.rawValue) }
         )
     }
 
@@ -104,6 +151,7 @@ struct CandidateSettingsView: View {
 
 struct PrivacySettingsView: View {
     @ObservedObject var runtimePreferencesViewModel: RuntimePreferencesViewModel
+    @ObservedObject var aiMaintenanceViewModel: AIMaintenanceViewModel
 
     var body: some View {
         SettingsForm(title: SettingsSection.privacy.title) {
@@ -128,6 +176,16 @@ struct PrivacySettingsView: View {
                 Text(settingsString("settings.privacy.cloudFiltering.note"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+
+            Section(settingsString("settings.privacy.section.aiContextAndLearning")) {
+                Text(settingsString("settings.privacy.aiContextAndLearning.note"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                AIMaintenanceControlsView(
+                    maintenanceViewModel: aiMaintenanceViewModel,
+                    includeDocumentEditors: true
+                )
             }
 
             Section(settingsString("settings.privacy.section.technicalTokens")) {

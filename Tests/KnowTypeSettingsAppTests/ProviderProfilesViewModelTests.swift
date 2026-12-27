@@ -1998,12 +1998,6 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(store.saveAttempts.last?.profiles.filter(\.isDefault).map(\.id), [targetID])
     }
 
-    func testFallbackProfileStoreErrorUsesOriginalLocalizedDescription() {
-        let error = FailingProviderProfileStoreError(description: "setup failed")
-
-        XCTAssertEqual(error.localizedDescription, "setup failed")
-    }
-
     func testConnectionTestUsesSeededLocalDefaultWithoutSavingProfile() async throws {
         let store = CapturingProfileStore(file: ProviderProfilesFile())
         let capture = ConfigurationRecorder()
@@ -2413,7 +2407,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         let didConnect = await viewModel.testDraftConnection()
 
         XCTAssertFalse(didConnect)
-        XCTAssertEqual(viewModel.draftConnectionStatus, .failure("Invalid provider response: diagnostic failed"))
+        XCTAssertEqual(viewModel.draftConnectionStatus, .failure("服务响应无效：diagnostic failed"))
         XCTAssertNil(viewModel.lastErrorMessage)
     }
 
@@ -2886,6 +2880,104 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.saveDraft())
         XCTAssertTrue(viewModel.isPersistenceBlocked)
         XCTAssertTrue(viewModel.profiles.isEmpty)
+    }
+
+    func testHasUnsavedChangesTracksDraftEditsNewDraftsAndAPIKeys() {
+        let existing = ProviderProfile(
+            id: "work",
+            displayName: "Work",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "spark",
+            isDefault: true
+        )
+        let store = CapturingProfileStore(file: ProviderProfilesFile(revision: 1, profiles: [existing]))
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+
+        XCTAssertFalse(viewModel.isEditingNewDraft)
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+        XCTAssertFalse(viewModel.canSaveDraft)
+
+        // Editing a field marks dirty and enables save.
+        viewModel.draft.displayName = "Work Updated"
+        XCTAssertTrue(viewModel.hasUnsavedChanges)
+        XCTAssertTrue(viewModel.canSaveDraft)
+
+        // Reverting back to original value clears dirty state and disables save.
+        viewModel.draft.displayName = "Work"
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+        XCTAssertFalse(viewModel.canSaveDraft)
+
+        // Whitespace-only API key does not count as an unsaved edit; real key does.
+        viewModel.draft.apiKey = "   "
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+        viewModel.draft.apiKey = "sk-new-key"
+        XCTAssertTrue(viewModel.hasUnsavedChanges)
+        XCTAssertTrue(viewModel.canSaveDraft)
+        viewModel.draft.apiKey = ""
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+
+        // Invalid header rows mark dirty.
+        viewModel.draftHeaderValidationErrors = ["自定义请求头的名称不能为空。"]
+        XCTAssertTrue(viewModel.hasUnsavedChanges)
+        viewModel.draftHeaderValidationErrors = []
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+
+        // Brand-new draft is always saveable.
+        viewModel.createProfile(kind: .ollamaNative)
+        XCTAssertTrue(viewModel.isEditingNewDraft)
+        XCTAssertTrue(viewModel.hasUnsavedChanges)
+        XCTAssertTrue(viewModel.canSaveDraft)
+    }
+
+    func testReloadProfilesOnWindowReopenReloadsWhenCleanAndPreservesDirtyDraft() throws {
+        let initial = ProviderProfile(
+            id: "work",
+            displayName: "Initial",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "v1",
+            isDefault: true
+        )
+        let store = CapturingProfileStore(file: ProviderProfilesFile(revision: 1, profiles: [initial]))
+        let viewModel = ProviderProfilesViewModel(
+            profileStore: store,
+            secretStore: InMemorySecretStore(),
+            loadDefaultsWhenEmpty: false
+        )
+
+        // External disk update while clean -> reopen reloads both profiles and active draft.
+        let external = ProviderProfile(
+            id: "work",
+            displayName: "Updated Externally",
+            kind: .openAIChat,
+            baseURL: URL(string: "http://127.0.0.1:8317/v1")!,
+            model: "v2",
+            isDefault: true
+        )
+        try store.saveProfiles(ProviderProfilesFile(revision: 1, profiles: [external]))
+        XCTAssertTrue(viewModel.reloadProfilesOnWindowReopen())
+        XCTAssertEqual(viewModel.draft.displayName, "Updated Externally")
+        XCTAssertEqual(viewModel.draft.model, "v2")
+
+        // Local unsaved edit -> reopen preserves draft while refreshing profile list from disk.
+        viewModel.draft.displayName = "In-Progress Edit"
+        let externalThird = ProviderProfile(
+            id: "second",
+            displayName: "Second External",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11434")!,
+            model: "llama3.2",
+            isDefault: false
+        )
+        try store.saveProfiles(ProviderProfilesFile(revision: 2, profiles: [external, externalThird]))
+        XCTAssertTrue(viewModel.reloadProfilesOnWindowReopen())
+        XCTAssertEqual(viewModel.draft.displayName, "In-Progress Edit")
+        XCTAssertEqual(viewModel.profiles.map(\.id), ["work", "second"])
     }
 }
 

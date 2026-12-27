@@ -8,6 +8,7 @@ public final class RuntimePreferencesViewModel: ObservableObject {
     @Published public private(set) var lastErrorMessage: String?
 
     private let store: any InputMethodRuntimePreferenceStore
+    private let notificationCenter: NotificationCenter
     private let defaultsObserver: UserDefaultsObserverBox
 
     public init(
@@ -15,10 +16,11 @@ public final class RuntimePreferencesViewModel: ObservableObject {
         notificationCenter: NotificationCenter = .default
     ) {
         self.store = store
+        self.notificationCenter = notificationCenter
         self.preferences = store.loadPreferences()
         self.lastErrorMessage = nil
         self.defaultsObserver = UserDefaultsObserverBox(center: notificationCenter)
-        let token = notificationCenter.addObserver(
+        let defaultsToken = notificationCenter.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: nil,
             queue: .main
@@ -33,7 +35,22 @@ public final class RuntimePreferencesViewModel: ObservableObject {
                 }
             }
         }
-        self.defaultsObserver.install(token)
+        let preferenceToken = notificationCenter.addObserver(
+            forName: InputMethodRuntimePreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.reload()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.reload()
+                }
+            }
+        }
+        self.defaultsObserver.install([defaultsToken, preferenceToken])
     }
 
     public func reload() {
@@ -70,6 +87,10 @@ public final class RuntimePreferencesViewModel: ObservableObject {
             try store.savePreferences(updated)
             preferences = updated
             lastErrorMessage = nil
+            notificationCenter.post(
+                name: InputMethodRuntimePreferences.didChangeNotification,
+                object: nil
+            )
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -79,29 +100,29 @@ public final class RuntimePreferencesViewModel: ObservableObject {
 final class UserDefaultsObserverBox: @unchecked Sendable {
     private let center: NotificationCenter
     private let lock = NSLock()
-    private var token: NSObjectProtocol?
+    private var tokens: [NSObjectProtocol] = []
 
     init(center: NotificationCenter) {
         self.center = center
     }
 
-    func install(_ token: NSObjectProtocol) {
+    func install(_ newTokens: [NSObjectProtocol]) {
         lock.lock()
-        let previous = self.token
-        self.token = token
+        let previous = self.tokens
+        self.tokens = newTokens
         lock.unlock()
-        if let previous {
-            center.removeObserver(previous)
+        for token in previous {
+            center.removeObserver(token)
         }
     }
 
     deinit {
         lock.lock()
-        let current = token
-        token = nil
+        let current = tokens
+        tokens = []
         lock.unlock()
-        if let current {
-            center.removeObserver(current)
+        for token in current {
+            center.removeObserver(token)
         }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import KnowTypeAI
 import XCTest
 @testable import KnowTypeCore
 @testable import KnowTypeProviders
@@ -29,10 +30,11 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         XCTAssertEqual(SettingsLocalization.string("settings.window.title"), "KnowType 设置")
         XCTAssertEqual(SettingsLocalization.string("settings.section.ai"), "AI 续写")
         XCTAssertEqual(SettingsLocalization.string("settings.action.testConnection"), "测试连接")
-        XCTAssertEqual(SettingsLocalization.string("settings.input.symbol.chinese"), "中文标点")
-        XCTAssertEqual(SettingsLocalization.string("settings.input.symbol.english"), "英文标点")
         XCTAssertEqual(SettingsLocalization.string("settings.input.widthShortcut"), "全半角切换快捷键")
         XCTAssertEqual(SettingsLocalization.string("settings.input.defaultWidth"), "默认字符宽度")
+        XCTAssertEqual(SettingsLocalization.string("settings.input.section.accessibility"), "辅助功能（可选）")
+        XCTAssertEqual(SettingsLocalization.string("settings.diagnostics.install.source.pkg"), "官方安装包 (.pkg)")
+        XCTAssertEqual(SettingsLocalization.string("settings.provider.unsavedChanges"), "未保存更改")
         XCTAssertTrue(
             SettingsLocalization.string("settings.input.symbolPolicy.note")
                 .contains("所有 App 中，中文模式跟随中文标点")
@@ -41,6 +43,10 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         XCTAssertEqual(SettingsLocalization.string("settings.provider.delete"), "删除此配置")
         XCTAssertEqual(SettingsLocalization.string("settings.provider.recovery.reload"), "重新加载配置")
         XCTAssertEqual(SettingsLocalization.string("settings.provider.recovery.reset"), "备份并恢复默认配置")
+
+        // Dead keys must not remain in Localizable.strings.
+        XCTAssertEqual(SettingsLocalization.string("settings.input.symbol.chinese"), "settings.input.symbol.chinese")
+        XCTAssertEqual(SettingsLocalization.string("settings.input.symbol.english"), "settings.input.symbol.english")
 
         // Unknown keys fall back to the key string itself.
         XCTAssertEqual(SettingsLocalization.string("settings.nonexistent.key"), "settings.nonexistent.key")
@@ -95,7 +101,15 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",
             "CFBundleShortVersionString": "0.3.0",
-            "CFBundleVersion": "42"
+            "CFBundleVersion": "42",
+            "ComponentInputModeDict": [
+                "tsInputModeListKey": [
+                    "com.knowtype.inputmethod.KnowType.Hans": [
+                        "TISInputSourceID": "com.knowtype.inputmethod.KnowType.Hans",
+                        "tsInputModeIsVisibleKey": true
+                    ]
+                ]
+            ]
         ]
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: contents.appendingPathComponent("Info.plist"))
@@ -120,18 +134,36 @@ final class ProviderProfilesPresentationTests: XCTestCase {
             applicationSupportURL: temporaryDirectory.appendingPathComponent("Application Support/KnowType", isDirectory: true),
             homeDirectoryURL: temporaryDirectory,
             inputMethodBundleURL: bundle,
+            runningBundleURL: nil,
+            systemInputMethodsURL: temporaryDirectory.appendingPathComponent("SystemInputMethods", isDirectory: true),
+            codeSigningInspector: FixedOverviewCodeSigningInspector(
+                section: .init(
+                    signatureKind: .developerID,
+                    teamIdentifier: "TEAM999",
+                    authority: "Developer ID Application: KnowType (TEAM999)",
+                    hardenedRuntime: true,
+                    isValid: true
+                )
+            ),
             runtimePreferences: .standard
         )
         XCTAssertEqual(diagnostics.bundleStatus, .installed(version: "0.3.0 (42)"))
 
         let presentation = SettingsOverviewPresentation(
             profiles: [],
-            selectedProfileID: nil,
             runtimePreferences: .standard,
             diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(presentation.statusRows.first { $0.id == "overview.input" }?.value, "已安装 0.3.0 (42)")
+        XCTAssertEqual(
+            presentation.signingBadge,
+            SettingsSigningBadgePresentation(
+                label: "代码签名",
+                text: "官方签名版本 (Developer ID)",
+                tone: .verified
+            )
+        )
         XCTAssertEqual(presentation.openRimeUserFolderActionLabel, "打开 Rime 用户目录")
         XCTAssertEqual(Set(presentation.statusRows.map(\.id)).count, presentation.statusRows.count)
     }
@@ -160,12 +192,12 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         )
         let presentation = SettingsOverviewPresentation(
             profiles: [profile],
-            selectedProfileID: profile.id,
             runtimePreferences: .standard,
             diagnosticsStatus: diagnostics
         )
 
         XCTAssertEqual(presentation.title, "概览")
+        XCTAssertNil(presentation.signingBadge)
         XCTAssertEqual(presentation.checkInstallActionLabel, "检查输入法状态")
         XCTAssertEqual(presentation.configureAIActionLabel, "配置 AI 续写")
         XCTAssertEqual(presentation.openRimeUserFolderActionLabel, "打开 Rime 用户目录")
@@ -216,7 +248,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
 
         let presentation = SettingsOverviewPresentation(
             profiles: [defaultProfile, editingProfile],
-            selectedProfileID: editingProfile.id,
             runtimePreferences: .standard,
             diagnosticsStatus: diagnostics
         )
@@ -251,7 +282,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
 
         let presentation = SettingsOverviewPresentation(
             profiles: [profile],
-            selectedProfileID: profile.id,
             runtimePreferences: .standard,
             diagnosticsStatus: diagnostics
         )
@@ -293,7 +323,102 @@ final class ProviderProfilesPresentationTests: XCTestCase {
 
         XCTAssertEqual(item.id, "work")
         XCTAssertEqual(item.title, "Work OpenAI")
-        XCTAssertEqual(item.subtitle, "openai_responses")
+        XCTAssertEqual(item.subtitle, "OpenAI Responses")
+    }
+
+    func testProviderKindDisplayNamesCoverAllKindsWithoutRawSnakeCase() {
+        XCTAssertEqual(ProviderKind.openAIChat.settingsDisplayName, "OpenAI Chat Completions")
+        XCTAssertEqual(ProviderKind.openAIResponses.settingsDisplayName, "OpenAI Responses")
+        XCTAssertEqual(ProviderKind.anthropicMessages.settingsDisplayName, "Anthropic Messages")
+        XCTAssertEqual(ProviderKind.geminiNative.settingsDisplayName, "Google Gemini")
+        XCTAssertEqual(ProviderKind.ollamaNative.settingsDisplayName, "Ollama 本地模型")
+        XCTAssertEqual(ProviderKind.customHTTP.settingsDisplayName, "自定义 HTTP")
+    }
+
+    func testCandidatePageSizeNormalizationAndAdaptiveModeCap() {
+        XCTAssertEqual(CandidatePageSizeOption.normalized(from: -1), .six)
+        XCTAssertEqual(CandidatePageSizeOption.normalized(from: 1), .six)
+        XCTAssertEqual(CandidatePageSizeOption.normalized(from: 6), .six)
+        XCTAssertEqual(CandidatePageSizeOption.normalized(from: 7), .nine)
+        XCTAssertEqual(CandidatePageSizeOption.normalized(from: 9), .nine)
+        XCTAssertEqual(CandidatePageSizeOption.normalized(from: 99), .nine)
+
+        XCTAssertEqual(
+            CandidatePageSizeOption.effectiveSelection(storedValue: 9, layoutMode: .adaptive),
+            .six
+        )
+        XCTAssertEqual(
+            CandidatePageSizeOption.effectiveSelection(storedValue: 9, layoutMode: .verticalPreferred),
+            .nine
+        )
+        XCTAssertEqual(
+            CandidatePageSizeOption.effectiveSelection(storedValue: 7, layoutMode: .verticalPreferred),
+            .nine
+        )
+        XCTAssertEqual(
+            CandidatePageSizeOption.effectiveSelection(storedValue: 4, layoutMode: .verticalPreferred),
+            .six
+        )
+    }
+
+    func testProviderUserFacingErrorFormatterLocalizesErrorsWhilePreservingTechnicalDetails() {
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(for: ProviderError.httpStatus(401, "Unauthorized")),
+            "服务返回 HTTP 401 错误：Unauthorized"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(for: ProviderError.httpStatus(502, "  ")),
+            "服务返回 HTTP 502 错误。"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(for: ProviderError.invalidResponse("missing candidates")),
+            "服务响应无效：missing candidates"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(for: ProviderError.missingAPIKey),
+            "此 provider 需要 API Key。"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(for: ProviderError.invalidTemplate("bad json")),
+            "自定义 HTTP 模板无效：bad json"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(
+                for: ProviderRateLimitError(statusCode: 429, retryAfterSeconds: 12.1, bodyByteCount: 0)
+            ),
+            "服务触发限流（HTTP 429），请在 13 秒后重试。"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(
+                for: ProviderProfileStoreError.unsupportedSchemaVersion(99)
+            ),
+            "不支持的配置文件格式版本（schemaVersion 99），请更新 KnowType 后重试。"
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(
+                for: ProviderProfileStoreError.lockFailed(path: "/tmp/providers.v2.json.lock", code: 13)
+            ),
+            "无法锁定配置文件 /tmp/providers.v2.json.lock（errno 13）。"
+        )
+        #if canImport(Security)
+        XCTAssertTrue(
+            ProviderUserFacingErrorFormatter.message(for: KeychainError.osStatus(-25293))
+                .contains("-25293")
+        )
+        XCTAssertEqual(
+            ProviderUserFacingErrorFormatter.message(for: KeychainError.invalidUTF8Data),
+            "钥匙串中保存的凭据数据格式无效（非有效 UTF-8）。"
+        )
+        #endif
+        let urlError = URLError(
+            .timedOut,
+            userInfo: [NSURLErrorFailingURLStringErrorKey: "https://user:pass@api.example.com/v1?key=SECRET"]
+        )
+        let formattedURL = ProviderUserFacingErrorFormatter.message(for: urlError)
+        XCTAssertTrue(formattedURL.contains("连接超时"))
+        XCTAssertTrue(formattedURL.contains("https://api.example.com/v1"))
+        XCTAssertFalse(formattedURL.contains("SECRET"))
+        XCTAssertFalse(formattedURL.contains("user:pass"))
     }
 
     func testDraftPresentationShowsCustomHTTPFieldsOnlyForCustomProfiles() {
@@ -412,7 +537,6 @@ final class ProviderProfilesPresentationTests: XCTestCase {
     func testOverviewPresentationShowsCheckingStateWhenDiagnosticsStatusIsNil() {
         let presentation = SettingsOverviewPresentation(
             profiles: [],
-            selectedProfileID: nil,
             runtimePreferences: .standard,
             diagnosticsStatus: nil
         )
@@ -430,17 +554,16 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         let presentation = ProviderProfileListItemPresentation(unsavedDraft: draft)
         XCTAssertEqual(presentation.id, draft.id)
         XCTAssertEqual(presentation.title, "Draft Responses (未保存)")
-        XCTAssertEqual(presentation.subtitle, "openai_responses")
+        XCTAssertEqual(presentation.subtitle, "OpenAI Responses")
 
         draft.displayName = "   "
         let fallbackPresentation = ProviderProfileListItemPresentation(unsavedDraft: draft)
-        XCTAssertEqual(fallbackPresentation.title, "openai_responses (未保存)")
+        XCTAssertEqual(fallbackPresentation.title, "OpenAI Responses (未保存)")
     }
 
     func testOverviewPresentationSurfacesPersistenceBlockedError() {
         let presentation = SettingsOverviewPresentation(
             profiles: [],
-            selectedProfileID: nil,
             runtimePreferences: .standard,
             diagnosticsStatus: nil,
             isPersistenceBlocked: true,
@@ -469,6 +592,14 @@ final class ProviderProfilesPresentationTests: XCTestCase {
         XCTAssertTrue(note.contains("高置信度密钥"))
         XCTAssertTrue(note.contains("不会拦截普通 URL"))
         XCTAssertTrue(note.contains("Terminal"))
+    }
+}
+
+private struct FixedOverviewCodeSigningInspector: BundleCodeSigningInspecting {
+    let section: InstallationDiagnosticsSnapshot.CodeSigningSection
+
+    func inspect(bundleURL _: URL) -> InstallationDiagnosticsSnapshot.CodeSigningSection {
+        section
     }
 }
 

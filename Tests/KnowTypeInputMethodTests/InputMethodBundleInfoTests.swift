@@ -672,7 +672,15 @@ final class InputMethodBundleInfoTests: XCTestCase {
         let plist: [String: Any] = [
             "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",
             "CFBundleShortVersionString": "0.0.0-test",
-            "CFBundleVersion": "1"
+            "CFBundleVersion": "1",
+            "ComponentInputModeDict": [
+                "tsInputModeListKey": [
+                    "com.knowtype.inputmethod.KnowType.Hans": [
+                        "TISInputSourceID": "com.knowtype.inputmethod.KnowType.Hans",
+                        "tsInputModeIsVisibleKey": true
+                    ]
+                ]
+            ]
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: contents.appendingPathComponent("Info.plist"))

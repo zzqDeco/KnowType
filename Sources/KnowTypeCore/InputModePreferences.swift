@@ -90,6 +90,9 @@ public struct InputModePreferences: Codable, Sendable, Equatable {
     }
 
     public static let standard = InputModePreferences()
+    public static let didChangeNotification = Notification.Name(
+        "com.knowtype.preferences.inputModeDidChange"
+    )
 }
 
 public protocol InputModePreferenceStore: Sendable {

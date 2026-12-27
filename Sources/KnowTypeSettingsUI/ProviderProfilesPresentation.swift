@@ -53,13 +53,13 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .aiProvider:
             ["AI", "续写", "服务", "Provider", "API Key", "模型", "连接", "Custom HTTP", "Base URL", "Header", "请求头"]
         case .input:
-            ["输入", "输入体验", "标点", "符号", "前缀", "Input", "punctuation"]
+            ["输入", "输入体验", "标点", "符号", "前缀", "辅助功能", "光标", "Input", "punctuation", "Accessibility"]
         case .candidates:
             ["候选", "候选窗", "翻页", "快捷键", "Candidates", "panel"]
         case .privacy:
-            ["隐私", "云端", "本地", "保护", "Privacy"]
+            ["隐私", "云端", "本地", "保护", "学习", "摘要", "清空", "ENV.md", "CORRECTION.md", "Privacy"]
         case .advanced:
-            ["高级", "诊断", "安装", "日志", "Rime", "用户数据", "词库", "目录", "Diagnostics", "logs"]
+            ["高级", "诊断", "安装", "签名", "日志", "Rime", "用户数据", "词库", "目录", "JSON", "Diagnostics", "logs"]
         }
     }
 }
@@ -82,10 +82,17 @@ struct SettingsSidebarPresentation: Equatable, Sendable {
     }
 }
 
+struct SettingsSigningBadgePresentation: Equatable, Sendable {
+    var label: String
+    var text: String
+    var tone: SettingsSigningTrustTone
+}
+
 struct SettingsOverviewPresentation: Equatable, Sendable {
     var title: String
     var subtitle: String
     var statusRows: [SettingsKeyValuePresentation]
+    var signingBadge: SettingsSigningBadgePresentation?
     var providerLoadErrorMessage: String?
     var checkInstallActionLabel: String
     var configureAIActionLabel: String
@@ -94,7 +101,6 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
 
     init(
         profiles: [ProviderProfile],
-        selectedProfileID: String?,
         runtimePreferences: InputMethodRuntimePreferences,
         diagnosticsStatus: InstallationDiagnosticsStatus?,
         isPersistenceBlocked: Bool = false,
@@ -118,8 +124,18 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
             case .missing:
                 inputStatus = SettingsLocalization.string("settings.overview.input.needsCheck")
             }
+            if diagnosticsStatus.bundleExists || diagnosticsStatus.codeSigning.signatureKind == .invalid {
+                self.signingBadge = SettingsSigningBadgePresentation(
+                    label: SettingsLocalization.string("settings.diagnostics.install.signing"),
+                    text: diagnosticsStatus.signingTrustSummary,
+                    tone: diagnosticsStatus.signingTrustTone
+                )
+            } else {
+                self.signingBadge = nil
+            }
         } else {
             inputStatus = SettingsLocalization.string("settings.overview.input.checking")
+            self.signingBadge = nil
         }
 
         self.providerLoadErrorMessage = isPersistenceBlocked ? providerLoadErrorMessage : nil
@@ -184,6 +200,49 @@ enum SettingsDirectoryOpener {
     }
 }
 
+extension ProviderKind {
+    var settingsDisplayName: String {
+        switch self {
+        case .openAIChat:
+            return SettingsLocalization.string("settings.provider.kind.openAIChat")
+        case .openAIResponses:
+            return SettingsLocalization.string("settings.provider.kind.openAIResponses")
+        case .anthropicMessages:
+            return SettingsLocalization.string("settings.provider.kind.anthropicMessages")
+        case .geminiNative:
+            return SettingsLocalization.string("settings.provider.kind.geminiNative")
+        case .ollamaNative:
+            return SettingsLocalization.string("settings.provider.kind.ollamaNative")
+        case .customHTTP:
+            return SettingsLocalization.string("settings.provider.kind.customHTTP")
+        }
+    }
+}
+
+enum CandidatePageSizeOption: Int, CaseIterable, Identifiable, Equatable, Sendable {
+    case six = 6
+    case nine = 9
+
+    var id: Int { rawValue }
+
+    static func normalized(from storedValue: Int) -> CandidatePageSizeOption {
+        let clamped = InputMethodRuntimePreferences.clampedCandidatePageSize(storedValue)
+        return clamped > InputMethodRuntimePreferences.adaptiveCandidatePageSize ? .nine : .six
+    }
+
+    static func effectiveSelection(
+        storedValue: Int,
+        layoutMode: CandidatePanelLayoutMode
+    ) -> CandidatePageSizeOption {
+        switch layoutMode {
+        case .adaptive:
+            return .six
+        case .verticalPreferred:
+            return normalized(from: storedValue)
+        }
+    }
+}
+
 struct ProviderProfileListItemPresentation: Equatable, Identifiable, Sendable {
     var id: String
     var title: String
@@ -192,16 +251,16 @@ struct ProviderProfileListItemPresentation: Equatable, Identifiable, Sendable {
     init(profile: ProviderProfile) {
         self.id = profile.id
         self.title = profile.displayName
-        self.subtitle = profile.kind.rawValue
+        self.subtitle = profile.kind.settingsDisplayName
     }
 
     init(unsavedDraft draft: ProviderProfileDraft) {
         self.id = draft.id
         let trimmedName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseTitle = trimmedName.isEmpty ? draft.kind.rawValue : trimmedName
+        let baseTitle = trimmedName.isEmpty ? draft.kind.settingsDisplayName : trimmedName
         let unsavedLabel = SettingsLocalization.string("settings.provider.unsavedDraft")
         self.title = "\(baseTitle) (\(unsavedLabel))"
-        self.subtitle = draft.kind.rawValue
+        self.subtitle = draft.kind.settingsDisplayName
     }
 }
 

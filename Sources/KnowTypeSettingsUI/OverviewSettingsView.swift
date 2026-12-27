@@ -9,7 +9,6 @@ struct OverviewSettingsView: View {
     var body: some View {
         let presentation = SettingsOverviewPresentation(
             profiles: viewModel.profiles,
-            selectedProfileID: viewModel.selectedProfileID,
             runtimePreferences: runtimePreferencesViewModel.preferences,
             diagnosticsStatus: diagnosticsViewModel.status,
             isPersistenceBlocked: viewModel.isPersistenceBlocked,
@@ -20,6 +19,14 @@ struct OverviewSettingsView: View {
             Section(settingsString("settings.overview.section.status")) {
                 ForEach(presentation.statusRows) { row in
                     LabeledContent(row.label, value: row.value)
+                }
+                if let signingBadge = presentation.signingBadge {
+                    LabeledContent(signingBadge.label) {
+                        SettingsSigningTrustBadge(
+                            text: signingBadge.text,
+                            tone: signingBadge.tone
+                        )
+                    }
                 }
                 if let errorMessage = presentation.providerLoadErrorMessage {
                     Text(errorMessage)

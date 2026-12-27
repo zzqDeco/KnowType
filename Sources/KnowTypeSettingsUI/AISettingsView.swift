@@ -3,12 +3,19 @@ import KnowTypeProviders
 import SwiftUI
 
 struct AISettingsView: View {
+    private enum PendingDraftAction {
+        case selectProfile(String)
+        case createProfile(ProviderKind)
+    }
+
     @ObservedObject var viewModel: ProviderProfilesViewModel
     @ObservedObject var runtimePreferencesViewModel: RuntimePreferencesViewModel
 
     @State private var showDeleteConfirmation = false
     @State private var showClearAPIKeyConfirmation = false
     @State private var showResetConfirmation = false
+    @State private var showDiscardChangesConfirmation = false
+    @State private var pendingDraftAction: PendingDraftAction?
 
     var body: some View {
         let draftPresentation = ProviderProfileDraftPresentation(draft: viewModel.draft)
@@ -90,14 +97,23 @@ struct AISettingsView: View {
                 HStack {
                     Menu {
                         ForEach(ProviderKind.allCases, id: \.self) { kind in
-                            Button(kind.rawValue) {
-                                viewModel.createProfile(kind: kind)
+                            Button(kind.settingsDisplayName) {
+                                requestDraftAction(.createProfile(kind))
                             }
                         }
                     } label: {
                         Label(settingsString("settings.provider.add"), systemImage: "plus")
                     }
                     .disabled(viewModel.isPersistenceBlocked)
+
+                    if !viewModel.isEditingNewDraft && viewModel.hasUnsavedChanges {
+                        Text(settingsString("settings.provider.unsavedChanges"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
 
                     Spacer()
 
@@ -138,7 +154,7 @@ struct AISettingsView: View {
                     )
                 ) {
                     ForEach(ProviderKind.allCases, id: \.self) { kind in
-                        Text(kind.rawValue).tag(kind)
+                        Text(kind.settingsDisplayName).tag(kind)
                     }
                 }
                 TextField(draftPresentation.baseURLFieldLabel, text: $viewModel.draft.baseURL)
@@ -210,7 +226,7 @@ struct AISettingsView: View {
                     } label: {
                         Label(settingsString("settings.action.save"), systemImage: "square.and.arrow.down")
                     }
-                    .disabled(viewModel.isPersistenceBlocked)
+                    .disabled(!viewModel.canSaveDraft)
                     .keyboardShortcut("s", modifiers: [.command])
                 }
 
@@ -273,16 +289,52 @@ struct AISettingsView: View {
         } message: {
             Text(settingsString("settings.provider.recovery.reset.confirm.message"))
         }
+        .confirmationDialog(
+            settingsString("settings.provider.discardChanges.confirm.title"),
+            isPresented: $showDiscardChangesConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(settingsString("settings.provider.discardChanges.confirm.action"), role: .destructive) {
+                let action = pendingDraftAction
+                pendingDraftAction = nil
+                if let action {
+                    performDraftAction(action)
+                }
+            }
+            Button(settingsString("settings.action.cancel"), role: .cancel) {
+                pendingDraftAction = nil
+            }
+        } message: {
+            Text(settingsString("settings.provider.discardChanges.confirm.message"))
+        }
+    }
+
+    private func requestDraftAction(_ action: PendingDraftAction) {
+        if viewModel.hasUnsavedChanges {
+            pendingDraftAction = action
+            showDiscardChangesConfirmation = true
+        } else {
+            performDraftAction(action)
+        }
+    }
+
+    private func performDraftAction(_ action: PendingDraftAction) {
+        switch action {
+        case .selectProfile(let id):
+            viewModel.selectProfile(id: id)
+        case .createProfile(let kind):
+            viewModel.createProfile(kind: kind)
+        }
     }
 
     private var deletingProfileDisplayName: String {
         if let selectedID = viewModel.selectedProfileID,
            let saved = viewModel.profiles.first(where: { $0.id == selectedID }) {
             let trimmed = saved.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? saved.kind.rawValue : trimmed
+            return trimmed.isEmpty ? saved.kind.settingsDisplayName : trimmed
         }
         let trimmed = viewModel.draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? viewModel.draft.kind.rawValue : trimmed
+        return trimmed.isEmpty ? viewModel.draft.kind.settingsDisplayName : trimmed
     }
 
     private var currentServiceSummary: String {
@@ -319,9 +371,10 @@ struct AISettingsView: View {
         Binding(
             get: { viewModel.selectedProfileID },
             set: { id in
-                if let id {
-                    viewModel.selectProfile(id: id)
+                guard let id, id != viewModel.selectedProfileID else {
+                    return
                 }
+                requestDraftAction(.selectProfile(id))
             }
         )
     }

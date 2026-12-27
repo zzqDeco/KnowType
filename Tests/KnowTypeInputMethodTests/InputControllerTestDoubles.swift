@@ -31,13 +31,15 @@ extension InputControllerCoordinatorTestCase {
         rimeUserDBTextProvider: (any RimeUserDBTextSnapshotProviding)? = nil,
         enablesAsyncSuggestionRefresh: Bool = false,
         inputModePreferences: InputModePreferences = .standard,
+        inputModePreferenceStore: (any InputModePreferenceStore)? = nil,
         inputModeStateRuntime: (any InputModeStateRuntime)? = nil,
         runtimePreferences: InputMethodRuntimePreferences = .standard,
         runtimePreferenceStore: (any InputMethodRuntimePreferenceStore)? = nil,
         conversionEngine: (any KnowTypeConversionEngine)? = nil,
         conversionEngineFactory: (@Sendable () -> any KnowTypeConversionEngine)? = nil,
         clientCompatibilityPolicy: InputClientCompatibilityPolicy = InputClientCompatibilityPolicy(),
-        screenProvider: any ScreenGeometryProviding = FixedInputControllerScreenProvider()
+        screenProvider: any ScreenGeometryProviding = FixedInputControllerScreenProvider(),
+        notificationCenter: NotificationCenter = .default
     ) -> (
         InputControllerCoordinator,
         FakeInputControllerHost
@@ -48,7 +50,7 @@ extension InputControllerCoordinatorTestCase {
             ?? (conversionEngineFactory == nil ? FixtureNativeConversionEngine() : nil)
         let coordinator = InputControllerCoordinator(
             provider: provider,
-            inputModePreferenceStore: FixedInputModePreferenceStore(preferences: inputModePreferences),
+            inputModePreferenceStore: inputModePreferenceStore ?? FixedInputModePreferenceStore(preferences: inputModePreferences),
             inputModeStateRuntime: inputModeStateRuntime,
             runtimePreferenceStore: runtimePreferenceStore ?? FixedInputMethodRuntimePreferenceStore(preferences: runtimePreferences),
             initialRuntimePreferences: runtimePreferences,
@@ -72,7 +74,8 @@ extension InputControllerCoordinatorTestCase {
                 accessibilityProvider: NoopAccessibilityAnchorProvider(),
                 traceEnabled: false
             ),
-            enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh
+            enablesAsyncSuggestionRefresh: enablesAsyncSuggestionRefresh,
+            notificationCenter: notificationCenter
         )
         return (coordinator, host)
     }

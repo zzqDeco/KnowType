@@ -1,7 +1,15 @@
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#endif
 
 struct AdvancedDiagnosticsSettingsView: View {
     @ObservedObject var diagnosticsViewModel: InstallationDiagnosticsViewModel
+    @ObservedObject var aiMaintenanceViewModel: AIMaintenanceViewModel
+
+    @State private var didCopyDiagnosticsJSON = false
+    @State private var copyFeedbackErrorMessage: String?
+    @State private var copyResetTask: Task<Void, Never>?
 
     var body: some View {
         SettingsForm(title: SettingsSection.advanced.title, subtitle: settingsString("settings.advanced.subtitle")) {
@@ -29,6 +37,7 @@ struct AdvancedDiagnosticsSettingsView: View {
                         ForEach(status.failures, id: \.self) { failure in
                             Text(failure)
                                 .foregroundStyle(.red)
+                                .textSelection(.enabled)
                         }
                     }
                 }
@@ -38,20 +47,50 @@ struct AdvancedDiagnosticsSettingsView: View {
                         ForEach(status.warnings, id: \.self) { warning in
                             Text(warning)
                                 .foregroundStyle(.orange)
+                                .textSelection(.enabled)
                         }
                     }
                 }
 
                 Section(settingsString("settings.diagnostics.section.install")) {
                     ForEach(status.installRows) { row in
-                        LabeledContent(row.label, value: row.value)
+                        if row.id == "settings.diagnostics.install.signing" {
+                            LabeledContent(row.label) {
+                                SettingsSigningTrustBadge(
+                                    text: status.signingTrustSummary,
+                                    tone: status.signingTrustTone
+                                )
+                            }
+                        } else {
+                            LabeledContent(row.label, value: row.value)
+                        }
                     }
-                    Button {
-                        diagnosticsViewModel.triggerRefresh()
-                    } label: {
-                        Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
+                    HStack(spacing: 12) {
+                        Button {
+                            diagnosticsViewModel.triggerRefresh()
+                        } label: {
+                            Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
+                        }
+                        .disabled(diagnosticsViewModel.isLoading)
+
+                        Button {
+                            copyDiagnosticsJSON(from: status)
+                        } label: {
+                            Label(
+                                settingsString(
+                                    didCopyDiagnosticsJSON
+                                        ? "settings.diagnostics.copied"
+                                        : "settings.diagnostics.copyJSON"
+                                ),
+                                systemImage: didCopyDiagnosticsJSON ? "checkmark" : "doc.on.doc"
+                            )
+                        }
                     }
-                    .disabled(diagnosticsViewModel.isLoading)
+                    if let copyFeedbackErrorMessage {
+                        Text(copyFeedbackErrorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 Section(settingsString("settings.diagnostics.section.runtime")) {
@@ -76,6 +115,10 @@ struct AdvancedDiagnosticsSettingsView: View {
                     ForEach(status.acceptedLearningRows) { row in
                         LabeledContent(row.label, value: row.value)
                     }
+                    AIMaintenanceControlsView(
+                        maintenanceViewModel: aiMaintenanceViewModel,
+                        includeDocumentEditors: false
+                    )
                 }
 
                 Section(settingsString("settings.diagnostics.section.acceptedFeedback")) {
@@ -114,6 +157,34 @@ struct AdvancedDiagnosticsSettingsView: View {
         }
         .task {
             await diagnosticsViewModel.refresh()
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    private func copyDiagnosticsJSON(from status: InstallationDiagnosticsStatus) {
+        copyFeedbackErrorMessage = nil
+        do {
+            let json = try status.formattedDiagnosticsJSON()
+            #if canImport(AppKit)
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(json, forType: .string)
+            #endif
+            didCopyDiagnosticsJSON = true
+            copyResetTask?.cancel()
+            copyResetTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else {
+                    return
+                }
+                didCopyDiagnosticsJSON = false
+                copyResetTask = nil
+            }
+        } catch {
+            copyFeedbackErrorMessage = error.localizedDescription
         }
     }
 }

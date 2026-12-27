@@ -105,7 +105,10 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
             homeDirectoryURL: home,
             applicationSupportURL: support,
             inputMethodBundleURL: bundle,
-            rimeUserDataURL: rimeUserDir
+            rimeUserDataURL: rimeUserDir,
+            runningBundleURL: nil,
+            systemInputMethodsURL: root.appendingPathComponent("SystemInputMethods", isDirectory: true),
+            accessibilityTrusted: true
         )
 
         XCTAssertEqual(snapshot.schemaVersion, 1)
@@ -168,7 +171,9 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         let snapshot = InstallationDiagnosticsSnapshot.collect(
             homeDirectoryURL: home,
             applicationSupportURL: support,
-            inputMethodBundleURL: bundle
+            inputMethodBundleURL: bundle,
+            runningBundleURL: nil,
+            systemInputMethodsURL: root.appendingPathComponent("SystemInputMethods", isDirectory: true)
         )
 
         let learning = snapshot.userData.acceptedLearning
@@ -267,7 +272,9 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         let snapshot = InstallationDiagnosticsSnapshot.collect(
             homeDirectoryURL: home,
             applicationSupportURL: support,
-            inputMethodBundleURL: bundle
+            inputMethodBundleURL: bundle,
+            runningBundleURL: nil,
+            systemInputMethodsURL: root.appendingPathComponent("SystemInputMethods", isDirectory: true)
         )
 
         XCTAssertFalse(snapshot.bundle.executableExists)
@@ -298,7 +305,207 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         XCTAssertNil(emptyBundle.versionBuild)
     }
 
-    private func makeBundle(at url: URL, version: String, build: String) throws {
+    func testCollectResolvesBundleByPriorityRunningThenSystemThenUserAndDetectsDuplicates() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnostics-dualroot-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
+        let systemInputMethods = root.appendingPathComponent("SystemInputMethods", isDirectory: true)
+        let runningBundle = root.appendingPathComponent("Running/KnowType.app", isDirectory: true)
+        let systemBundle = systemInputMethods.appendingPathComponent("KnowType.app", isDirectory: true)
+        let userBundle = home.appendingPathComponent("Library/Input Methods/KnowType.app", isDirectory: true)
+
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try makeBundle(at: userBundle, version: "0.1.0", build: "1")
+
+        // 1. Only user bundle exists -> resolves user bundle and warns install_state_missing.
+        let userOnly = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            runningBundleURL: nil,
+            systemInputMethodsURL: systemInputMethods,
+            codeSigningInspector: FixedCodeSigningInspector(section: .init(signatureKind: .adHoc, isValid: true)),
+            accessibilityTrusted: false
+        )
+        XCTAssertEqual(userOnly.bundle.path, userBundle.path)
+        XCTAssertTrue(userOnly.bundle.duplicateBundlePaths.isEmpty)
+        XCTAssertFalse(userOnly.warnings.contains("duplicate_input_method_bundles"))
+        XCTAssertTrue(userOnly.warnings.contains("install_state_missing"))
+        XCTAssertFalse(userOnly.accessibilityTrusted)
+
+        // 2. Both system and user bundles exist -> prefers system bundle, suppresses install_state_missing, warns duplicate.
+        try makeBundle(at: systemBundle, version: "0.2.0", build: "2")
+        let dualInstall = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            runningBundleURL: nil,
+            systemInputMethodsURL: systemInputMethods,
+            codeSigningInspector: FixedCodeSigningInspector(section: .init(signatureKind: .adHoc, isValid: true)),
+            accessibilityTrusted: true
+        )
+        XCTAssertEqual(dualInstall.bundle.path, systemBundle.path)
+        XCTAssertEqual(dualInstall.bundle.versionBuild, "0.2.0 (2)")
+        XCTAssertEqual(dualInstall.bundle.duplicateBundlePaths, [systemBundle.path, userBundle.path])
+        XCTAssertTrue(dualInstall.warnings.contains("duplicate_input_method_bundles"))
+        XCTAssertFalse(dualInstall.warnings.contains("install_state_missing"))
+        XCTAssertTrue(dualInstall.accessibilityTrusted)
+
+        // 3. Running bundle has highest priority when inputMethodBundleURL is nil.
+        try makeBundle(at: runningBundle, version: "0.3.0", build: "3")
+        let runningPreferred = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            runningBundleURL: runningBundle,
+            systemInputMethodsURL: systemInputMethods,
+            codeSigningInspector: FixedCodeSigningInspector(section: .init(signatureKind: .developerID, teamIdentifier: "TEAM123456", authority: "Developer ID Application: KnowType (TEAM123456)", hardenedRuntime: true, isValid: true))
+        )
+        XCTAssertEqual(runningPreferred.bundle.path, runningBundle.path)
+        XCTAssertEqual(runningPreferred.bundle.versionBuild, "0.3.0 (3)")
+        XCTAssertFalse(
+            runningPreferred.warnings.contains("install_state_missing"),
+            "Developer ID signed bundle must suppress install_state_missing"
+        )
+    }
+
+    func testCollectValidatesBundleIdentifierInputModeCodeSigningAndLegacyProviderWarnings() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-diagnostics-identity-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("Home", isDirectory: true)
+        let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
+        let systemInputMethods = root.appendingPathComponent("SystemInputMethods", isDirectory: true)
+        let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try makeBundle(
+            at: bundle,
+            version: "0.4.0",
+            build: "10",
+            bundleIdentifier: "com.wrong.identifier",
+            includeVisibleInputMode: false
+        )
+
+        // Unmigrated legacy providers.json -> warns provider_storage_legacy_unmigrated.
+        try Data(#"{"schemaVersion":1,"profiles":[]}"#.utf8)
+            .write(to: support.appendingPathComponent("providers.json"))
+
+        let invalidSigning = InstallationDiagnosticsSnapshot.CodeSigningSection(
+            signatureKind: .invalid,
+            teamIdentifier: "TEAM123456",
+            authority: "Apple Development: Test",
+            hardenedRuntime: false,
+            isValid: false
+        )
+        let snapshot = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            inputMethodBundleURL: bundle,
+            runningBundleURL: nil,
+            systemInputMethodsURL: systemInputMethods,
+            codeSigningInspector: FixedCodeSigningInspector(section: invalidSigning)
+        )
+
+        XCTAssertTrue(snapshot.failures.contains("bundle_identifier_mismatch"))
+        XCTAssertTrue(snapshot.failures.contains("input_mode_missing"))
+        XCTAssertTrue(snapshot.failures.contains("codesign_invalid"))
+        XCTAssertEqual(snapshot.codeSigning, invalidSigning)
+        XCTAssertTrue(snapshot.warnings.contains("provider_storage_legacy_unmigrated"))
+
+        // Adding canonical providers.v2.json alongside providers.json -> warns provider_storage_legacy_diverged.
+        try Data(#"{"schemaVersion":2,"revision":1,"profiles":[]}"#.utf8)
+            .write(to: support.appendingPathComponent("providers.v2.json"))
+        let divergedSnapshot = InstallationDiagnosticsSnapshot.collect(
+            homeDirectoryURL: home,
+            applicationSupportURL: support,
+            inputMethodBundleURL: bundle,
+            runningBundleURL: nil,
+            systemInputMethodsURL: systemInputMethods,
+            codeSigningInspector: FixedCodeSigningInspector(
+                section: .init(
+                    signatureKind: .appleDevelopment,
+                    teamIdentifier: "DEVTEAM",
+                    authority: "Apple Development: Local",
+                    hardenedRuntime: true,
+                    isValid: true
+                )
+            )
+        )
+        XCTAssertTrue(divergedSnapshot.warnings.contains("provider_storage_legacy_diverged"))
+        XCTAssertFalse(divergedSnapshot.failures.contains("codesign_invalid"))
+        XCTAssertEqual(divergedSnapshot.codeSigning.signatureKind, .appleDevelopment)
+        XCTAssertTrue(divergedSnapshot.codeSigning.isValid)
+        XCTAssertTrue(divergedSnapshot.codeSigning.hardenedRuntime)
+    }
+
+    func testSecurityCodeSigningInspectorClassifiesSignaturesAndDetectsTampering() throws {
+        XCTAssertEqual(
+            SecurityBundleCodeSigningInspector.classifyValidSignature(
+                flags: 0x0002,
+                authority: nil
+            ),
+            .adHoc
+        )
+        XCTAssertEqual(
+            SecurityBundleCodeSigningInspector.classifyValidSignature(
+                flags: 0x10000,
+                authority: "Developer ID Application: KnowType (ABCD123456)"
+            ),
+            .developerID
+        )
+        XCTAssertEqual(
+            SecurityBundleCodeSigningInspector.classifyValidSignature(
+                flags: 0,
+                authority: "Apple Development: Developer (ABCD123456)"
+            ),
+            .appleDevelopment
+        )
+
+        #if os(macOS)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("knowtype-secstaticcode-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
+        try makeBundle(at: bundle, version: "1.0.0", build: "1")
+        // Copy a genuine Mach-O binary so codesign produces a real bundle signature.
+        let executableURL = bundle.appendingPathComponent("Contents/MacOS/KnowTypeInputMethodApp")
+        try FileManager.default.removeItem(at: executableURL)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executableURL)
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("Contents/Frameworks/librime.1.dylib"))
+
+        let inspector = SecurityBundleCodeSigningInspector()
+
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", bundle.path]
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+
+        let signedResult = inspector.inspect(bundleURL: bundle)
+        XCTAssertEqual(signedResult.signatureKind, .adHoc)
+        XCTAssertTrue(signedResult.isValid)
+
+        // Tamper a sealed resource file inside the signed bundle -> must classify as invalid.
+        let tamperedResource = bundle.appendingPathComponent("Contents/Resources/rime-data/tampered.txt")
+        try Data("tampered".utf8).write(to: tamperedResource)
+
+        let tamperedResult = inspector.inspect(bundleURL: bundle)
+        XCTAssertEqual(tamperedResult.signatureKind, .invalid)
+        XCTAssertFalse(tamperedResult.isValid)
+        #endif
+    }
+
+    private func makeBundle(
+        at url: URL,
+        version: String,
+        build: String,
+        bundleIdentifier: String = "com.knowtype.inputmethod.KnowType",
+        includeVisibleInputMode: Bool = true
+    ) throws {
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(
             at: contents.appendingPathComponent("MacOS", isDirectory: true),
@@ -320,12 +527,30 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         try Data().write(to: executableURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executableURL.path)
         try Data().write(to: contents.appendingPathComponent("Frameworks/librime.1.dylib"))
-        let plist: [String: Any] = [
-            "CFBundleIdentifier": "com.knowtype.inputmethod.KnowType",
+        var plist: [String: Any] = [
+            "CFBundleIdentifier": bundleIdentifier,
             "CFBundleShortVersionString": version,
             "CFBundleVersion": build
         ]
+        if includeVisibleInputMode {
+            plist["ComponentInputModeDict"] = [
+                "tsInputModeListKey": [
+                    "com.knowtype.inputmethod.KnowType.Hans": [
+                        "TISInputSourceID": "com.knowtype.inputmethod.KnowType.Hans",
+                        "tsInputModeIsVisibleKey": true
+                    ]
+                ]
+            ]
+        }
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try data.write(to: contents.appendingPathComponent("Info.plist"))
+    }
+}
+
+private struct FixedCodeSigningInspector: BundleCodeSigningInspecting {
+    let section: InstallationDiagnosticsSnapshot.CodeSigningSection
+
+    func inspect(bundleURL _: URL) -> InstallationDiagnosticsSnapshot.CodeSigningSection {
+        section
     }
 }
