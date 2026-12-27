@@ -14,6 +14,12 @@ public struct OllamaNativeProvider: LLMProvider {
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
         var urlRequest = URLRequest(url: try configuration.endpoint(path: "/api/chat"))
         applyCommonHeaders(&urlRequest, configuration: configuration)
+        if let apiKey = configuration.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !apiKey.isEmpty,
+           isValidHTTPHeaderValue(apiKey),
+           urlRequest.value(forHTTPHeaderField: "Authorization") == nil {
+            urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
 
         urlRequest.httpBody = try jsonData([
             "model": configuration.model,

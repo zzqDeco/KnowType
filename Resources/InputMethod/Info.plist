@@ -61,8 +61,6 @@
   <false/>
   <key>NSSupportsSuddenTermination</key>
   <false/>
-  <key>KnowTypeProviderProfileStorageGeneration</key>
-  <integer>2</integer>
   <key>TISIntendedLanguage</key>
   <string>zh-Hans</string>
   <key>TISInputSourceID</key>

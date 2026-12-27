@@ -21,6 +21,7 @@ let acceptedFeedbackFileLock = NSLock()
 let lexicalProfileFileLock = NSLock()
 let typingEventFileLock = NSLock()
 let maximumAcceptedStoreFileByteCount = 8 * 1_024 * 1_024
+let maximumLegacyDocumentMigrationByteCount = 256 * 1_024
 
 func lexicalProfileLockURL(jsonURL: URL?, markdownURL: URL?) -> URL? {
     (jsonURL ?? markdownURL)?
@@ -173,8 +174,21 @@ func fileStatStamp(at url: URL) -> FileStatStamp? {
 }
 
 func readBoundedData(at url: URL, limit: Int) throws -> Data {
-    let handle = try FileHandle(forReadingFrom: url)
-    defer { try? handle.close() }
+    let fd = openWithEINTR(url.path, flags: O_RDONLY | O_CLOEXEC, mode: 0)
+    guard fd >= 0 else {
+        throw posixError()
+    }
+    var metadata = stat()
+    guard Darwin.fstat(fd, &metadata) == 0 else {
+        let err = errno
+        _ = Darwin.close(fd)
+        throw posixError(from: err)
+    }
+    if (metadata.st_mode & S_IFMT) == S_IFDIR {
+        _ = Darwin.close(fd)
+        throw posixError(from: EISDIR)
+    }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     return try readBoundedData(from: handle, limit: limit)
 }
 
@@ -197,8 +211,21 @@ func readBoundedData(from handle: FileHandle, limit: Int) throws -> Data {
 
 func readFilePrefix(at url: URL, maxBytes: Int) throws -> (data: Data, truncated: Bool) {
     let limit = max(0, maxBytes)
-    let handle = try FileHandle(forReadingFrom: url)
-    defer { try? handle.close() }
+    let fd = openWithEINTR(url.path, flags: O_RDONLY | O_CLOEXEC, mode: 0)
+    guard fd >= 0 else {
+        throw posixError()
+    }
+    var metadata = stat()
+    guard Darwin.fstat(fd, &metadata) == 0 else {
+        let err = errno
+        _ = Darwin.close(fd)
+        throw posixError(from: err)
+    }
+    if (metadata.st_mode & S_IFMT) == S_IFDIR {
+        _ = Darwin.close(fd)
+        throw posixError(from: EISDIR)
+    }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     var data = Data()
     while data.count <= limit {
         let remaining = limit - data.count
@@ -242,6 +269,128 @@ func appendPrivateData(
     }
 }
 
+// MARK: - Private Directories & Legacy Document Migration
+
+func createPrivateDirectory(
+    at directoryURL: URL,
+    fileManager: FileManager = .default
+) throws {
+    let standardized = directoryURL.standardizedFileURL
+    var missingAncestors: [URL] = []
+    var cursor = standardized
+    while !fileManager.fileExists(atPath: cursor.path) {
+        missingAncestors.append(cursor)
+        let parent = cursor.deletingLastPathComponent()
+        if parent.path == cursor.path {
+            break
+        }
+        cursor = parent
+    }
+    try fileManager.createDirectory(
+        at: standardized,
+        withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700]
+    )
+    for createdURL in missingAncestors {
+        let fd = openWithEINTR(
+            createdURL.path,
+            flags: O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+            mode: 0
+        )
+        guard fd >= 0 else { continue }
+        defer { _ = Darwin.close(fd) }
+        _ = fchmodWithEINTR(fd, mode: mode_t(0o700))
+    }
+}
+
+private func pathWithoutTrailingSlash(_ path: String) -> String {
+    var trimmed = path
+    while trimmed.count > 1, trimmed.hasSuffix("/") {
+        trimmed.removeLast()
+    }
+    return trimmed
+}
+
+@discardableResult
+func migrateLegacyKnowTypeFileIfNeeded(
+    filename: String,
+    to targetURL: URL,
+    legacyHomeURL: URL?,
+    fileManager: FileManager = .default
+) throws -> Bool {
+    guard let legacyHomeURL else {
+        return false
+    }
+    guard !fileManager.fileExists(atPath: targetURL.path) else {
+        return false
+    }
+
+    let legacyDirectoryURL = legacyHomeURL.appendingPathComponent(".knowtype", isDirectory: true)
+    let legacyFileURL = legacyDirectoryURL.appendingPathComponent(filename, isDirectory: false)
+    guard legacyFileURL.standardizedFileURL != targetURL.standardizedFileURL else {
+        return false
+    }
+
+    let legacyDirectoryPath = pathWithoutTrailingSlash(legacyDirectoryURL.path)
+    var dirMetadata = stat()
+    guard legacyDirectoryPath.withCString({ lstat($0, &dirMetadata) }) == 0,
+          (dirMetadata.st_mode & S_IFMT) == S_IFDIR else {
+        return false
+    }
+
+    let legacyFilePath = pathWithoutTrailingSlash(legacyFileURL.path)
+    var fileMetadata = stat()
+    guard legacyFilePath.withCString({ lstat($0, &fileMetadata) }) == 0,
+          (fileMetadata.st_mode & S_IFMT) == S_IFREG else {
+        return false
+    }
+
+    let dirFD = openWithEINTR(
+        legacyDirectoryPath,
+        flags: O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+        mode: 0
+    )
+    guard dirFD >= 0 else {
+        return false
+    }
+    defer { _ = Darwin.close(dirFD) }
+
+    let fileFD: Int32 = filename.withCString { cName in
+        while true {
+            let fd = Darwin.openat(dirFD, cName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            if fd >= 0 || errno != EINTR {
+                return fd
+            }
+        }
+    }
+    guard fileFD >= 0 else {
+        return false
+    }
+
+    var openedMetadata = stat()
+    guard Darwin.fstat(fileFD, &openedMetadata) == 0,
+          (openedMetadata.st_mode & S_IFMT) == S_IFREG else {
+        _ = Darwin.close(fileFD)
+        return false
+    }
+
+    let handle = FileHandle(fileDescriptor: fileFD, closeOnDealloc: true)
+    let data: Data
+    do {
+        data = try readBoundedData(from: handle, limit: maximumLegacyDocumentMigrationByteCount)
+    } catch {
+        return false
+    }
+
+    let targetDirectory = targetURL.deletingLastPathComponent()
+    try createPrivateDirectory(at: targetDirectory, fileManager: fileManager)
+    guard !fileManager.fileExists(atPath: targetURL.path) else {
+        return false
+    }
+    try secureAtomicWrite(data, to: targetURL, fileManager: fileManager)
+    return true
+}
+
 // MARK: - Private Atomic File Writes
 
 func writePrivateTemporaryFile(
@@ -253,7 +402,7 @@ func writePrivateTemporaryFile(
     beforePermissions: (() throws -> Void)? = nil
 ) throws -> URL {
     let directory = destinationURL.deletingLastPathComponent()
-    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    try createPrivateDirectory(at: directory, fileManager: fileManager)
     try beforeWrite?()
 
     var temporaryURL: URL?
@@ -353,9 +502,9 @@ func withExclusiveFileLock<T>(
         return try body()
     }
 
-    try fileManager.createDirectory(
+    try createPrivateDirectory(
         at: lockURL.deletingLastPathComponent(),
-        withIntermediateDirectories: true
+        fileManager: fileManager
     )
     let fd = openWithEINTR(
         lockURL.path,
@@ -484,9 +633,9 @@ func appendJSONLLine(
     to url: URL,
     fileManager: FileManager = .default
 ) throws -> Int {
-    try fileManager.createDirectory(
+    try createPrivateDirectory(
         at: url.deletingLastPathComponent(),
-        withIntermediateDirectories: true
+        fileManager: fileManager
     )
     var line = encodedJSON
     line.append(0x0A)

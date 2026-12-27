@@ -86,7 +86,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "KnowTypeInputSourceTool",
-            dependencies: ["KnowTypeInputSourceSupport", "KnowTypeProviders"],
+            dependencies: ["KnowTypeInputSourceSupport"],
             path: "Sources/KnowTypeInputSourceTool",
             linkerSettings: [
                 .linkedFramework("Carbon", .when(platforms: [.macOS]))

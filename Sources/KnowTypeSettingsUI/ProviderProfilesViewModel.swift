@@ -728,7 +728,6 @@ public final class ProviderProfilesViewModel: ObservableObject {
     ) throws -> ProviderConfiguration {
         let trimmedAPIKey = draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedAPIKey.isEmpty,
-              draft.kind != .ollamaNative,
               let draftSecretName = draft.secretName else {
             return try ProviderProfileEditingPolicy.makeConnectionConfiguration(
                 draft: draft,

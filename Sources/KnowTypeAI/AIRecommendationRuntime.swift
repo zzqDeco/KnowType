@@ -1344,11 +1344,22 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
     }
 
     static func join(prefix: String, continuation: String) -> String {
-        if prefix.range(of: #"\p{Han}$"#, options: .regularExpression) != nil,
-           continuation.range(of: #"^[A-Za-z0-9]"#, options: .regularExpression) != nil {
+        if let lastPrefixCharacter = prefix.last,
+           lastPrefixCharacter.unicodeScalars.contains(where: { $0.properties.isIdeographic }),
+           let firstContinuationScalar = continuation.unicodeScalars.first,
+           Self.isASCIIAlphanumeric(firstContinuationScalar) {
             return "\(prefix) \(continuation)"
         }
         return "\(prefix)\(continuation)"
+    }
+
+    private static func isASCIIAlphanumeric(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x30...0x39, 0x41...0x5A, 0x61...0x7A:
+            return true
+        default:
+            return false
+        }
     }
 
     private func record(
@@ -1397,8 +1408,6 @@ public actor AIRecommendationRuntime: AIRecommendationProviding {
             return "missing_api_key"
         case .invalidTemplate:
             return "invalid_template"
-        case .unsupportedKind(let kind):
-            return "unsupported_kind_\(kind.rawValue)"
         }
     }
 

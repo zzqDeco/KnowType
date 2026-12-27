@@ -73,7 +73,13 @@ public struct KeychainSecretStore: SecretStore {
         if status == errSecSuccess {
             return
         }
-        guard status == errSecItemNotFound else {
+        if status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            // Refresh stale ACL from a prior ad-hoc build by deleting and re-adding the item.
+            let deleteStatus = backend.delete(lookupQuery as CFDictionary)
+            guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+                throw KeychainError.osStatus(deleteStatus)
+            }
+        } else if status != errSecItemNotFound {
             throw KeychainError.osStatus(status)
         }
 

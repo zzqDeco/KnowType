@@ -192,7 +192,8 @@ public struct ProviderConfiguration: Codable, Sendable, Equatable {
     }
 
     func endpoint(path: String) throws -> URL {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
+        guard let validatedBaseURL = ProviderEndpointURLPolicy.validatedHTTPURL(baseURL.absoluteURL.absoluteString),
+              var components = URLComponents(url: validatedBaseURL, resolvingAgainstBaseURL: true),
               components.scheme?.isEmpty == false,
               components.host?.isEmpty == false else {
             throw ProviderError.invalidResponse("invalid provider base URL")
@@ -224,7 +225,8 @@ public struct ProviderConfiguration: Codable, Sendable, Equatable {
             basePath = basePath.isEmpty ? suffix : "\(basePath)/\(suffix)"
         }
         components.percentEncodedPath = basePath.isEmpty ? "/" : "/\(basePath)"
-        guard let url = components.url else {
+        guard let url = components.url,
+              ProviderEndpointURLPolicy.validatedHTTPURL(url.absoluteString) != nil else {
             throw ProviderError.invalidResponse("could not construct provider endpoint URL")
         }
         return url
@@ -309,7 +311,6 @@ public enum ProviderError: Error, Equatable, CustomStringConvertible, LocalizedE
     case httpStatus(Int, String)
     case missingAPIKey
     case invalidTemplate(String)
-    case unsupportedKind(ProviderKind)
 
     public var description: String {
         switch self {
@@ -321,8 +322,6 @@ public enum ProviderError: Error, Equatable, CustomStringConvertible, LocalizedE
             return "Provider requires an API key"
         case .invalidTemplate(let message):
             return "Invalid custom HTTP template: \(message)"
-        case .unsupportedKind(let kind):
-            return "Unsupported provider kind: \(kind.rawValue)"
         }
     }
 

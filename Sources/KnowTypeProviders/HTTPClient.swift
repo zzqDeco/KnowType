@@ -381,13 +381,41 @@ func sanitizedTimeoutSeconds(_ value: TimeInterval) -> TimeInterval {
     return min(value, URLSessionHTTPClient.resourceTimeoutSeconds)
 }
 
+func isValidHTTPHeaderName(_ name: String) -> Bool {
+    guard !name.isEmpty else {
+        return false
+    }
+    return name.unicodeScalars.allSatisfy { scalar in
+        scalar.value > 0x20
+            && scalar.value < 0x7F
+            && scalar != ":"
+    }
+}
+
+func isValidHTTPHeaderValue(_ value: String) -> Bool {
+    !value.unicodeScalars.contains { scalar in
+        scalar == "\r" || scalar == "\n" || scalar.value == 0x00
+    }
+}
+
+func applyValidatedHeaders(_ headers: [String: String], to request: inout URLRequest) {
+    for (rawKey, value) in headers {
+        guard !rawKey.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0.value == 0x00 }) else {
+            continue
+        }
+        let key = rawKey.trimmingCharacters(in: .whitespaces)
+        guard isValidHTTPHeaderName(key), isValidHTTPHeaderValue(value) else {
+            continue
+        }
+        request.setValue(value, forHTTPHeaderField: key)
+    }
+}
+
 func applyCommonHeaders(_ request: inout URLRequest, configuration: ProviderConfiguration) {
     request.timeoutInterval = sanitizedTimeoutSeconds(configuration.timeoutSeconds)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    for (key, value) in configuration.headers {
-        request.setValue(value, forHTTPHeaderField: key)
-    }
+    applyValidatedHeaders(configuration.headers, to: &request)
 }
 
 func validateHTTPResponse(_ response: HTTPURLResponse, data: Data) throws {

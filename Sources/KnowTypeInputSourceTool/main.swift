@@ -1,7 +1,6 @@
 import Carbon
 import Foundation
 import KnowTypeInputSourceSupport
-import KnowTypeProviders
 
 private let defaultParentID = KnowTypeInputSourceIDs.parent
 private let defaultModeID = KnowTypeInputSourceIDs.activeMode
@@ -34,10 +33,6 @@ private func usage(_ message: String? = nil, exitCode: ExitCode = .usage) -> Nev
           knowtype-inputsource-tool bootstrap --path PATH [--parent-id ID] [--mode-id ID] [--legacy-mode-id ID] [--select] [--require-selected]
           knowtype-inputsource-tool purge-legacy --path PATH [--parent-id ID] [--mode-id ID] [--legacy-mode-id ID]
           knowtype-inputsource-tool select [--parent-id ID] [--mode-id ID] [--require-selected]
-          knowtype-inputsource-tool migrate-provider-profiles
-          knowtype-inputsource-tool downgrade-provider-profiles
-          knowtype-inputsource-tool rollback-provider-profile-migration --expected-revision REVISION
-          knowtype-inputsource-tool check-legacy-provider-storage --path PATH
           knowtype-inputsource-tool write-install-state --path PATH
           knowtype-inputsource-tool write-backup-manifest --path PATH
 
@@ -1104,60 +1099,6 @@ private func selectMode(
     return (selectStatus, false)
 }
 
-private func isJSONBoolean(_ value: Any) -> Bool {
-    if type(of: value) == Bool.self {
-        return true
-    }
-    if let number = value as? NSNumber {
-        return CFGetTypeID(number) == CFBooleanGetTypeID()
-    }
-    return false
-}
-
-private func checkLegacyProviderStorage(path: String) -> Int32 {
-    guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
-        return 0
-    }
-    guard (attributes[.type] as? FileAttributeType) != .typeSymbolicLink
-        || FileManager.default.fileExists(atPath: path) else {
-        return 1
-    }
-    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-          let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let rawSchemaVersion = payload["schemaVersion"],
-          !isJSONBoolean(rawSchemaVersion),
-          let schemaNumber = rawSchemaVersion as? NSNumber,
-          !CFNumberIsFloatType(schemaNumber),
-          schemaNumber.intValue == 1,
-          let profiles = payload["profiles"] as? [Any] else {
-        return 1
-    }
-    let requiredStrings = ["id", "displayName", "kind", "baseURL", "model"]
-    let optionalStrings = ["secretName", "customBodyTemplate", "customResponsePath"]
-    let allowedKinds = Set([
-        "openai_chat", "openai_responses", "anthropic_messages",
-        "gemini_native", "ollama_native", "custom_http"
-    ])
-    for item in profiles {
-        guard let profile = item as? [String: Any] else { return 1 }
-        if requiredStrings.contains(where: { !(profile[$0] is String) }) { return 1 }
-        guard let kind = profile["kind"] as? String, allowedKinds.contains(kind) else { return 1 }
-        guard let rawTimeout = profile["timeoutSeconds"],
-              !isJSONBoolean(rawTimeout),
-              let timeoutNumber = rawTimeout as? NSNumber,
-              timeoutNumber.doubleValue.isFinite else { return 1 }
-        guard let rawHeaders = profile["headers"] as? [String: Any],
-              rawHeaders.values.allSatisfy({ $0 is String }) else { return 1 }
-        guard let rawDefault = profile["isDefault"], isJSONBoolean(rawDefault) else { return 1 }
-        for field in optionalStrings {
-            if let value = profile[field], !(value is NSNull), !(value is String) {
-                return 1
-            }
-        }
-    }
-    return 0
-}
-
 private func writeJSONObject(_ object: [String: Any], to path: String) -> Int32 {
     do {
         let url = URL(fileURLWithPath: path)
@@ -1335,25 +1276,6 @@ case "select":
     let requireSelected = arguments.flag("--require-selected")
     arguments.ensureConsumed()
     _ = selectMode(parentID: parentID, modeID: modeID, requireSelected: requireSelected)
-case "migrate-provider-profiles":
-    arguments.ensureConsumed()
-    exit(ProviderProfileStorageCommand.migrate())
-case "downgrade-provider-profiles":
-    arguments.ensureConsumed()
-    exit(ProviderProfileStorageCommand.downgradeForLegacyRuntime())
-case "rollback-provider-profile-migration":
-    guard let rawRevision = arguments.option("--expected-revision"),
-          let revision = UInt64(rawRevision) else {
-        usage("rollback-provider-profile-migration requires a valid unsigned integer --expected-revision")
-    }
-    arguments.ensureConsumed()
-    exit(ProviderProfileStorageCommand.rollback(expectedCanonicalRevision: revision))
-case "check-legacy-provider-storage":
-    guard let path = arguments.option("--path"), !path.isEmpty else {
-        usage("check-legacy-provider-storage requires --path")
-    }
-    arguments.ensureConsumed()
-    exit(checkLegacyProviderStorage(path: path))
 case "write-install-state":
     guard let path = arguments.option("--path"), !path.isEmpty else {
         usage("write-install-state requires --path")

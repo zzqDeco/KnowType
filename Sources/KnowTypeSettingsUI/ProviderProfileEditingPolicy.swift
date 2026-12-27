@@ -327,9 +327,9 @@ enum ProviderProfileEditingPolicy {
         switch profile.kind {
         case .openAIChat, .openAIResponses:
             return isLocalBaseURL(profile.baseURL)
-        case .customHTTP:
+        case .ollamaNative, .customHTTP:
             return true
-        case .anthropicMessages, .geminiNative, .ollamaNative:
+        case .anthropicMessages, .geminiNative:
             return false
         }
     }

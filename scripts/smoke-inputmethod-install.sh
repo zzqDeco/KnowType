@@ -180,12 +180,6 @@ declare -F knowtype_remove_stale_preferencepane_if_safe >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load stale PreferencePane cleanup helper"
 declare -F knowtype_validate_install_backup_for_restore >/dev/null ||
   die "scripts/lib/inputmethod-installation.sh did not load backup validation helper"
-declare -F knowtype_legacy_provider_storage_is_compatible >/dev/null ||
-  die "scripts/lib/inputmethod-installation.sh did not load legacy provider validation helpers"
-declare -F knowtype_provider_storage_is_pre_v2_compatible >/dev/null ||
-  die "scripts/lib/inputmethod-installation.sh did not load provider storage compatibility helpers"
-declare -F knowtype_migrate_provider_storage_for_bundle >/dev/null ||
-  die "scripts/lib/inputmethod-installation.sh did not load provider storage migration helpers"
 
 # Verify lsregister awk parser scopes records and preserves colons in paths.
 ls_parsed="$(
@@ -216,45 +210,6 @@ provider_tool_path="$(CONFIGURATION=debug knowtype_inputsource_tool "$ROOT_DIR" 
 diagnostics_tool_path="$(CONFIGURATION=debug knowtype_diagnostics_tool "$ROOT_DIR" "$ROOT_DIR/scripts")"
 export KNOWTYPE_INPUTSOURCE_TOOL="$provider_tool_path"
 export KNOWTYPE_DIAGNOSTICS_TOOL="$diagnostics_tool_path"
-
-make_smoke_temp_dir "knowtype-legacy-provider-validation" legacy_validation_root
-printf '%s\n' '{"schemaVersion":1,"profiles":[]}' >"$legacy_validation_root/valid.json"
-printf '%s\n' '{"schemaVersion":2,"profiles":[]}' >"$legacy_validation_root/future.json"
-printf '%s\n' '{"schemaVersion":true,"profiles":[]}' >"$legacy_validation_root/bool.json"
-printf '%s\n' '{"schemaVersion":1,"profiles":[{}]}' >"$legacy_validation_root/incomplete.json"
-knowtype_legacy_provider_storage_is_compatible "$legacy_validation_root/valid.json" ||
-  die "legacy provider validation rejected a valid schema-v1 envelope"
-for invalid_legacy_path in \
-  "$legacy_validation_root/future.json" \
-  "$legacy_validation_root/bool.json" \
-  "$legacy_validation_root/incomplete.json"; do
-  if knowtype_legacy_provider_storage_is_compatible "$invalid_legacy_path"; then
-    die "legacy provider validation accepted incompatible metadata: $invalid_legacy_path"
-  fi
-done
-
-pre_v2_storage_root="$legacy_validation_root/storage"
-mkdir -p "$pre_v2_storage_root"
-knowtype_provider_storage_is_pre_v2_compatible "$pre_v2_storage_root" ||
-  die "pre-v2 provider compatibility rejected empty storage"
-cp "$legacy_validation_root/valid.json" "$pre_v2_storage_root/providers.json"
-knowtype_provider_storage_is_pre_v2_compatible "$pre_v2_storage_root" ||
-  die "pre-v2 provider compatibility rejected a valid legacy envelope"
-printf '{}\n' >"$pre_v2_storage_root/providers.v2.json"
-if knowtype_provider_storage_is_pre_v2_compatible "$pre_v2_storage_root"; then
-  die "pre-v2 provider compatibility accepted canonical metadata"
-fi
-rm -f "$pre_v2_storage_root/providers.v2.json"
-printf '{}\n' >"$pre_v2_storage_root/providers.legacy.json"
-if knowtype_provider_storage_is_pre_v2_compatible "$pre_v2_storage_root"; then
-  die "pre-v2 provider compatibility accepted an interrupted migration snapshot"
-fi
-rm -f "$pre_v2_storage_root/providers.legacy.json"
-printf '{}\n' >"$pre_v2_storage_root/providers.legacy-conflict.interrupted.json"
-if knowtype_provider_storage_is_pre_v2_compatible "$pre_v2_storage_root"; then
-  die "pre-v2 provider compatibility accepted an interrupted migration claim"
-fi
-rm -rf "$legacy_validation_root"
 
 make_smoke_temp_dir "knowtype-manifest-smoke" manifest_smoke_root
 mkdir -p "$manifest_smoke_root/one" "$manifest_smoke_root/two"
@@ -314,9 +269,6 @@ assert_equals "$smoke_short_version" \
 assert_equals "$smoke_build_version" \
   "$(plist_read ":CFBundleVersion" "$bundle_path/Contents/Info.plist")" \
   "input-method build version override"
-assert_equals "2" \
-  "$(plist_read ":KnowTypeProviderProfileStorageGeneration" "$bundle_path/Contents/Info.plist")" \
-  "provider profile storage generation"
 
 # Run the Rime runtime check from the repository SwiftPM executable, not the
 # packaged app bundle. macOS may SIGKILL a second IMK app process with the same
@@ -334,48 +286,6 @@ fake_support_dir="$install_state_tmp/Application Support/KnowType"
 mkdir -p "$fake_input_dir" "$fake_prefpane_dir" "$fake_support_dir"
 cp -R "$bundle_path" "$fake_input_dir/KnowType.app"
 
-migration_support_dir="$install_state_tmp/provider-migration"
-mkdir -p "$migration_support_dir"
-legacy_provider_fixture='{"schemaVersion":1,"profiles":[]}'
-printf '%s\n' "$legacy_provider_fixture" >"$migration_support_dir/providers.json"
-migration_output="$({
-  KNOWTYPE_APP_SUPPORT_DIR="$migration_support_dir" \
-    knowtype_migrate_provider_storage_for_bundle "$bundle_path" "$provider_tool_path"
-})"
-assert_contains "$migration_output" "provider.migration.status=migrated" "provider migration CLI output"
-migration_revision="$(printf '%s\n' "$migration_output" | awk -F= '/^provider\.migration\.revision=/{print $2; exit}')"
-[[ "$migration_revision" =~ ^[0-9]+$ ]] || die "provider migration CLI did not report a revision"
-assert_file "$migration_support_dir/providers.v2.json"
-assert_file "$migration_support_dir/providers.legacy.json"
-rollback_output="$({
-  KNOWTYPE_APP_SUPPORT_DIR="$migration_support_dir" \
-    "$provider_tool_path" rollback-provider-profile-migration --expected-revision "$migration_revision"
-})"
-assert_contains "$rollback_output" "provider.migration.rollback=ok" "provider migration rollback CLI output"
-[[ ! -e "$migration_support_dir/providers.v2.json" ]] || die "provider migration rollback left canonical metadata"
-assert_equals "$legacy_provider_fixture" "$(cat "$migration_support_dir/providers.json")" "provider migration rollback legacy metadata"
-second_migration_output="$({
-  KNOWTYPE_APP_SUPPORT_DIR="$migration_support_dir" \
-    "$provider_tool_path" migrate-provider-profiles
-})"
-assert_contains "$second_migration_output" "provider.migration.status=migrated" "second provider migration CLI output"
-downgrade_output="$({
-  KNOWTYPE_APP_SUPPORT_DIR="$migration_support_dir" \
-    "$provider_tool_path" downgrade-provider-profiles
-})"
-assert_contains "$downgrade_output" "provider.storage.downgrade.status=downgraded" "provider downgrade CLI output"
-[[ ! -e "$migration_support_dir/providers.v2.json" ]] || die "provider downgrade left canonical metadata"
-python3 - "$migration_support_dir/providers.json" <<'PY'
-import json
-import pathlib
-import sys
-
-payload = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-if payload.get("schemaVersion") != 1 or "revision" in payload:
-    raise SystemExit("provider downgrade did not produce a pre-v2-compatible payload")
-PY
-
-# Verify default build-mode dry run accurately reads generation 2 from repo Info.plist.
 build_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
   KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
@@ -383,8 +293,6 @@ build_dry_run_output="$(
   bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run
 )"
 assert_contains "$build_dry_run_output" "Source mode: local-build" "build dry run output"
-assert_contains "$build_dry_run_output" "migrate provider profiles to providers.v2.json" "build dry run output"
-assert_not_contains "$build_dry_run_output" "source app is pre-v2" "build dry run output"
 
 install_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
@@ -396,29 +304,12 @@ assert_contains "$install_dry_run_output" "Source mode: bundle" "install dry run
 assert_contains "$install_dry_run_output" "Install state: $fake_support_dir/install-state.json" "install dry run output"
 assert_contains "$install_dry_run_output" "Backup root: $fake_support_dir/Backups" "install dry run output"
 assert_contains "$install_dry_run_output" "Would create install backup" "install dry run output"
-assert_contains "$install_dry_run_output" "migrate provider profiles to providers.v2.json" "install dry run output"
 
 # Leading-zero --keep-backups must be parsed as base-10, not octal.
 KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
 KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
 KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run --from-bundle "$bundle_path" --keep-backups 08 >/dev/null
-
-pre_v2_bundle_path="$install_state_tmp/KnowType-pre-v2.app"
-cp -R "$bundle_path" "$pre_v2_bundle_path"
-/usr/libexec/PlistBuddy -c "Delete :KnowTypeProviderProfileStorageGeneration" \
-  "$pre_v2_bundle_path/Contents/Info.plist"
-pre_v2_dry_run_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-    "$ROOT_DIR/scripts/install-inputmethod.sh" \
-    --dry-run \
-    --no-verify \
-    --from-bundle "$pre_v2_bundle_path"
-)"
-assert_contains "$pre_v2_dry_run_output" "source app is pre-v2" "pre-v2 install dry run output"
-assert_contains "$pre_v2_dry_run_output" "old migration CLI would not be invoked" "pre-v2 install dry run output"
 
 release_zip_path="$install_state_tmp/KnowType-test-release.zip"
 release_zip_checksum_path="$install_state_tmp/KnowType-test-release.zip.sha256"
@@ -617,7 +508,6 @@ rollback_dry_run_output="$(
 assert_contains "$rollback_dry_run_output" "KnowType rollback dry run" "rollback dry run output"
 assert_contains "$rollback_dry_run_output" "$backup_id" "rollback dry run output"
 assert_contains "$rollback_dry_run_output" "Backup integrity: verified" "rollback dry run output"
-assert_contains "$rollback_dry_run_output" "supports provider storage generation 2" "rollback dry run output"
 rollback_latest_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \

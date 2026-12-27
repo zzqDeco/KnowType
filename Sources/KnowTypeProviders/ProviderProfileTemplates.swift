@@ -46,7 +46,6 @@ public enum ProviderProfileTemplates {
                 kind: kind,
                 baseURL: URL(string: "https://api.openai.com")!,
                 model: "gpt-4.1-mini",
-                secretName: "knowtype.openai_responses.apiKey",
                 isDefault: isDefault
             )
         case .anthropicMessages:
@@ -56,7 +55,6 @@ public enum ProviderProfileTemplates {
                 baseURL: URL(string: "https://api.anthropic.com")!,
                 model: "claude-haiku-4-5-20251001",
                 headers: ["anthropic-version": "2023-06-01"],
-                secretName: "knowtype.anthropic_messages.apiKey",
                 isDefault: isDefault
             )
         case .geminiNative:
@@ -65,7 +63,6 @@ public enum ProviderProfileTemplates {
                 kind: kind,
                 baseURL: URL(string: "https://generativelanguage.googleapis.com")!,
                 model: "gemini-3.5-flash",
-                secretName: "knowtype.gemini_native.apiKey",
                 isDefault: isDefault
             )
         case .ollamaNative:
@@ -86,35 +83,6 @@ public enum ProviderProfileTemplates {
                 customResponsePath: "candidates",
                 isDefault: isDefault
             )
-        }
-    }
-
-    public static func loadProfilesMigratingRetiredModels(
-        from store: any ProviderProfileStore
-    ) throws -> ProviderProfilesFile {
-        var loaded = try store.loadProfiles()
-        var mayRetryRevisionConflict = true
-
-        while true {
-            let migratedProfiles = migratingRetiredModels(in: loaded.profiles)
-            guard migratedProfiles != loaded.profiles else {
-                return loaded
-            }
-
-            do {
-                return try store.transactProfiles(expectedRevision: loaded.revision) { current in
-                    var updated = current
-                    updated.profiles = migratingRetiredModels(in: current.profiles)
-                    return updated
-                }
-            } catch let error as ProviderProfileStoreError {
-                guard mayRetryRevisionConflict,
-                      case .revisionConflict = error else {
-                    throw error
-                }
-                mayRetryRevisionConflict = false
-                loaded = try store.loadProfiles()
-            }
         }
     }
 

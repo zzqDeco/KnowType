@@ -145,6 +145,26 @@ public struct AIAcceptedLearningMaintenance {
     public var fileManager: FileManager
 
     public init(
+        applicationSupportDirectory supportURL: URL,
+        maxRecordCount: Int = AIAcceptedLearningStore.defaultMaxRecordCount,
+        fileManager: FileManager = .default
+    ) {
+        let aiDirectory = AIUserDirectory.forApplicationSupportDirectory(supportURL)
+        self.init(
+            historyURL: aiDirectory.rootURL.appendingPathComponent("accepted-ai-learning.jsonl", isDirectory: false),
+            summaryURL: aiDirectory.rootURL.appendingPathComponent("accepted-ai-summary.json", isDirectory: false),
+            mirrorURL: aiDirectory.acceptedLearningMirrorURL,
+            feedbackHistoryURL: aiDirectory.rootURL.appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: false),
+            feedbackSummaryURL: aiDirectory.rootURL.appendingPathComponent("accepted-ai-feedback-summary.json", isDirectory: false),
+            feedbackMirrorURL: aiDirectory.acceptedFeedbackMirrorURL,
+            lexicalJSONURL: aiDirectory.rootURL.appendingPathComponent("lexical-profile.json", isDirectory: false),
+            lexicalMarkdownURL: aiDirectory.lexicalProfileURL,
+            maxRecordCount: maxRecordCount,
+            fileManager: fileManager
+        )
+    }
+
+    public init(
         historyURL: URL = AIAcceptedLearningStore.defaultHistoryURL(),
         summaryURL: URL = AIAcceptedLearningStore.defaultSummaryURL(),
         mirrorURL: URL = AIUserDirectory.defaultDirectory().acceptedLearningMirrorURL,
@@ -445,6 +465,8 @@ public struct AIAcceptedLearningMaintenance {
                 try removeIfExists(summaryURL)
                 try removeIfExists(mirrorURL)
             }
+
+            try removeDerivedLexicalProfileCache()
         }
         synchronizePeerAcceptedLearningStores(for: historyURL)
         var result = status(action: "rebuilt")
@@ -499,7 +521,7 @@ public struct AIAcceptedLearningMaintenance {
     ) {
         let data: Data
         do {
-            data = try Data(contentsOf: historyURL)
+            data = try readBoundedData(at: historyURL, limit: maximumAcceptedStoreFileByteCount)
         } catch {
             if isStorageNoSuchFileError(error) {
                 return ([], 0, [])
@@ -531,7 +553,7 @@ public struct AIAcceptedLearningMaintenance {
 
     private func loadSummary() -> (exists: Bool, summary: AIAcceptedLanguageSummary?) {
         let exists = fileManager.fileExists(atPath: summaryURL.path)
-        guard let data = try? Data(contentsOf: summaryURL) else {
+        guard let data = try? readBoundedData(at: summaryURL, limit: maximumAcceptedStoreFileByteCount) else {
             return (exists, nil)
         }
         let decoder = JSONDecoder()
@@ -546,7 +568,7 @@ public struct AIAcceptedLearningMaintenance {
     ) {
         let data: Data
         do {
-            data = try Data(contentsOf: feedbackHistoryURL)
+            data = try readBoundedData(at: feedbackHistoryURL, limit: maximumAcceptedStoreFileByteCount)
         } catch {
             if isStorageNoSuchFileError(error) {
                 return ([], 0, [])
@@ -583,7 +605,7 @@ public struct AIAcceptedLearningMaintenance {
 
     private func loadFeedbackSummary() -> (exists: Bool, summary: AIAcceptedFeedbackSummary?) {
         let exists = fileManager.fileExists(atPath: feedbackSummaryURL.path)
-        guard let data = try? Data(contentsOf: feedbackSummaryURL) else {
+        guard let data = try? readBoundedData(at: feedbackSummaryURL, limit: maximumAcceptedStoreFileByteCount) else {
             return (exists, nil)
         }
         let decoder = JSONDecoder()
@@ -592,7 +614,8 @@ public struct AIAcceptedLearningMaintenance {
     }
 
     private func markdownContainsAcceptedAISummary() -> Bool {
-        guard let content = try? String(contentsOf: lexicalMarkdownURL, encoding: .utf8) else {
+        guard let data = try? readBoundedData(at: lexicalMarkdownURL, limit: maximumAcceptedStoreFileByteCount),
+              let content = String(data: data, encoding: .utf8) else {
             return false
         }
         for rawLine in content.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {

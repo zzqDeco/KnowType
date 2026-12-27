@@ -16,14 +16,16 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         let aiDir = support.appendingPathComponent("AI", isDirectory: true)
         let backupsDir = support.appendingPathComponent("Backups", isDirectory: true)
         let rimeUserDir = support.appendingPathComponent("Rime", isDirectory: true)
-        let dotKnowType = home.appendingPathComponent(".knowtype", isDirectory: true)
         let bundle = root.appendingPathComponent("KnowType.app", isDirectory: true)
 
         try FileManager.default.createDirectory(at: aiDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: rimeUserDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: dotKnowType, withIntermediateDirectories: true)
         try makeBundle(at: bundle, version: "0.3.0", build: "42")
+
+        try Data("env".utf8).write(to: aiDir.appendingPathComponent("ENV.md"))
+        try Data("correction".utf8).write(to: aiDir.appendingPathComponent("CORRECTION.md"))
+        try Data("- accepted-ai-summary: terms=1\n".utf8).write(to: aiDir.appendingPathComponent("LEXICAL_PROFILE.md"))
 
         // Provider profile with query + userinfo must be privacy-redacted via ProviderEndpointURLPolicy.
         try Data(
@@ -118,6 +120,12 @@ final class InstallationDiagnosticsSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.backups.count, 1)
         XCTAssertEqual(snapshot.backups.latest?.backupID, validBackupID)
         XCTAssertEqual(snapshot.backups.latest?.versionBuild, "0.1.0 (1)")
+        XCTAssertEqual(snapshot.userData.environmentDocument.path, aiDir.appendingPathComponent("ENV.md").path)
+        XCTAssertTrue(snapshot.userData.environmentDocument.exists)
+        XCTAssertEqual(snapshot.userData.correctionDocument.path, aiDir.appendingPathComponent("CORRECTION.md").path)
+        XCTAssertTrue(snapshot.userData.correctionDocument.exists)
+        XCTAssertEqual(snapshot.userData.lexicalProfileMirror.path, aiDir.appendingPathComponent("LEXICAL_PROFILE.md").path)
+        XCTAssertTrue(snapshot.userData.lexicalProfileMirror.exists)
         XCTAssertEqual(snapshot.userData.acceptedLearning.history.recordCount, 1)
         XCTAssertTrue(snapshot.userData.acceptedLearning.warnings.contains("invalid_history_lines:2"))
         XCTAssertEqual(snapshot.userData.acceptedLearning.feedback.history.recordCount, 1)

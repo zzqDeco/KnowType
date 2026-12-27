@@ -108,8 +108,10 @@ struct KnowTypeDiagnosticsTool {
         }
 
         let env = ProcessInfo.processInfo.environment
+        let envAppSupport = env["KNOWTYPE_APP_SUPPORT_DIR"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedAppSupport = appSupportPath
-            ?? env["KNOWTYPE_APP_SUPPORT_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (envAppSupport?.isEmpty == false ? envAppSupport : nil)
         let resolvedInstallState = installStatePath
             ?? env["KNOWTYPE_INSTALL_STATE_PATH"].flatMap { $0.isEmpty ? nil : $0 }
         let resolvedBackupRoot = backupRootPath
@@ -117,9 +119,12 @@ struct KnowTypeDiagnosticsTool {
         let resolvedRimeUserData = rimeUserDataPath
             ?? env["KNOWTYPE_RIME_USER_DATA_DIR"].flatMap { $0.isEmpty ? nil : $0 }
 
+        let resolvedAppSupportURL = resolvedAppSupport.map {
+            AIUserDirectory.applicationSupportDirectory(explicitPath: $0)
+        }
         let snapshot = InstallationDiagnosticsSnapshot.collect(
             homeDirectoryURL: homePath.map { URL(fileURLWithPath: $0, isDirectory: true) },
-            applicationSupportURL: resolvedAppSupport.map { URL(fileURLWithPath: $0, isDirectory: true) },
+            applicationSupportURL: resolvedAppSupportURL,
             inputMethodBundleURL: bundlePath.map { URL(fileURLWithPath: $0, isDirectory: true) },
             installStateURL: resolvedInstallState.map { URL(fileURLWithPath: $0, isDirectory: false) },
             backupRootURL: resolvedBackupRoot.map { URL(fileURLWithPath: $0, isDirectory: true) },

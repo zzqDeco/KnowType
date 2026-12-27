@@ -39,39 +39,75 @@ struct KnowTypeAcceptedLearningTool {
     }
 
     private static func run(arguments: [String]) throws -> CommandResult {
-        if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
+        if arguments.isEmpty {
             return CommandResult(stdout: usage() + "\n", exitCode: .ok)
         }
 
         var values = arguments
         let command = values.removeFirst()
-        let json = consumeFlag("--json", from: &values)
-        let yes: Bool
+        if command == "--help" || command == "-h" {
+            return CommandResult(stdout: usage() + "\n", exitCode: .ok)
+        }
+
+        var json = false
+        var yes = false
+        var appSupportPath: String?
+        var index = 0
+        while index < values.count {
+            let arg = values[index]
+            switch arg {
+            case "--json":
+                json = true
+                index += 1
+            case "--yes":
+                yes = true
+                index += 1
+            case "--app-support-dir":
+                let valueIndex = index + 1
+                guard valueIndex < values.count else {
+                    return CommandResult(
+                        stderr: "error: --app-support-dir requires a value\n\(usage())\n",
+                        exitCode: .usage
+                    )
+                }
+                let rawValue = values[valueIndex].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawValue.isEmpty else {
+                    return CommandResult(
+                        stderr: "error: --app-support-dir must not be empty\n\(usage())\n",
+                        exitCode: .usage
+                    )
+                }
+                appSupportPath = rawValue
+                index += 2
+            case "--help", "-h":
+                return CommandResult(stdout: usage() + "\n", exitCode: .ok)
+            default:
+                return CommandResult(
+                    stderr: "error: unknown argument: \(arg)\n\(usage())\n",
+                    exitCode: .usage
+                )
+            }
+        }
+
         switch command {
         case "clear":
-            yes = consumeFlag("--yes", from: &values)
+            break
         case "status", "rebuild":
-            if values.contains("--yes") {
+            if yes {
                 return CommandResult(
                     stderr: "error: --yes is only valid for clear\n\(usage())\n",
                     exitCode: .usage
                 )
             }
-            yes = false
         default:
             return CommandResult(
                 stderr: "error: unknown command: \(command)\n\(usage())\n",
                 exitCode: .usage
             )
         }
-        guard values.isEmpty else {
-            return CommandResult(
-                stderr: "error: unknown argument: \(values[0])\n\(usage())\n",
-                exitCode: .usage
-            )
-        }
 
-        let maintenance = AIAcceptedLearningMaintenance()
+        let supportURL = AIUserDirectory.applicationSupportDirectory(explicitPath: appSupportPath)
+        let maintenance = AIAcceptedLearningMaintenance(applicationSupportDirectory: supportURL)
         switch command {
         case "status":
             let status = maintenance.status()
@@ -103,14 +139,6 @@ struct KnowTypeAcceptedLearningTool {
                 exitCode: .usage
             )
         }
-    }
-
-    private static func consumeFlag(_ flag: String, from values: inout [String]) -> Bool {
-        guard let index = values.firstIndex(of: flag) else {
-            return false
-        }
-        values.remove(at: index)
-        return true
     }
 
     private static func render(_ status: AIAcceptedLearningMaintenanceStatus, json: Bool) throws -> String {
@@ -160,9 +188,15 @@ struct KnowTypeAcceptedLearningTool {
     private static func usage() -> String {
         """
         Usage:
-          knowtype-accepted-learning-tool status [--json]
-          knowtype-accepted-learning-tool rebuild [--json]
-          knowtype-accepted-learning-tool clear --yes [--json]
+          knowtype-accepted-learning-tool status [--app-support-dir PATH] [--json]
+          knowtype-accepted-learning-tool rebuild [--app-support-dir PATH] [--json]
+          knowtype-accepted-learning-tool clear --yes [--app-support-dir PATH] [--json]
+
+        Options:
+          --app-support-dir PATH   Override Application Support/KnowType directory path
+                                   (defaults to KNOWTYPE_APP_SUPPORT_DIR or ~/Library/Application Support/KnowType).
+          --json                   Print machine-readable JSON status output.
+          --yes                    Confirm deletion for the clear command.
 
         Maintains KnowType accepted AI learning and verified feedback history,
         summaries, and readable mirrors.

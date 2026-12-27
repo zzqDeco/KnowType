@@ -47,6 +47,51 @@ final class AIStoragePrimitivesTests: XCTestCase {
         XCTAssertEqual(entries, ["secret.json"])
     }
 
+    func testCreatePrivateDirectorySets0700OnIntermediateDirectories() throws {
+        let root = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nestedAI = root
+            .appendingPathComponent("Support", isDirectory: true)
+            .appendingPathComponent("KnowType", isDirectory: true)
+            .appendingPathComponent("AI", isDirectory: true)
+            .appendingPathComponent("events", isDirectory: true)
+
+        try createPrivateDirectory(at: nestedAI)
+
+        for createdDir in [
+            root.appendingPathComponent("Support"),
+            root.appendingPathComponent("Support/KnowType"),
+            root.appendingPathComponent("Support/KnowType/AI"),
+            nestedAI
+        ] {
+            let perms = try FileManager.default.attributesOfItem(atPath: createdDir.path)[.posixPermissions] as? NSNumber
+            XCTAssertEqual((perms?.intValue ?? 0) & 0o777, 0o700, createdDir.path)
+        }
+    }
+
+    func testTypingEventStoreInventoryCacheIsBoundedToMaximumEntries() throws {
+        let root = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let limit = TypingEventStore.maximumInventoryCacheEntryCount
+
+        for index in 0..<(limit + 6) {
+            let eventsDir = root.appendingPathComponent("events-\(index)", isDirectory: true)
+            let store = TypingEventStore(eventsDirectoryURL: eventsDir)
+            _ = try store.appendBounded(
+                AITypingEvent(
+                    appBundleID: "com.apple.TextEdit",
+                    appName: "TextEdit",
+                    rawInput: "ceshi\(index)",
+                    committedText: "测试\(index)",
+                    commitKind: .traditional,
+                    candidateSource: "rime"
+                )
+            )
+            XCTAssertLessThanOrEqual(TypingEventStore.inventoryCacheCountForTesting, limit)
+        }
+        XCTAssertEqual(TypingEventStore.inventoryCacheCountForTesting, limit)
+    }
+
     func testWithExistingExclusiveFileLockWorksInReadOnlyDirectoryAndDoubleChecks() throws {
         let directory = makeTempDir()
         defer {
@@ -743,7 +788,10 @@ final class AIStoragePrimitivesTests: XCTestCase {
         let isolatedHome = makeTempDir()
         defer { try? FileManager.default.removeItem(at: isolatedHome) }
 
-        func runTool(_ args: [String]) throws -> (exitCode: Int32, stdout: String, stderr: String) {
+        func runTool(
+            _ args: [String],
+            extraEnv: [String: String] = [:]
+        ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
             let stdoutURL = isolatedHome.appendingPathComponent("stdout-\(UUID().uuidString).txt")
             let stderrURL = isolatedHome.appendingPathComponent("stderr-\(UUID().uuidString).txt")
             FileManager.default.createFile(atPath: stdoutURL.path, contents: nil)
@@ -757,6 +805,10 @@ final class AIStoragePrimitivesTests: XCTestCase {
             process.arguments = args
             var env = ProcessInfo.processInfo.environment
             env["HOME"] = isolatedHome.path
+            env.removeValue(forKey: "KNOWTYPE_APP_SUPPORT_DIR")
+            for (key, value) in extraEnv {
+                env[key] = value
+            }
             process.environment = env
             let outHandle = try FileHandle(forWritingTo: stdoutURL)
             let errHandle = try FileHandle(forWritingTo: stderrURL)
@@ -804,6 +856,44 @@ final class AIStoragePrimitivesTests: XCTestCase {
             from: Data(statusJSON.stdout.utf8)
         )
         XCTAssertEqual(decodedStatus.schemaVersion, 1)
+
+        // 5. --app-support-dir flag and KNOWTYPE_APP_SUPPORT_DIR env both route paths cleanly.
+        let customSupportFlag = isolatedHome.appendingPathComponent("FlagSupport", isDirectory: true)
+        let flagStatus = try runTool(["status", "--app-support-dir", customSupportFlag.path, "--json"])
+        XCTAssertEqual(flagStatus.exitCode, 0, flagStatus.stderr)
+        let flagDecoded = try JSONDecoder().decode(
+            AIAcceptedLearningMaintenanceStatus.self,
+            from: Data(flagStatus.stdout.utf8)
+        )
+        XCTAssertEqual(
+            flagDecoded.history.path,
+            customSupportFlag.appendingPathComponent("AI/accepted-ai-learning.jsonl").path
+        )
+        XCTAssertEqual(
+            flagDecoded.mirror.path,
+            customSupportFlag.appendingPathComponent("AI/ACCEPTED_AI_LEARNING.md").path
+        )
+
+        let customSupportEnv = isolatedHome.appendingPathComponent("EnvSupport", isDirectory: true)
+        let envStatus = try runTool(
+            ["status", "--json"],
+            extraEnv: ["KNOWTYPE_APP_SUPPORT_DIR": customSupportEnv.path]
+        )
+        XCTAssertEqual(envStatus.exitCode, 0, envStatus.stderr)
+        let envDecoded = try JSONDecoder().decode(
+            AIAcceptedLearningMaintenanceStatus.self,
+            from: Data(envStatus.stdout.utf8)
+        )
+        XCTAssertEqual(
+            envDecoded.history.path,
+            customSupportEnv.appendingPathComponent("AI/accepted-ai-learning.jsonl").path
+        )
+
+        // 6. --app-support-dir with missing or empty value -> exit 2.
+        let missingAppSupport = try runTool(["status", "--app-support-dir"])
+        XCTAssertEqual(missingAppSupport.exitCode, 2)
+        let emptyAppSupport = try runTool(["status", "--app-support-dir", ""])
+        XCTAssertEqual(emptyAppSupport.exitCode, 2)
     }
 
     private func makeTempDir() -> URL {

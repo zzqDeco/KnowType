@@ -19,10 +19,8 @@ usage() {
 Usage: scripts/rollback-inputmethod.sh [--list] [--latest | --to BACKUP_ID] [--dry-run] [--force-stop-host]
 
 Restores a previously backed up KnowType.app.
-Rollback preserves user data. Before publishing a pre-v2 app, it converts the
-current provider profile metadata to the legacy numeric schema without changing
-profiles or Keychain secrets. It does not modify Rime userdb, ENV.md,
-CORRECTION.md, or LEXICAL_PROFILE.md.
+Rollback preserves user data. It does not modify provider profiles, Keychain
+secrets, Rime userdb, ENV.md, CORRECTION.md, or LEXICAL_PROFILE.md.
 
 Options:
   --list             List available backups.
@@ -78,19 +76,7 @@ target_dir="$(knowtype_inputmethod_target_dir)"
 restore_app_staging_dir=""
 current_app_staging_dir=""
 backup_materialized_dir=""
-provider_storage_downgraded=0
 inputsource_tool=""
-provider_profile_tool=""
-
-ensure_provider_profile_tool() {
-  if [[ -z "$provider_profile_tool" && -n "$inputsource_tool" && -x "$inputsource_tool" ]]; then
-    provider_profile_tool="$inputsource_tool"
-  fi
-  if [[ -z "$provider_profile_tool" ]]; then
-    provider_profile_tool="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR")" || return 1
-  fi
-  [[ -x "$provider_profile_tool" ]]
-}
 
 cleanup_restore_staging() {
   local exit_code=$?
@@ -110,139 +96,6 @@ require_input_method_host_stopped() {
     echo "Default rollback does not KILL the host because process shutdown can flush Rime user data." >&2
     exit 1
   fi
-}
-
-provider_storage_generation_for_bundle() {
-  local bundle_path="$1"
-  knowtype_plist_value \
-    "KnowTypeProviderProfileStorageGeneration" \
-    "$bundle_path/Contents/Info.plist"
-}
-
-run_provider_storage_downgrade() {
-  local provider_tool="$1"
-  local output=""
-  local status=""
-  if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    echo "error: provider storage downgrade failed; refusing to publish an incompatible pre-v2 app" >&2
-    return 1
-  fi
-  [[ -n "$output" ]] && printf '%s\n' "$output"
-  status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
-  case "$status" in
-    downgraded)
-      provider_storage_downgraded=1
-      ;;
-    already_legacy|unmanaged)
-      ;;
-    *)
-      echo "error: provider storage downgrade returned an unknown status" >&2
-      return 1
-      ;;
-  esac
-  return 0
-}
-
-prepare_provider_storage_for_restored_app() {
-  local restored_generation current_generation
-  restored_generation="$(provider_storage_generation_for_bundle "$backup_materialized_dir/KnowType.app" || true)"
-  if [[ "$restored_generation" =~ ^[0-9]+$ ]] && (( restored_generation >= 2 )); then
-    return 0
-  fi
-
-  current_generation="$(provider_storage_generation_for_bundle "$target_path" || true)"
-  if [[ "$current_generation" =~ ^[0-9]+$ ]] && (( current_generation >= 2 )); then
-    if ! ensure_provider_profile_tool; then
-      echo "error: provider profile helper is unavailable for storage downgrade" >&2
-      return 1
-    fi
-    run_provider_storage_downgrade "$provider_profile_tool"
-    return $?
-  fi
-
-  if knowtype_provider_storage_is_pre_v2_compatible; then
-    return 0
-  fi
-
-  if ensure_provider_profile_tool; then
-    run_provider_storage_downgrade "$provider_profile_tool"
-    return $?
-  fi
-
-  echo "error: provider storage cannot be downgraded for this pre-v2 backup because the helper is unavailable" >&2
-  echo "Reinstall the current KnowType build, then retry rollback." >&2
-  return 1
-}
-
-migrate_provider_storage_for_restored_app() {
-  local restored_generation
-  restored_generation="$(provider_storage_generation_for_bundle "$target_path" || true)"
-  if [[ ! "$restored_generation" =~ ^[0-9]+$ ]] || (( restored_generation < 2 )); then
-    return 0
-  fi
-  if ! ensure_provider_profile_tool; then
-    echo "error: provider profile helper is unavailable for migration" >&2
-    return 1
-  fi
-  if ! knowtype_migrate_provider_storage_for_bundle "$target_path" "$provider_profile_tool"; then
-    echo "error: provider profile migration failed; refusing to finalize the generation-2 rollback" >&2
-    return 1
-  fi
-}
-
-restore_current_app_after_failed_provider_migration() {
-  local previous_app="$current_app_staging_dir/KnowType.app"
-  local previous_generation=""
-  local provider_tool=""
-  local output=""
-  local status=""
-
-  [[ -d "$previous_app" ]] || return 1
-  previous_generation="$(provider_storage_generation_for_bundle "$previous_app" || true)"
-  if [[ ! "$previous_generation" =~ ^[0-9]+$ ]] || (( previous_generation < 2 )); then
-    if ensure_provider_profile_tool; then
-      provider_tool="$provider_profile_tool"
-    fi
-    if [[ ! -x "$provider_tool" ]] ||
-       ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
-      [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-      echo "error: provider metadata could not be returned to a pre-v2-compatible state; keeping the generation-2 app" >&2
-      return 1
-    fi
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
-    case "$status" in
-      downgraded|already_legacy|unmanaged)
-        ;;
-      *)
-        echo "error: provider storage downgrade returned an unknown status; keeping the generation-2 app" >&2
-        return 1
-        ;;
-    esac
-  fi
-
-  knowtype_remove_local_inputmethod_bundle_if_safe "$target_path" 0
-  mv "$previous_app" "$target_path"
-  rm -rf "$current_app_staging_dir"
-  current_app_staging_dir=""
-  return 0
-}
-
-reapply_provider_migration_after_abandoned_rollback() {
-  local provider_tool=""
-  if (( provider_storage_downgraded != 1 )); then
-    return 0
-  fi
-  if ensure_provider_profile_tool; then
-    provider_tool="$provider_profile_tool"
-  fi
-  if [[ -x "$provider_tool" ]] && "$provider_tool" migrate-provider-profiles >/dev/null 2>&1; then
-    provider_storage_downgraded=0
-    return 0
-  fi
-  echo "warning: could not reapply provider migration after app rollback was abandoned; rerun the installer" >&2
-  return 1
 }
 
 list_backups() {
@@ -345,19 +198,12 @@ if (( DRY_RUN == 1 )); then
   echo "Backup integrity: $backup_validation_status"
   echo "Restored active input mode: $restored_active_mode_id"
   echo "Target app: $target_path"
-  restored_provider_generation="$(provider_storage_generation_for_bundle "$backup_materialized_dir/KnowType.app" || true)"
-  if [[ ! "$restored_provider_generation" =~ ^[0-9]+$ ]] || (( restored_provider_generation < 2 )); then
-    echo "[dry-run] Would convert current provider metadata to the legacy numeric schema before publishing this pre-v2 app."
-  else
-    echo "[dry-run] Restored app supports provider storage generation $restored_provider_generation; after publishing it, rollback would migrate any legacy metadata before registration."
-  fi
   echo "[dry-run] Would switch away from KnowType, disable active rows, send SIGTERM to KnowTypeInputMethodApp and wait briefly, restore app atomically, refresh LaunchServices through helpers, repair preferences, and write install-state.json."
   exit 0
 fi
 
 inputsource_tool=""
 if inputsource_tool="$(knowtype_inputsource_tool "$ROOT_DIR" "$SCRIPTS_DIR" 2>/dev/null)"; then
-  provider_profile_tool="$inputsource_tool"
   switch_args=(
     switch-away
     --prefix "$KNOWTYPE_PARENT_INPUT_SOURCE_ID"
@@ -396,12 +242,9 @@ if [[ -e "$target_path" || -L "$target_path" ]] &&
   exit 1
 fi
 
-prepare_provider_storage_for_restored_app
-
 if [[ -e "$target_path" || -L "$target_path" ]]; then
   current_app_staging_dir="$(mktemp -d "$target_dir/.KnowType.rollback.current.XXXXXX")"
   if ! mv "$target_path" "$current_app_staging_dir/KnowType.app"; then
-    reapply_provider_migration_after_abandoned_rollback || true
     echo "error: could not stage the current KnowType app for rollback" >&2
     exit 1
   fi
@@ -411,24 +254,14 @@ if ! mv "$restore_app_staging_dir/KnowType.app" "$target_path"; then
     if ! mv "$current_app_staging_dir/KnowType.app" "$target_path" 2>/dev/null; then
       echo "error: could not publish the staged KnowType backup and failed to restore the previous app; preserved at: $current_app_staging_dir/KnowType.app" >&2
       current_app_staging_dir=""
-      reapply_provider_migration_after_abandoned_rollback || true
       exit 1
     fi
   fi
-  reapply_provider_migration_after_abandoned_rollback || true
   echo "error: could not publish the staged KnowType backup" >&2
   exit 1
 fi
 rm -rf "$restore_app_staging_dir"
 restore_app_staging_dir=""
-if ! migrate_provider_storage_for_restored_app; then
-  if restore_current_app_after_failed_provider_migration; then
-    echo "Restored the previous app after provider profile migration failed." >&2
-  else
-    echo "The generation-2 backup remains installed so canonical provider metadata stays fail-closed." >&2
-  fi
-  exit 1
-fi
 rm -rf "$current_app_staging_dir"
 current_app_staging_dir=""
 

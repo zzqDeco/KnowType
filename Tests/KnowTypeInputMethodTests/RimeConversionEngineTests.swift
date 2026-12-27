@@ -1113,6 +1113,17 @@ final class RimeConversionEngineTests: XCTestCase {
         ]))
         XCTAssertTrue(config.userDataURL.path.hasSuffix("/KnowType/Rime"))
         XCTAssertTrue(config.logURL.path.hasSuffix("/Library/Logs/KnowType/Rime"))
+
+        let customSupport = root.appendingPathComponent("CustomSupport", isDirectory: true)
+        let customConfig = try XCTUnwrap(NativeRimeConfiguration.defaultConfiguration(environment: [
+            "KNOWTYPE_RIME_LIBRARY_PATH": lib.path,
+            "KNOWTYPE_RIME_SHARED_DATA_DIR": shared.path,
+            "KNOWTYPE_APP_SUPPORT_DIR": customSupport.path
+        ]))
+        XCTAssertEqual(
+            customConfig.userDataURL.standardizedFileURL,
+            customSupport.appendingPathComponent("Rime", isDirectory: true).standardizedFileURL
+        )
     }
 
     func testUserDBSnapshotLocatorSkipsDirectoryAndReturnsDirectRegularFile() throws {

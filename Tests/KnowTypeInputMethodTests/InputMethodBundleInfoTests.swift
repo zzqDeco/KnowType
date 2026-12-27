@@ -49,7 +49,7 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertEqual(plist["TISInputSourceID"] as? String, KnowTypeInputSourceIDs.parent)
         XCTAssertEqual(plist["TICapsLockLanguageSwitchCapable"] as? Bool, true)
         XCTAssertEqual(plist["TISParticipatesInTouchBar"] as? Bool, true)
-        XCTAssertEqual(plist["KnowTypeProviderProfileStorageGeneration"] as? Int, 2)
+        XCTAssertNil(plist["KnowTypeProviderProfileStorageGeneration"])
         XCTAssertEqual(plist["CFBundleIconFile"] as? String, "KnowTypeInputMethodIcon.icns")
         XCTAssertEqual(plist["tsInputMethodCharacterRepertoireKey"] as? [String], ["Hans", "Hant", "Hani", "Hanb", "Han"])
 

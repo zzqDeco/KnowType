@@ -1,4 +1,5 @@
 import Foundation
+import KnowTypeCore
 import SwiftUI
 
 func settingsString(_ key: String) -> String {
@@ -11,8 +12,7 @@ func settingsFormat(_ key: String, _ arguments: CVarArg...) -> String {
 
 enum SettingsSupportURLs {
     static var support: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/KnowType", isDirectory: true)
+        KnowTypeApplicationSupport.directoryURL()
     }
 
     static var logs: URL {

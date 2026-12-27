@@ -1451,4 +1451,116 @@ final class ProviderAdapterTests: XCTestCase {
         XCTAssertNil(responsesRequest)
     }
 
+    func testOllamaNativeSendsOptionalBearerTokenAndRespectsExplicitAuthorizationHeader() async throws {
+        let json = #"{"message":{"role":"assistant","content":"{\"candidates\":[{\"text\":\"可以继续\"}]}"},"done":true}"#
+
+        // 1. No apiKey -> no Authorization header.
+        let unauthClient = MockHTTPClient(json: json)
+        let unauthProvider = OllamaNativeProvider(
+            configuration: ProviderConfiguration(
+                kind: .ollamaNative,
+                baseURL: URL(string: "http://localhost:11434")!,
+                apiKey: nil,
+                model: "llama3.2"
+            ),
+            httpClient: unauthClient
+        )
+        _ = try await unauthProvider.complete(llmRequest)
+        let unauthRequest = await unauthClient.capturedRequest()
+        XCTAssertNil(unauthRequest?.value(forHTTPHeaderField: "Authorization"))
+
+        // 2. Non-empty apiKey -> Authorization: Bearer <key>.
+        let authClient = MockHTTPClient(json: json)
+        let authProvider = OllamaNativeProvider(
+            configuration: ProviderConfiguration(
+                kind: .ollamaNative,
+                baseURL: URL(string: "https://ollama.example.com")!,
+                apiKey: "  ollama-secret  ",
+                model: "llama3.2"
+            ),
+            httpClient: authClient
+        )
+        _ = try await authProvider.complete(llmRequest)
+        let authRequest = await authClient.capturedRequest()
+        XCTAssertEqual(authRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer ollama-secret")
+
+        // 3. Explicit Authorization header takes precedence over apiKey.
+        let customAuthClient = MockHTTPClient(json: json)
+        let customAuthProvider = OllamaNativeProvider(
+            configuration: ProviderConfiguration(
+                kind: .ollamaNative,
+                baseURL: URL(string: "https://ollama.example.com")!,
+                apiKey: "ollama-secret",
+                model: "llama3.2",
+                headers: ["Authorization": "Basic dXNlcjpwYXNz"]
+            ),
+            httpClient: customAuthClient
+        )
+        _ = try await customAuthProvider.complete(llmRequest)
+        let customAuthRequest = await customAuthClient.capturedRequest()
+        XCTAssertEqual(customAuthRequest?.value(forHTTPHeaderField: "Authorization"), "Basic dXNlcjpwYXNz")
+    }
+
+    func testProviderConfigurationEndpointAndCustomHTTPEnforceHTTPURLPolicy() async throws {
+        let rejectedURLs = [
+            "file:///etc/passwd",
+            "ftp://example.com/v1",
+            "https://user:pass@example.com/v1",
+            "https://example.com/v1#frag",
+            "https://example.com:0/v1",
+            "https://example.com:65536/v1"
+        ]
+
+        for rawURL in rejectedURLs {
+            let url = try XCTUnwrap(URL(string: rawURL))
+            let config = ProviderConfiguration(kind: .openAIChat, baseURL: url, model: "model")
+            XCTAssertThrowsError(try config.endpoint(path: "/v1/chat/completions"), rawURL) { error in
+                XCTAssertEqual(error as? ProviderError, .invalidResponse("invalid provider base URL"))
+            }
+
+            let client = MockHTTPClient(json: #"{"candidates":[{"text":"nope"}]}"#)
+            let customProvider = CustomHTTPProvider(
+                configuration: ProviderConfiguration(kind: .customHTTP, baseURL: url, model: "custom"),
+                httpClient: client
+            )
+            do {
+                _ = try await customProvider.complete(llmRequest)
+                XCTFail("Expected CustomHTTPProvider to reject \(rawURL)")
+            } catch {
+                XCTAssertEqual(error as? ProviderError, .invalidResponse("invalid provider base URL"))
+            }
+            let captured = await client.capturedRequest()
+            XCTAssertNil(captured)
+        }
+    }
+
+    func testApplyCommonHeadersRejectsCRLFAndNULHeaderNamesAndValues() {
+        var request = URLRequest(url: URL(string: "https://api.example.com/v1/chat/completions")!)
+        let configuration = ProviderConfiguration(
+            kind: .openAIChat,
+            baseURL: URL(string: "https://api.example.com")!,
+            model: "model",
+            headers: [
+                "X-Safe": "ok",
+                "X-CRLF-Value": "good\r\nX-Injected: evil",
+                "X-LF-Value": "line1\nline2",
+                "X-NUL-Value": "abc\0def",
+                "X-Bad\r\nName": "value",
+                "X-Colon:Name": "value",
+                "   ": "blank-key"
+            ]
+        )
+
+        applyCommonHeaders(&request, configuration: configuration)
+
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Safe"), "ok")
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-CRLF-Value"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-LF-Value"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-NUL-Value"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Bad\r\nName"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Injected"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Colon:Name"))
+    }
+
 }

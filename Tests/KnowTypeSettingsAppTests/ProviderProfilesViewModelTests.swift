@@ -248,9 +248,11 @@ final class ProviderProfilesViewModelTests: XCTestCase {
     }
 
     func testSaveUpdatesExistingProfileAndKeepsSingleDefault() throws {
+        var anthropic = ProviderProfileTemplates.defaultProfile(kind: .anthropicMessages)
+        anthropic.secretName = "knowtype.anthropic_messages.apiKey"
         let existing = [
             ProviderProfileTemplates.defaultProfile(kind: .openAIChat, isDefault: true),
-            ProviderProfileTemplates.defaultProfile(kind: .anthropicMessages)
+            anthropic
         ]
         let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: existing))
         let viewModel = ProviderProfilesViewModel(
@@ -606,7 +608,7 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(try secrets.secret(named: secretName), "sk-kept")
     }
 
-    func testSavingProviderWithoutSecretDoesNotWriteStaleSecret() throws {
+    func testSavingOllamaNativeAcceptsOptionalSecretWithoutReusingIncompatibleKindSecret() throws {
         let existing = [
             ProviderProfile(
                 id: "work",
@@ -626,15 +628,16 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         )
 
         viewModel.changeDraftKind(.ollamaNative)
-        viewModel.draft.apiKey = "sk-stale"
+        XCTAssertNil(viewModel.draft.secretName)
+        XCTAssertEqual(viewModel.draft.apiKey, "")
 
+        viewModel.draft.apiKey = "sk-ollama-optional"
         XCTAssertTrue(viewModel.saveDraft())
 
         let saved = try XCTUnwrap(store.savedFiles.last?.profiles.first)
         XCTAssertEqual(saved.kind, .ollamaNative)
-        XCTAssertNil(saved.secretName)
-        XCTAssertTrue(secrets.setSecretCalls.isEmpty)
-        XCTAssertTrue(secrets.deleteSecretCalls.isEmpty)
+        XCTAssertEqual(saved.secretName, "knowtype.provider.work.apiKey")
+        XCTAssertEqual(try secrets.secret(named: "knowtype.provider.work.apiKey"), "sk-ollama-optional")
     }
 
     func testClearAPIKeyDeletesUnreferencedSecretAndClearsPersistedReference() throws {
@@ -2767,39 +2770,64 @@ final class ProviderProfilesViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.draft.secretName, secretName)
     }
 
-    func testOllamaNativeSkipsSecretLookupForTestAndSetDefault() async throws {
-        let ollama = ProviderProfile(
-            id: "ollama",
-            displayName: "Ollama",
+    func testOllamaNativeResolvesOptionalSecretWhenPresentAndClearsMissingSecretOnSetDefault() async throws {
+        let ollamaWithKey = ProviderProfile(
+            id: "ollama-auth",
+            displayName: "Ollama Auth",
             kind: .ollamaNative,
             baseURL: URL(string: "http://localhost:11434")!,
             model: "llama3.2",
-            secretName: "knowtype.provider.ollama.apiKey",
+            secretName: "knowtype.provider.ollama-auth.apiKey",
+            isDefault: false
+        )
+        let ollamaMissingKey = ProviderProfile(
+            id: "ollama-missing",
+            displayName: "Ollama Missing",
+            kind: .ollamaNative,
+            baseURL: URL(string: "http://localhost:11435")!,
+            model: "llama3.2",
+            secretName: "knowtype.provider.ollama-missing.apiKey",
             isDefault: false
         )
         let other = ProviderProfile(
             id: "other",
             displayName: "Other",
             kind: .ollamaNative,
-            baseURL: URL(string: "http://localhost:11435")!,
+            baseURL: URL(string: "http://localhost:11436")!,
             model: "llama3.2",
             isDefault: true
         )
-        let secrets = RecordingSecretStore()
+        let secrets = RecordingSecretStore(values: [
+            "knowtype.provider.ollama-auth.apiKey": "sk-ollama-proxy"
+        ])
+        let capture = ConfigurationRecorder()
+        let store = CapturingProfileStore(file: ProviderProfilesFile(profiles: [other, ollamaWithKey, ollamaMissingKey]))
         let viewModel = ProviderProfilesViewModel(
-            profileStore: CapturingProfileStore(file: ProviderProfilesFile(profiles: [other, ollama])),
+            profileStore: store,
             secretStore: secrets,
             loadDefaultsWhenEmpty: false,
             connectionTester: { config in
-                XCTAssertNil(config.apiKey)
+                await capture.append(config)
                 return ProviderConnectionDiagnosticResult(providerName: "ollama_native", candidateCount: 1)
             }
         )
-        viewModel.selectProfile(id: ollama.id)
+
+        // Profile with no secretName performs zero secret lookups.
         await viewModel.testDraftConnection()
-        await viewModel.testSavedProfileConnection(id: ollama.id)
-        try viewModel.setDefaultProfile(id: ollama.id)
         XCTAssertTrue(secrets.secretLookupCalls.isEmpty)
+
+        // Profile with an optional secret present in Keychain resolves it for both draft and saved tests.
+        viewModel.selectProfile(id: ollamaWithKey.id)
+        await viewModel.testDraftConnection()
+        await viewModel.testSavedProfileConnection(id: ollamaWithKey.id)
+        let configs = await capture.configurations
+        XCTAssertEqual(configs.map(\.apiKey), [nil, "sk-ollama-proxy", "sk-ollama-proxy"])
+
+        // Setting a profile whose optional secret is missing in Keychain clears the stale secretName.
+        try viewModel.setDefaultProfile(id: ollamaMissingKey.id)
+        let savedMissing = try XCTUnwrap(store.savedFiles.last?.profiles.first(where: { $0.id == ollamaMissingKey.id }))
+        XCTAssertTrue(savedMissing.isDefault)
+        XCTAssertNil(savedMissing.secretName)
     }
 
     func testStaleBaselineOnConnectionTestRefreshesProfilesAndPreservesDraft() async throws {

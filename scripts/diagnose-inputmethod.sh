@@ -700,9 +700,9 @@ echo
 echo "KnowType user data paths"
 
 AI_PROFILE_JSON="$APP_SUPPORT/AI/lexical-profile.json"
-ENV_MD="$HOME/.knowtype/ENV.md"
-CORRECTION_MD="$HOME/.knowtype/CORRECTION.md"
-LEXICAL_PROFILE_MD="$HOME/.knowtype/LEXICAL_PROFILE.md"
+ENV_MD="$APP_SUPPORT/AI/ENV.md"
+CORRECTION_MD="$APP_SUPPORT/AI/CORRECTION.md"
+LEXICAL_PROFILE_MD="$APP_SUPPORT/AI/LEXICAL_PROFILE.md"
 
 provider_storage_state="missing"
 provider_path="$APP_SUPPORT/providers.v2.json"
@@ -779,7 +779,7 @@ if (( diag_summary_ok == 1 )); then
       warn "canonical provider profiles are active, but providers.json was rewritten by a legacy Settings process; both payloads were preserved, so close legacy Settings and resolve the conflict before reinstalling"
       ;;
     legacy-unmigrated)
-      warn "legacy provider profiles require migration before Settings can save changes; rerun the installer"
+      warn "legacy provider profiles (providers.json) are active and will upgrade automatically to providers.v2.json on the next save in Settings"
       ;;
     *)
       warn "provider profile file is missing; runtime will use seeded local defaults"

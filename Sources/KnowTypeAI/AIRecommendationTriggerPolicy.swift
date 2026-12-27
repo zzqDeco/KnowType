@@ -52,8 +52,8 @@ public struct AIRecommendationTriggerPolicy: Sendable, Equatable {
 
     private func lockedPrefixIsLongEnough(_ prefix: String) -> Bool {
         let visibleCount = Self.visibleCount(in: prefix)
-        let hanCount = prefix.filter {
-            String($0).range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let hanCount = prefix.filter { character in
+            character.unicodeScalars.contains { $0.properties.isIdeographic }
         }.count
         if hanCount > 0 {
             return hanCount >= lockedPrefixHanMinimum || visibleCount >= lockedPrefixVisibleMinimum
