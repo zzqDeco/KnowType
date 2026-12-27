@@ -462,13 +462,10 @@ final class RimeConversionEngineTests: XCTestCase {
             atPath: sharedDirectory.appendingPathComponent("pinyin_simp.schema.yaml").path,
             contents: Data()
         )
-        let previousDirectory = fileManager.currentDirectoryPath
-        XCTAssertTrue(fileManager.changeCurrentDirectoryPath(root.path))
-        defer {
-            fileManager.changeCurrentDirectoryPath(previousDirectory)
-        }
-
-        let defaultConfiguration = NativeRimeConfiguration.defaultConfiguration(environment: [:])
+        let defaultConfiguration = NativeRimeConfiguration.defaultConfiguration(
+            environment: [:],
+            currentDirectoryURL: root
+        )
         XCTAssertNotEqual(
             defaultConfiguration?.libraryURL.standardizedFileURL.path,
             libraryDirectory.appendingPathComponent("librime.1.dylib").standardizedFileURL.path
@@ -479,7 +476,8 @@ final class RimeConversionEngineTests: XCTestCase {
         )
 
         let optInConfiguration = NativeRimeConfiguration.defaultConfiguration(
-            environment: ["KNOWTYPE_RIME_ENABLED": "1"]
+            environment: ["KNOWTYPE_RIME_ENABLED": "1"],
+            currentDirectoryURL: root
         )
         XCTAssertEqual(
             optInConfiguration?.libraryURL.standardizedFileURL.path,

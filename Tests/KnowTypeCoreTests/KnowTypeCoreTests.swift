@@ -388,4 +388,69 @@ final class KnowTypeCoreTests: XCTestCase {
             )
         }
     }
+
+    func testContainsSecretLikeContentDetectsJWTVariantsAndAllowsNonSecretTechnicalAndProseInputs() {
+        let secretInputs = [
+            "sk-abcdefghijklmnopqrstuvwxyz123456",
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+            "API_KEY=sk-abcdefghijklmnopqrstuvwxyz",
+            "https://example.com/callback?token=abcdef123456",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            // Whitespace-padded JWT header: { "alg": "HS256", "typ": "JWT" } (starts with eyAi)
+            "eyAiYWxnIjogIkhTMjU2IiwgInR5cCI6ICJKV1QiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            // Multi-line JWT headers (eyAK / ewog)
+            "eyAKICJhbGciOiAiUlMyNTYiIH0.eyJzdWIiOiIxMjM0NTYifQ.signature12",
+            "ewogICJhbGciOiAiUlMyNTYiCn0.eyJzdWIiOiIxMjM0NTYifQ.signature12"
+        ]
+        for input in secretInputs {
+            XCTAssertTrue(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must be detected as secret-like"
+            )
+        }
+
+        let nonSecretTechnicalInputs = [
+            "https://example.com/search?q=KnowType",
+            "/Users/zq/project/KnowType",
+            "git status",
+            "InputMethodKit",
+            "snake_case"
+        ]
+        for input in nonSecretTechnicalInputs {
+            XCTAssertFalse(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must not be classified as secret-like"
+            )
+        }
+
+        let proseWithCommandOrCodeKeywords = [
+            "go to market plan",
+            "make this easier",
+            "make sure this works",
+            "make changes later",
+            "> I think this",
+            "$ I think this",
+            "cat is cute",
+            "touch base later",
+            "brew coffee",
+            "I think A > B",
+            "price is < expected",
+            "I think we should import data",
+            "let me know the plan",
+            "export data later",
+            "source material",
+            "I think camelCase naming works",
+            "I think snake_case naming works"
+        ]
+        for input in proseWithCommandOrCodeKeywords {
+            XCTAssertFalse(
+                TextProtection.containsSecretLikeContent(input),
+                "\(input) must remain non-secret prose"
+            )
+            XCTAssertFalse(
+                TextProtection.requiresNoCorrection(input),
+                "\(input) must not trigger Level 0 protection"
+            )
+        }
+    }
 }

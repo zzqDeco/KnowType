@@ -55,12 +55,38 @@ final class CandidatePanelSnapshotTests: XCTestCase {
             line: line
         )
         let pngData = try renderPNG(model: model, layoutPlan: layoutPlan, appearance: appearance)
+        XCTAssertFalse(pngData.isEmpty, "Snapshot PNG data should not be empty for \(name)", file: file, line: line)
+        let actual = try XCTUnwrap(
+            NSBitmapImageRep(data: pngData),
+            "Snapshot PNG decoding failed for \(name)",
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(
+            actual.pixelsWide,
+            Int(ceil(layoutPlan.panelSize.width)),
+            "Snapshot width mismatch for \(name)",
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(
+            actual.pixelsHigh,
+            Int(ceil(layoutPlan.panelSize.height)),
+            "Snapshot height mismatch for \(name)",
+            file: file,
+            line: line
+        )
         let baselineURL = snapshotDirectory.appendingPathComponent("\(name).png")
 
         if ProcessInfo.processInfo.environment["KNOWTYPE_RECORD_SNAPSHOTS"] == "1" {
             try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
             try pngData.write(to: baselineURL)
             return
+        }
+
+        let osMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        if osMajorVersion != 26 && ProcessInfo.processInfo.environment["KNOWTYPE_ENFORCE_SNAPSHOTS"] != "1" {
+            throw XCTSkip("CandidatePanel pixel baselines target macOS 26; skipping pixel diff on macOS \(osMajorVersion)")
         }
 
         guard FileManager.default.fileExists(atPath: baselineURL.path) else {
@@ -76,8 +102,7 @@ final class CandidatePanelSnapshotTests: XCTestCase {
         if expectedData == pngData {
             return
         }
-        guard let expected = NSBitmapImageRep(data: expectedData),
-              let actual = NSBitmapImageRep(data: pngData) else {
+        guard let expected = NSBitmapImageRep(data: expectedData) else {
             XCTFail("Snapshot PNG decoding failed for \(name)", file: file, line: line)
             return
         }
@@ -209,6 +234,7 @@ final class CandidatePanelSnapshotTests: XCTestCase {
             return nil
         }
 
+        let mismatchColor = NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1)
         for y in 0..<expected.pixelsHigh {
             for x in 0..<expected.pixelsWide {
                 let expectedRGBA = rgba(expected.colorAt(x: x, y: y))
@@ -219,7 +245,7 @@ final class CandidatePanelSnapshotTests: XCTestCase {
                     abs(expectedRGBA.blue - actualRGBA.blue),
                     abs(expectedRGBA.alpha - actualRGBA.alpha)
                 )
-                diff.setColor(delta > 12 ? .systemRed : .clear, atX: x, y: y)
+                diff.setColor(delta > 12 ? mismatchColor : .clear, atX: x, y: y)
             }
         }
         return diff.representation(using: .png, properties: [:])

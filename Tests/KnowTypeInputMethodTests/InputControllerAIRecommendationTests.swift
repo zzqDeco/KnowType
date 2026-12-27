@@ -824,9 +824,9 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
     }
 
     @MainActor
-    func testAsyncSuggestionRefreshKeepsProviderCorrectionOffKeyPath() async {
+    func testAsyncSuggestionRefreshKeepsProviderRequestsOffPrefixTypingKeyPath() async {
         let client = FakeInputControllerClient()
-        let provider = CorrectionFallbackProvider()
+        let provider = RecordingContinuationProvider()
         let (coordinator, host) = makeCoordinator(
             client: client,
             provider: provider,
@@ -843,8 +843,7 @@ final class InputControllerAIRecommendationTests: InputControllerCoordinatorTest
         let requests = await provider.requests
 
         XCTAssertTrue(hasLocalCandidate)
-        XCTAssertFalse(requests.contains { $0.task == .correction })
-        XCTAssertFalse(requests.contains { $0.task == .continuation })
+        XCTAssertTrue(requests.isEmpty)
     }
 
     @MainActor

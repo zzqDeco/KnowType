@@ -32,6 +32,8 @@ jobs:
       - name: Build
         run: swift build
       - name: Test
+        env:
+          KNOWTYPE_ENFORCE_SNAPSHOTS: "1"
         run: swift test
       - name: Input method install/profile script smoke
         run: ./scripts/smoke-inputmethod-install.sh

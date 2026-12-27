@@ -25,7 +25,17 @@ final class InputMethodBundleInfoTests: XCTestCase {
             PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
         )
 
+        XCTAssertEqual(plist["CFBundleDevelopmentRegion"] as? String, "zh-Hans")
         XCTAssertEqual(plist["CFBundleIdentifier"] as? String, KnowTypeInputSourceIDs.parent)
+        XCTAssertEqual(plist["CFBundleSupportedPlatforms"] as? [String], ["MacOSX"])
+        XCTAssertEqual(
+            plist["NSHumanReadableCopyright"] as? String,
+            "Copyright © 2026 KnowType Contributors. MIT License."
+        )
+        XCTAssertEqual(plist["LSApplicationCategoryType"] as? String, "public.app-category.utilities")
+        let ats = try XCTUnwrap(plist["NSAppTransportSecurity"] as? [String: Any])
+        XCTAssertEqual(ats["NSAllowsLocalNetworking"] as? Bool, true)
+        XCTAssertEqual(ats["NSAllowsArbitraryLoads"] as? Bool, true)
         XCTAssertEqual(plist["InputMethodConnectionName"] as? String, KnowTypeInputSourceIDs.connectionName)
         XCTAssertEqual(plist["InputMethodServerControllerClass"] as? String, "KnowTypeInputController")
         XCTAssertEqual(plist["InputMethodServerDelegateClass"] as? String, "KnowTypeInputController")
@@ -113,6 +123,8 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/build-preference-pane.sh").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypeLexiconTool").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/install-lexicon-pack.sh").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypeDemo").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypeSettingsApp").path))
     }
 
     func testInputSourceIdentifiersStayConsistentBetweenSwiftShellAndPlist() throws {
@@ -179,125 +191,6 @@ final class InputMethodBundleInfoTests: XCTestCase {
 
         XCTAssertEqual(result.exitCode, 0, "prebuilt helper must not be codesigned: \(result.stderr)")
         XCTAssertEqual(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), fakeToolURL.path)
-    }
-
-    func testKnowTypeDemoRejectsUnknownFlagsAndHandlesLevelZeroInput() throws {
-        let demoTool = try builtExecutableURL(named: "knowtype-demo")
-
-        let helpResult = try runProcess(executableURL: demoTool, arguments: ["--help"])
-        XCTAssertEqual(helpResult.exitCode, 0, helpResult.stderr)
-        XCTAssertTrue(helpResult.stdout.contains("Usage:"), helpResult.stdout)
-
-        let unknownFlagResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--does-not-exist", "nihao"]
-        )
-        XCTAssertEqual(unknownFlagResult.exitCode, 2)
-        XCTAssertTrue(unknownFlagResult.stderr.contains("unknown option: --does-not-exist"), unknownFlagResult.stderr)
-        XCTAssertTrue(unknownFlagResult.stderr.contains("Usage:"), unknownFlagResult.stderr)
-        XCTAssertTrue(unknownFlagResult.stdout.isEmpty, unknownFlagResult.stdout)
-
-        for badAction in ["option0", "option-1"] {
-            let badActionResult = try runProcess(
-                executableURL: demoTool,
-                arguments: ["--action", badAction, "nihao"]
-            )
-            XCTAssertEqual(badActionResult.exitCode, 2, badAction)
-            XCTAssertTrue(badActionResult.stderr.contains("Usage:"), badAction)
-            XCTAssertTrue(badActionResult.stdout.isEmpty, badAction)
-        }
-
-        let whitespaceResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["   \t  "]
-        )
-        XCTAssertEqual(whitespaceResult.exitCode, 2)
-        XCTAssertTrue(whitespaceResult.stderr.contains("Usage:"), whitespaceResult.stderr)
-        XCTAssertTrue(whitespaceResult.stdout.isEmpty, whitespaceResult.stdout)
-
-        let literalResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--action", "space", "--", "/Users/zq/project/KnowType"]
-        )
-        XCTAssertEqual(literalResult.exitCode, 0, literalResult.stderr)
-        XCTAssertTrue(literalResult.stdout.contains("Protection: Level 0"), literalResult.stdout)
-        XCTAssertTrue(literalResult.stdout.contains(#"Result: commit "/Users/zq/project/KnowType""#), literalResult.stdout)
-    }
-
-    func testKnowTypeDemoPreservesIntermediateCommittedTextForSpacedInput() throws {
-        guard let configuration = NativeRimeConfiguration.defaultConfiguration(
-            environment: ["KNOWTYPE_RIME_ENABLED": "1"]
-        ) else {
-            throw XCTSkip("Vendor/Rime artifacts are required to verify native Rime demo replay")
-        }
-        let demoTool = try builtExecutableURL(named: "knowtype-demo")
-
-        let rimeSandbox = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-demo-rime-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: rimeSandbox) }
-        try FileManager.default.createDirectory(at: rimeSandbox, withIntermediateDirectories: true)
-
-        var rimeEnv = ProcessInfo.processInfo.environment
-        rimeEnv["KNOWTYPE_RIME_ENABLED"] = "1"
-        rimeEnv["KNOWTYPE_RIME_LIBRARY_PATH"] = configuration.libraryURL.path
-        rimeEnv["KNOWTYPE_RIME_SHARED_DATA_DIR"] = configuration.sharedDataURL.path
-        rimeEnv["KNOWTYPE_RIME_USER_DATA_DIR"] = rimeSandbox.appendingPathComponent("user", isDirectory: true).path
-        rimeEnv["KNOWTYPE_RIME_LOG_DIR"] = rimeSandbox.appendingPathComponent("log", isDirectory: true).path
-
-        let spacedResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--locale", "zh-CN", "--action", "space", "nihao shijie"],
-            environment: rimeEnv
-        )
-        XCTAssertEqual(spacedResult.exitCode, 0, spacedResult.stderr)
-        XCTAssertTrue(spacedResult.stdout.contains("Engine: rime"), spacedResult.stdout)
-        XCTAssertTrue(spacedResult.stdout.contains("你好世界"), spacedResult.stdout)
-        XCTAssertTrue(spacedResult.stdout.contains(#"Result: commit "你好世界""#), spacedResult.stdout)
-
-        let trailingSpaceResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--locale", "zh-CN", "--action", "tab", "nihao "],
-            environment: rimeEnv
-        )
-        XCTAssertEqual(trailingSpaceResult.exitCode, 0, trailingSpaceResult.stderr)
-        XCTAssertTrue(trailingSpaceResult.stdout.contains("Engine: rime"), trailingSpaceResult.stdout)
-        XCTAssertTrue(trailingSpaceResult.stdout.contains("  1 你好"), trailingSpaceResult.stdout)
-        XCTAssertTrue(trailingSpaceResult.stdout.contains(#"Result: commit "你好"#), trailingSpaceResult.stdout)
-
-        let englishResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--locale", "en-US", "--action", "tab", "I think this approach"],
-            environment: rimeEnv
-        )
-        XCTAssertEqual(englishResult.exitCode, 0, englishResult.stderr)
-        XCTAssertTrue(englishResult.stdout.contains("Engine: local-passthrough"), englishResult.stdout)
-        XCTAssertTrue(englishResult.stdout.contains(#"Result: commit "I think this approach "#), englishResult.stdout)
-
-        let mixedNonASCIIResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--locale", "zh-CN", "--action", "space", "nihao 你好"],
-            environment: rimeEnv
-        )
-        XCTAssertEqual(mixedNonASCIIResult.exitCode, 0, mixedNonASCIIResult.stderr)
-        XCTAssertTrue(mixedNonASCIIResult.stdout.contains("Engine: rime"), mixedNonASCIIResult.stdout)
-        XCTAssertTrue(mixedNonASCIIResult.stdout.contains("你好你好"), mixedNonASCIIResult.stdout)
-
-        // When KNOWTYPE_RIME_USER_DATA_DIR / KNOWTYPE_RIME_LOG_DIR are unset, demo uses a temp sandbox and does not touch HOME.
-        let isolatedHome = FileManager.default.temporaryDirectory
-            .appendingPathComponent("knowtype-demo-home-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: isolatedHome) }
-        try FileManager.default.createDirectory(at: isolatedHome, withIntermediateDirectories: true)
-        var sandboxedEnv = rimeEnv
-        sandboxedEnv.removeValue(forKey: "KNOWTYPE_RIME_USER_DATA_DIR")
-        sandboxedEnv.removeValue(forKey: "KNOWTYPE_RIME_LOG_DIR")
-        sandboxedEnv["HOME"] = isolatedHome.path
-        let sandboxedResult = try runProcess(
-            executableURL: demoTool,
-            arguments: ["--locale", "zh-CN", "--action", "space", "nihao"],
-            environment: sandboxedEnv
-        )
-        XCTAssertEqual(sandboxedResult.exitCode, 0, sandboxedResult.stderr)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: isolatedHome.appendingPathComponent("Library").path))
     }
 
     func testDiagnoseJsonSkipsMalformedAcceptedFeedbackRows() throws {

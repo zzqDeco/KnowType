@@ -199,13 +199,10 @@ final class InputControllerModeAndPunctuationTests: InputControllerCoordinatorTe
         XCTAssertEqual(client.markedTextWrites.last?.text, "n")
     }
 
-    func testLegacyCodeAppPunctuationPreferenceDoesNotOverrideGlobalInitialMode() {
+    func testCodeAppInitialModeUsesChinesePunctuationWithStandardPreferences() {
         let client = FakeInputControllerClient()
         client.bundleIdentifier = "com.openai.codex"
-        let preferences = InputModePreferences(
-            defaultState: InputModeState(punctuationMode: .english),
-            codeAppState: InputModeState(punctuationMode: .english)
-        )
+        let preferences = InputModePreferences.standard
         let (coordinator, _) = makeCoordinator(
             client: client,
             inputModePreferences: preferences

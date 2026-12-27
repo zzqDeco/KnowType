@@ -3,6 +3,8 @@ import XCTest
 import KnowTypeAI
 @testable import KnowTypeInputMethod
 import KnowTypeCore
+import KnowTypeProviders
+import KnowTypeSettingsUI
 
 #if canImport(InputMethodKit)
 import AppKit
@@ -1076,24 +1078,51 @@ actor RecordingContinuationProvider: LLMProvider {
     }
 }
 
-actor CorrectionFallbackProvider: LLMProvider {
-    nonisolated let providerName = "cloud-correction"
-    private var recordedRequests: [LLMRequest] = []
+#if canImport(AppKit)
+final class InMemoryTestProviderProfileStore: ProviderProfileStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: ProviderProfilesFile
 
-    func complete(_ request: LLMRequest) async throws -> LLMResponse {
-        recordedRequests.append(request)
-        guard request.task == .correction else {
-            return LLMResponse(candidates: [])
-        }
-        return LLMResponse(candidates: [
-            LLMCandidate(text: "云端纠错", confidence: 0.95)
-        ])
+    init(file: ProviderProfilesFile = ProviderProfilesFile()) {
+        self.file = file
     }
 
-    var requests: [LLMRequest] {
-        recordedRequests
+    func loadProfiles() throws -> ProviderProfilesFile {
+        lock.lock()
+        defer { lock.unlock() }
+        return file
+    }
+
+    func saveProfiles(_ profiles: ProviderProfilesFile) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        file = profiles
     }
 }
+
+@MainActor
+func makeInMemorySettingsRootView() -> KnowTypeSettingsRootView {
+    let notificationCenter = NotificationCenter()
+    let viewModel = ProviderProfilesViewModel(
+        profileStore: InMemoryTestProviderProfileStore(),
+        secretStore: InMemorySecretStore(),
+        loadDefaultsWhenEmpty: false
+    )
+    let runtimePreferencesViewModel = RuntimePreferencesViewModel(
+        store: FixedInputMethodRuntimePreferenceStore(preferences: .standard),
+        notificationCenter: notificationCenter
+    )
+    let inputModeViewModel = InputModePreferencesViewModel(
+        store: FixedInputModePreferenceStore(preferences: .standard),
+        notificationCenter: notificationCenter
+    )
+    return KnowTypeSettingsRootView(
+        viewModel: viewModel,
+        runtimePreferencesViewModel: runtimePreferencesViewModel,
+        inputModeViewModel: inputModeViewModel
+    )
+}
+#endif
 
 actor RecordingAIRecommendationProvider: AIRecommendationProviding {
     private let continuation: String

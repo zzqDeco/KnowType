@@ -108,7 +108,9 @@ final class InputMethodMenuBuilderTests: XCTestCase {
     }
 
     func testPreferencesWindowUsesNativeSettingsWindowConfiguration() throws {
-        let controller = KnowTypePreferencesWindowController()
+        let controller = KnowTypePreferencesWindowController(
+            rootView: makeInMemorySettingsRootView()
+        )
         let window = try XCTUnwrap(controller.window)
 
         XCTAssertEqual(window.title, SettingsLocalization.string("settings.window.title"))

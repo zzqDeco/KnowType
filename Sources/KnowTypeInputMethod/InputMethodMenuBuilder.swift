@@ -32,7 +32,7 @@ struct KnowTypeInputMethodMenuItemDescriptor: Equatable {
 enum KnowTypeInputMethodMenuBuilder {
     static func descriptors(
         runtimePreferences: InputMethodRuntimePreferences,
-        inputModeState: InputModeState = InputModePreferences.standard.defaultState
+        inputModeState: InputModeState = InputModeState()
     ) -> [KnowTypeInputMethodMenuItemDescriptor] {
         [
             .init(
@@ -94,7 +94,7 @@ enum KnowTypeInputMethodMenuBuilder {
     static func makeMenu(
         target: AnyObject,
         runtimePreferences: InputMethodRuntimePreferences,
-        inputModeState: InputModeState = InputModePreferences.standard.defaultState
+        inputModeState: InputModeState = InputModeState()
     ) -> NSMenu {
         let menu = NSMenu(title: "KnowType")
         for descriptor in descriptors(runtimePreferences: runtimePreferences, inputModeState: inputModeState) {

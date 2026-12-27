@@ -768,7 +768,9 @@ final class CandidatePanelContentView: NSView, CandidatePanelContentRendering {
         spinner.setContentHuggingPriority(.required, for: .horizontal)
         spinner.widthAnchor.constraint(equalToConstant: panelAppearance.accessoryWidth).isActive = true
         spinner.heightAnchor.constraint(equalToConstant: panelAppearance.accessoryWidth).isActive = true
-        spinner.startAnimation(nil)
+        if !panelAppearance.usesSnapshotColors {
+            spinner.startAnimation(nil)
+        }
         activeSpinners.append(spinner)
         return spinner
     }

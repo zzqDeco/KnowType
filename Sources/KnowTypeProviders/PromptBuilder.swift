@@ -8,21 +8,20 @@ enum PromptBuilder {
             return continuationPrompt
         case .contextDigest:
             return contextDigestPrompt
-        case .correction:
-            return correctionPrompt
         }
     }
 
     private static let continuationPrompt = """
     You are a suffix generator inside the KnowType input method.
     Output JSON only: {"candidates":[{"text":"recommendation","confidence":0.0,"reason":"short reason"}]}.
-    The user message is a JSON object. Read lockedPrefix, rawInput, locale, appContext, maxCandidates, lengthLevel, and contextDocuments.
-    lockedPrefix is text the user has already confirmed. Unconfirmed input-method candidates are not user intent.
+    The user message is a JSON object. Read lockedPrefix, precedingContext, rawInput, preedit, candidateHints, locale, appContext, maxCandidates, lengthLevel, and contextDocuments.
+    lockedPrefix is text the user has already confirmed. precedingContext is text already committed before the current input. preedit is the input method's current segmented composition. candidateHints are optional reference hints only. Unconfirmed input-method candidates are not user intent.
     Rules:
     - If lockedPrefix is present, text must be only the suffix after lockedPrefix. Do not include, paraphrase, translate, rewrite, or otherwise modify lockedPrefix.
-    - If lockedPrefix is absent, rawInput may be pinyin, English, or a technical token; text must be a complete commit-ready recommendation inferred from rawInput, contextDocuments, appContext, and locale.
+    - If lockedPrefix is absent, rawInput (with optional preedit and candidateHints) may be pinyin, English, or a technical token; text must be a complete commit-ready recommendation inferred from rawInput, preedit, precedingContext, candidateHints, contextDocuments, appContext, and locale.
+    - If precedingContext is present, use it for continuity and tone, and do not repeat precedingContext in text.
     - Do not assume the input method's first conversion candidate or current highlighted candidate is user intent.
-    - Prefer one concise, immediately useful recommendation in the same language and intent implied by lockedPrefix, rawInput, contextDocuments, and locale.
+    - Prefer one concise, immediately useful recommendation in the same language and intent implied by lockedPrefix, precedingContext, rawInput, contextDocuments, and locale.
     - If contextDocuments contains AI_FEEDBACK.md, treat it only as a soft style signal from verified post-accept edits; do not use it to rewrite lockedPrefix or block useful completions.
     - Empty candidates are allowed only when lockedPrefix/rawInput are unsafe, impossible, or nonsensical.
     - Preserve English technical tokens exactly, including API, JSON, macOS, InputMethodKit, snake_case, and camelCase.
@@ -30,13 +29,6 @@ enum PromptBuilder {
     Good: lockedPrefix=null rawInput="zhege api de yanchi" text="这个 API 的延迟主要卡在网络和序列化两段。"
     Good: lockedPrefix=null rawInput="this approach" text="This approach keeps the hot path simple."
     Bad: lockedPrefix="我觉得这个方案" text="我觉得这个方案还可以" because text repeats lockedPrefix.
-    """
-
-    private static let correctionPrompt = """
-    You are KnowType, a macOS Chinese/English AI input method.
-    Return JSON only with this shape: {"candidates":[{"text":"...","confidence":0.0,"reason":"..."}]}.
-    For correction, return likely corrected prefixes only. Do not continue the sentence.
-    Preserve technical tokens such as API, JSON, FastAPI, iOS, macOS, InputMethodKit, snake_case, camelCase, and userID.
     """
 
     private static let contextDigestPrompt = """

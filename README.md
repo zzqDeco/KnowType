@@ -93,14 +93,6 @@ swift build
 swift test
 ```
 
-Try the package-level flow without installing the input method:
-
-```bash
-swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
-swift run knowtype-demo --locale mixed --action space nihao
-swift run knowtype-demo --locale en-US --action tab "I think this approach"
-```
-
 ## Install Local IME
 
 Build and install the local development bundle:
@@ -557,7 +549,6 @@ Sources/KnowTypeAI/             AI recommendation, context memory, correction in
 Sources/KnowTypeInputMethod/    IMK controller, session actions, candidate panel
 Sources/KnowTypeInputMethodApp/ Local macOS input-method app entry point
 Sources/KnowTypeSettingsUI/     Shared SwiftUI settings UI
-Sources/KnowTypeSettingsApp/    Developer preview settings app host
 Tests/                          Unit tests
 Resources/                      macOS bundle resources
 ```

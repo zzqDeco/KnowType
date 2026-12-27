@@ -1,7 +1,6 @@
 import Foundation
 
 public enum LLMTask: String, Codable, Sendable, Equatable {
-    case correction
     case continuation
     case contextDigest
 }
@@ -77,25 +76,6 @@ public struct TextRange: Codable, Sendable, Equatable, Hashable {
         let start = ranges.map(\.start).min() ?? first.start
         let end = ranges.map(\.end).max() ?? first.end
         return TextRange(start: start, length: end - start)
-    }
-}
-
-public struct InputContext: Codable, Sendable, Equatable {
-    public var rawInput: String
-    public var appBundleID: String?
-    public var locale: KnowTypeLocale
-    public var userSelectionHistory: [String]
-
-    public init(
-        rawInput: String,
-        appBundleID: String? = nil,
-        locale: KnowTypeLocale = .mixed,
-        userSelectionHistory: [String] = []
-    ) {
-        self.rawInput = rawInput
-        self.appBundleID = appBundleID
-        self.locale = locale
-        self.userSelectionHistory = userSelectionHistory
     }
 }
 

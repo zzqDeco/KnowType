@@ -13,8 +13,6 @@ enum LLMOutputContract {
         switch request.task {
         case .contextDigest:
             return 4_096
-        case .correction:
-            return min(1_536, max(512, 384 + candidateCount * 128))
         case .continuation:
             let computed: Int
             switch request.lengthLevel ?? .medium {
@@ -33,8 +31,6 @@ enum LLMOutputContract {
         switch task {
         case .contextDigest:
             return "knowtype_context_digest_response"
-        case .correction:
-            return "knowtype_correction_response"
         case .continuation:
             return "knowtype_continuation_response"
         }
@@ -46,8 +42,6 @@ enum LLMOutputContract {
             return "A local KnowType context digest markdown document."
         case .continuation:
             return "KnowType continuation candidates. With a locked prefix, text is suffix-only; without one, text is a full commit-ready recommendation informed by raw input and context."
-        case .correction:
-            return "KnowType correction candidates."
         }
     }
 
@@ -79,36 +73,6 @@ enum LLMOutputContract {
                                 "text": [
                                     "type": "string",
                                     "description": "If lockedPrefix is present, only the suffix after lockedPrefix. If lockedPrefix is absent, a full commit-ready recommendation informed by rawInput and context."
-                                ],
-                                "confidence": [
-                                    "type": "number",
-                                    "description": "A confidence score between 0 and 1."
-                                ],
-                                "reason": [
-                                    "type": "string",
-                                    "description": "A short reason for diagnostics."
-                                ]
-                            ],
-                            "required": ["text", "confidence", "reason"]
-                        ]
-                    ]
-                ],
-                "required": ["candidates"]
-            ]
-        case .correction:
-            return [
-                "type": "object",
-                "additionalProperties": false,
-                "properties": [
-                    "candidates": [
-                        "type": "array",
-                        "items": [
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": [
-                                "text": [
-                                    "type": "string",
-                                    "description": "Candidate text."
                                 ],
                                 "confidence": [
                                     "type": "number",

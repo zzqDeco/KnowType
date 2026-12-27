@@ -583,7 +583,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
 
     public static func defaultConfiguration(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        currentDirectoryURL: URL? = nil
     ) -> NativeRimeConfiguration? {
         if environment["KNOWTYPE_RIME_ENABLED"] == "0" {
             return nil
@@ -595,7 +596,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
             environmentValue: explicitLibraryPath,
             candidates: defaultLibraryCandidates(
                 includeSourceTreeArtifacts: enableSourceTreeArtifacts,
-                fileManager: fileManager
+                fileManager: fileManager,
+                currentDirectoryURL: currentDirectoryURL
             ),
             fileManager: fileManager
         ),
@@ -603,7 +605,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
                 environmentValue: explicitSharedDataPath,
                 candidates: defaultSharedDataCandidates(
                     includeSourceTreeArtifacts: enableSourceTreeArtifacts,
-                    fileManager: fileManager
+                    fileManager: fileManager,
+                    currentDirectoryURL: currentDirectoryURL
                 ),
                 fileManager: fileManager
             ) else {
@@ -651,7 +654,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
 
     private static func defaultLibraryCandidates(
         includeSourceTreeArtifacts: Bool,
-        fileManager: FileManager
+        fileManager: FileManager,
+        currentDirectoryURL: URL?
     ) -> [URL] {
         var urls: [URL] = []
         if let frameworksPath = Bundle.main.privateFrameworksPath {
@@ -660,7 +664,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
             urls.append(frameworksURL.appendingPathComponent("librime.1.16.1.dylib"))
         }
         if includeSourceTreeArtifacts {
-            let currentDirectory = URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
+            let currentDirectory = currentDirectoryURL
+                ?? URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
             urls.append(currentDirectory.appendingPathComponent("Vendor/Rime/dist/lib/librime.1.dylib"))
             urls.append(currentDirectory.appendingPathComponent("Vendor/Rime/dist/lib/librime.1.16.1.dylib"))
         }
@@ -671,7 +676,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
 
     private static func defaultSharedDataCandidates(
         includeSourceTreeArtifacts: Bool,
-        fileManager: FileManager
+        fileManager: FileManager,
+        currentDirectoryURL: URL?
     ) -> [URL] {
         var urls: [URL] = []
         if let resourcePath = Bundle.main.resourcePath {
@@ -680,7 +686,8 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
             urls.append(resourceURL.appendingPathComponent("Rime", isDirectory: true))
         }
         if includeSourceTreeArtifacts {
-            let currentDirectory = URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
+            let currentDirectory = currentDirectoryURL
+                ?? URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
             urls.append(currentDirectory.appendingPathComponent("Vendor/Rime/share", isDirectory: true))
             urls.append(currentDirectory.appendingPathComponent("Vendor/Rime/data", isDirectory: true))
         }

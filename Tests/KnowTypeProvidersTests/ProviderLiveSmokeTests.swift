@@ -60,14 +60,6 @@ private actor FixtureRecordingHTTPClient: HTTPClient {
     }
 }
 
-private struct ThrowingContinuationProvider: LLMProvider {
-    let providerName = "throwing-provider"
-
-    func complete(_ request: LLMRequest) async throws -> LLMResponse {
-        throw ProviderError.httpStatus(503, "provider unavailable")
-    }
-}
-
 private struct LiveSmokeConfiguration: Equatable {
     var baseURL: URL
     var apiKey: String?
@@ -291,28 +283,6 @@ final class ProviderLiveSmokeTests: XCTestCase {
             sanitized.allSatisfy { !$0.hasPrefix(lockedPrefix) },
             "invalid continuation: model=\(model) sanitized suffix must not repeat lockedPrefix"
         )
-    }
-
-    func testProviderFailureDoesNotReturnLocalFallbackContinuation() async {
-        let prefix = LockedPrefix(
-            text: "This approach",
-            rawInput: "this approach",
-            candidateID: "provider-failure-smoke"
-        )
-
-        let fallbackCandidates = await PrefixContinuationEngine().continuations(
-            for: prefix,
-            lengthLevel: .short,
-            maxCandidates: 2
-        )
-        let failedProviderCandidates = await PrefixContinuationEngine(provider: ThrowingContinuationProvider()).continuations(
-            for: prefix,
-            lengthLevel: .short,
-            maxCandidates: 2
-        )
-
-        XCTAssertFalse(fallbackCandidates.isEmpty)
-        XCTAssertTrue(failedProviderCandidates.isEmpty)
     }
 
     private func requireLiveSmokeConfiguration(
