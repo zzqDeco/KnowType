@@ -132,7 +132,7 @@ public extension KnowTypeConversionEngine {
     }
 }
 
-public struct RimeConversionEngine: KnowTypeConversionEngine {
+public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Sendable {
     private let nativeConfiguration: NativeRimeConfiguration?
     private var nativeSession: NativeRimeSession?
     private var nativeSessionCreationFailedUntilReset = false
@@ -199,7 +199,12 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         return success
     }
 
-    public mutating func reset() {
+    public static func shutdownAndFinalize() {
+        NativeRimeSession.clearPrewarmedSessionForShutdown()
+        ktb_rime_finalize()
+    }
+
+    public func reset() {
         nativeBypassUntilReset = false
         nativeSessionCreationFailedUntilReset = false
         nativeSessionPreemptedByPrewarm = false
@@ -208,12 +213,12 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         currentSnapshot = nativeSession?.snapshot() ?? Self.unavailableSnapshot(rawInput: "")
     }
 
-    public mutating func synchronizeInputMode(_ snapshot: InputModeSnapshot) {
+    public func synchronizeInputMode(_ snapshot: InputModeSnapshot) {
         desiredInputModeSnapshot = snapshot
         synchronizeNativeInputModeIfNeeded()
     }
 
-    public mutating func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
+    public func process(_ key: ConversionEngineKey) -> ConversionEngineResult {
         guard InputDebugDiagnostics.isEnabled(.rime) else {
             return processWithoutTracing(key)
         }
@@ -227,7 +232,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         return result
     }
 
-    private mutating func processWithoutTracing(_ key: ConversionEngineKey) -> ConversionEngineResult {
+    private func processWithoutTracing(_ key: ConversionEngineKey) -> ConversionEngineResult {
         if Self.containsNonASCIIText(key) {
             return processRawBypass(key)
         }
@@ -259,7 +264,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         return result
     }
 
-    private mutating func ensureNativeSession(for key: ConversionEngineKey) -> (session: NativeRimeSession, replayedCommitText: String)? {
+    private func ensureNativeSession(for key: ConversionEngineKey) -> (session: NativeRimeSession, replayedCommitText: String)? {
         if let nativeSession {
             return (nativeSession, "")
         }
@@ -319,7 +324,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         return (nativeSession, replayedCommitText)
     }
 
-    private mutating func synchronizeNativeInputModeIfNeeded() {
+    private func synchronizeNativeInputModeIfNeeded() {
         guard appliedNativeInputModeSnapshot != desiredInputModeSnapshot,
               let nativeSession,
               nativeSession.synchronizeInputMode(desiredInputModeSnapshot.state) else {
@@ -351,7 +356,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         }
     }
 
-    private mutating func replayNativeRawInputMirrorIfNeeded(into nativeSession: NativeRimeSession) -> String {
+    private func replayNativeRawInputMirrorIfNeeded(into nativeSession: NativeRimeSession) -> String {
         Self.replayRawInputMirror(nativeRawInputMirror) { scalarText in
             nativeSession.process(.text(scalarText))
         }
@@ -422,7 +427,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         )
     }
 
-    private mutating func processRawBypass(_ key: ConversionEngineKey) -> ConversionEngineResult {
+    private func processRawBypass(_ key: ConversionEngineKey) -> ConversionEngineResult {
         let existingComposition = rawMirrorOrSnapshotInput()
         nativeBypassUntilReset = true
         nativeSession?.reset()
@@ -430,7 +435,7 @@ public struct RimeConversionEngine: KnowTypeConversionEngine {
         return processUnavailable(key, engineName: "rime-raw-bypass")
     }
 
-    private mutating func processUnavailable(
+    private func processUnavailable(
         _ key: ConversionEngineKey,
         engineName: String = "rime-unavailable"
     ) -> ConversionEngineResult {
@@ -652,7 +657,7 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: isDirectory)
     }
 
-    private static func defaultLibraryCandidates(
+    static func defaultLibraryCandidates(
         includeSourceTreeArtifacts: Bool,
         fileManager: FileManager,
         currentDirectoryURL: URL?
@@ -668,9 +673,9 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
                 ?? URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
             urls.append(currentDirectory.appendingPathComponent("Vendor/Rime/dist/lib/librime.1.dylib"))
             urls.append(currentDirectory.appendingPathComponent("Vendor/Rime/dist/lib/librime.1.16.1.dylib"))
+            urls.append(URL(fileURLWithPath: "/opt/homebrew/opt/librime/lib/librime.1.dylib"))
+            urls.append(URL(fileURLWithPath: "/usr/local/opt/librime/lib/librime.1.dylib"))
         }
-        urls.append(URL(fileURLWithPath: "/opt/homebrew/opt/librime/lib/librime.1.dylib"))
-        urls.append(URL(fileURLWithPath: "/usr/local/opt/librime/lib/librime.1.dylib"))
         return urls
     }
 
@@ -916,6 +921,19 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             creationState.prewarmCacheHits,
             creationState.prewarmedSession != nil
         )
+    }
+
+    static func clearPrewarmedSessionForShutdown() {
+        var staleBox: PrewarmedSessionBox?
+        creationState.condition.lock()
+        while creationState.activeCreationMode != nil {
+            creationState.condition.wait()
+        }
+        staleBox = creationState.prewarmedSession
+        creationState.prewarmedSession = nil
+        creationState.foregroundCreationRequested = false
+        creationState.condition.unlock()
+        staleBox?.destroyIfUnclaimed()
     }
 
     static func resetPrewarmStateForTesting() {
@@ -1409,7 +1427,15 @@ protocol RimeUserDBTextSnapshotLocating: Sendable {
     func locateUserDBTextSnapshot(schemaID: String) async -> RimeUserDBSnapshotLocation
 }
 
-public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding, RimeUserDBTextSnapshotLocating {
+protocol RimeUserDBTextSnapshotSyncing: Sendable {
+    func syncedUserDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot
+}
+
+protocol RimeUserDBTextSnapshotSyncScheduling: Sendable {
+    func shouldSyncUserDBTextSnapshot(schemaID: String, locatedURL: URL?) async -> Bool
+}
+
+public actor RimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding, RimeUserDBTextSnapshotLocating, RimeUserDBTextSnapshotSyncing {
     private let configuration: NativeRimeConfiguration?
     private let fileManager: FileManager
     private let locator: RimeUserDBSnapshotLocator
@@ -1929,8 +1955,6 @@ extension ConversionEngineSnapshot {
         }
         return SuggestionResponse(
             prefixCandidates: prefixCandidates,
-            lockedPrefix: nil,
-            continuationCandidates: [],
             latencyMs: 0
         )
     }

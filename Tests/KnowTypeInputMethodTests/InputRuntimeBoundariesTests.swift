@@ -50,7 +50,6 @@ private final class RecordingBoundaryHost: InputControllerHost {
     private(set) var frames: [CandidatePanelFrame] = []
     private(set) var locales: [KnowTypeLocale] = []
 
-    func updateComposition() {}
     func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale) {
         frames.append(frame)
         locales.append(locale)

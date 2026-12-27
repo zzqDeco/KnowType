@@ -49,7 +49,6 @@ enum InputTurnEffect: Sendable, Equatable {
     case resetAnchorState
     case invalidateSuggestion
     case finishWriterLifecycle(shouldClearOwnedMarkedTextWhenEndingWithoutCommit: Bool)
-    case publishCompositionEnded(reason: CandidatePanelVisibilityReason, compositionID: Int)
     case cancelAIFeedback(reason: String)
     case insertDirectPassthroughText(String)
     case syncRawInputFromNativeSnapshot(ConversionEngineSnapshot)
@@ -94,12 +93,6 @@ final class InputTurnSequencingRuntime: @unchecked Sendable {
                 effects.append(contentsOf: lifecycleEffects(for: resetPlan))
             }
             return InputTurnEffectSequence(token: token, effects: effects, handled: true)
-        case .keepComposition:
-            return InputTurnEffectSequence(
-                token: token,
-                effects: [.refreshComposition],
-                handled: true
-            )
         case .noAction(let consume):
             return InputTurnEffectSequence(token: token, effects: [], handled: consume)
         }
@@ -193,14 +186,6 @@ final class InputTurnSequencingRuntime: @unchecked Sendable {
                 shouldClearOwnedMarkedTextWhenEndingWithoutCommit: finishPlan.shouldClearOwnedMarkedText
             )
         ])
-        if finishPlan.shouldPublishCompositionEnded {
-            effects.append(
-                .publishCompositionEnded(
-                    reason: finishPlan.panelVisibilityReason,
-                    compositionID: finishPlan.finishedCompositionID
-                )
-            )
-        }
         return effects
     }
 }

@@ -479,7 +479,8 @@ public enum KnowTypeTISSupport {
             if let source = inputSource(id: id) {
                 return source
             }
-            Thread.sleep(forTimeInterval: pollInterval)
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            waitPollInterval(min(pollInterval, max(0, remaining)))
         }
         return inputSource(id: id)
     }
@@ -492,9 +493,30 @@ public enum KnowTypeTISSupport {
         let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
         var currentID = currentInputSourceID()
         while currentID != id && ProcessInfo.processInfo.systemUptime < deadline {
-            Thread.sleep(forTimeInterval: pollInterval)
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            waitPollInterval(min(pollInterval, max(0, remaining)))
             currentID = currentInputSourceID()
         }
         return currentID
+    }
+
+    public static func waitPollInterval(_ interval: TimeInterval) {
+        let clampedInterval = max(0, interval)
+        guard clampedInterval > 0 else {
+            return
+        }
+        guard Thread.isMainThread else {
+            Thread.sleep(forTimeInterval: clampedInterval)
+            return
+        }
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let result = CFRunLoopRunInMode(.defaultMode, clampedInterval, false)
+        if result == .finished {
+            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+            let remaining = clampedInterval - elapsed
+            if remaining > 0 {
+                Thread.sleep(forTimeInterval: remaining)
+            }
+        }
     }
 }

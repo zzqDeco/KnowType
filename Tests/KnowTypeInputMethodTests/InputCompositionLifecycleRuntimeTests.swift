@@ -99,7 +99,6 @@ final class InputCompositionLifecycleRuntimeTests: XCTestCase {
         XCTAssertEqual(plan.finishedCompositionID, 11)
         XCTAssertEqual(plan.commitText, "你")
         XCTAssertTrue(plan.shouldClearOwnedMarkedText)
-        XCTAssertTrue(plan.shouldPublishCompositionEnded)
     }
 
     func testFinishWithoutCommitClearsOwnedMarkedTextForActiveTextComposition() {
@@ -138,7 +137,6 @@ final class InputCompositionLifecycleRuntimeTests: XCTestCase {
         XCTAssertEqual(plan.panelVisibilityReason, .close)
         XCTAssertEqual(plan.finishedCompositionID, 14)
         XCTAssertFalse(plan.shouldClearOwnedMarkedText)
-        XCTAssertTrue(plan.shouldPublishCompositionEnded)
     }
 
     private func compositionSnapshot(

@@ -631,6 +631,115 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         XCTAssertTrue(loadedSecond)
     }
 
+    func testRimeMaintenanceServiceThrottlesSyncForMissingAndStaleSnapshots() async throws {
+        let directory = temporaryDirectory()
+        let snapshotURL = directory.appendingPathComponent("pinyin_simp.userdb.txt")
+        let clockLock = NSLock()
+        nonisolated(unsafe) var currentTime = Date(timeIntervalSince1970: 10_000)
+        let now: @Sendable () -> Date = {
+            clockLock.withLock { currentTime }
+        }
+        let provider = MockSyncingRimeUserDBProvider(
+            fileURL: snapshotURL,
+            now: now
+        )
+        let service = RimeMaintenanceService(
+            snapshotProvider: provider,
+            syncInterval: 900,
+            now: now
+        )
+
+        // 1. Missing snapshot triggers one sync and creates the snapshot file.
+        let initial = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        XCTAssertTrue(initial.content.contains("首次同步"))
+        let syncCount1 = await provider.syncCallCount
+        let readCount1 = await provider.readCallCount
+        XCTAssertEqual(syncCount1, 1)
+        XCTAssertEqual(readCount1, 0)
+
+        // 2. Fresh snapshot (< 900s old) reads without syncing.
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(300) }
+        _ = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        let syncCount2 = await provider.syncCallCount
+        let readCount2 = await provider.readCallCount
+        XCTAssertEqual(syncCount2, 1)
+        XCTAssertEqual(readCount2, 1)
+
+        // 3. Stale snapshot (>= 900s old) triggers sync again.
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(700) }
+        let synced = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        XCTAssertTrue(synced.content.contains("同步2"))
+        let syncCount3 = await provider.syncCallCount
+        XCTAssertEqual(syncCount3, 2)
+
+        // 4. Even if sync fails on a stale snapshot later, service falls back to existing snapshot and throttles retries.
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(1_000) }
+        await provider.setFailSync(true)
+        let fallback = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        XCTAssertTrue(fallback.content.contains("同步2"))
+        let syncCount4 = await provider.syncCallCount
+        XCTAssertEqual(syncCount4, 3)
+
+        // Within 900s of failed sync attempt, repeat call stays throttled (no 4th sync).
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(60) }
+        _ = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        let syncCount5 = await provider.syncCallCount
+        XCTAssertEqual(syncCount5, 3)
+    }
+
+    func testLexicalProfileRuntimeBypassesCacheWhenMaintenanceServiceSchedulesStaleSync() async throws {
+        let directory = temporaryDirectory()
+        let snapshotURL = directory.appendingPathComponent("pinyin_simp.userdb.txt")
+        let markdownURL = directory.appendingPathComponent("LEXICAL_PROFILE.md")
+        let clockLock = NSLock()
+        nonisolated(unsafe) var currentTime = Date(timeIntervalSince1970: 20_000)
+        let now: @Sendable () -> Date = {
+            clockLock.withLock { currentTime }
+        }
+        try Data("旧词条\tjiu ci tiao\t10\n".utf8).write(to: snapshotURL)
+        try FileManager.default.setAttributes([.modificationDate: currentTime], ofItemAtPath: snapshotURL.path)
+
+        let provider = MockSyncingRimeUserDBProvider(fileURL: snapshotURL, now: now)
+        let service = RimeMaintenanceService(
+            snapshotProvider: provider,
+            syncInterval: 900,
+            now: now
+        )
+        let store = LexicalProfileStore(
+            jsonURL: directory.appendingPathComponent("lexical-profile.json"),
+            markdownURL: markdownURL
+        )
+        let runtime = LexicalProfileRuntime(
+            store: store,
+            rimeMaintenanceService: service,
+            acceptedLearningProvider: nil,
+            diagnosticSink: NoopAIRecommendationDiagnosticSink(),
+            refreshGate: LexicalProfileRefreshGate()
+        )
+        defer { runtime.cancelRefresh() }
+
+        // First refresh: file is fresh -> reads without syncing and caches parse.
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["一"], selectionHistory: [])
+        let loadedFresh = await waitUntil {
+            (try? String(contentsOf: markdownURL, encoding: .utf8).contains("旧词条")) == true
+        }
+        XCTAssertTrue(loadedFresh)
+        let freshSyncCount = await provider.syncCallCount
+        let freshReadCount = await provider.readCallCount
+        XCTAssertEqual(freshSyncCount, 0)
+        XCTAssertEqual(freshReadCount, 1)
+
+        // Advance clock past 15 minutes without touching file on disk -> cache bypassed and sync runs.
+        clockLock.withLock { currentTime = currentTime.addingTimeInterval(901) }
+        runtime.scheduleRefresh(reason: "commit", schemaID: "pinyin_simp", recentCommits: ["二"], selectionHistory: [])
+        let loadedSynced = await waitUntil {
+            (try? String(contentsOf: markdownURL, encoding: .utf8).contains("首次同步")) == true
+        }
+        XCTAssertTrue(loadedSynced)
+        let staleSyncCount = await provider.syncCallCount
+        XCTAssertEqual(staleSyncCount, 1)
+    }
+
     private func temporaryDirectory() -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeLexicalProfileRuntimeTests-\(UUID().uuidString)", isDirectory: true)
@@ -719,6 +828,61 @@ private final class SwitchableLocatingRimeUserDBProvider: RimeUserDBTextSnapshot
         lock.lock()
         defer { lock.unlock() }
         return count
+    }
+}
+
+private actor MockSyncingRimeUserDBProvider: RimeUserDBTextSnapshotProviding, RimeUserDBTextSnapshotLocating, RimeUserDBTextSnapshotSyncing {
+    private let fileURL: URL
+    private let now: @Sendable () -> Date
+    private(set) var readCallCount = 0
+    private(set) var syncCallCount = 0
+    private var shouldFailSync = false
+
+    init(fileURL: URL, now: @escaping @Sendable () -> Date) {
+        self.fileURL = fileURL
+        self.now = now
+    }
+
+    func setFailSync(_ fail: Bool) {
+        shouldFailSync = fail
+    }
+
+    func locateUserDBTextSnapshot(schemaID _: String) async -> RimeUserDBSnapshotLocation {
+        FileManager.default.fileExists(atPath: fileURL.path) ? .found(fileURL) : .notFound
+    }
+
+    func userDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
+        readCallCount += 1
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            throw RimeUserDBTextSnapshotProviderError.snapshotNotFound(schemaID: schemaID)
+        }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let modifiedAt = attributes?[.modificationDate] as? Date
+        let content = try String(contentsOf: fileURL, encoding: .utf8)
+        return RimeUserDBTextSnapshot(
+            schemaID: schemaID,
+            fileURL: fileURL,
+            modifiedAt: modifiedAt,
+            content: content
+        )
+    }
+
+    func syncedUserDBTextSnapshot(schemaID: String) async throws -> RimeUserDBTextSnapshot {
+        syncCallCount += 1
+        if shouldFailSync {
+            throw RimeUserDBTextSnapshotProviderError.syncFailed
+        }
+        let label = syncCallCount == 1 ? "首次同步" : "同步\(syncCallCount)"
+        let content = "\(label)\ttong bu\t20\n"
+        try Data(content.utf8).write(to: fileURL, options: .atomic)
+        let timestamp = now()
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: fileURL.path)
+        return RimeUserDBTextSnapshot(
+            schemaID: schemaID,
+            fileURL: fileURL,
+            modifiedAt: timestamp,
+            content: content
+        )
     }
 }
 

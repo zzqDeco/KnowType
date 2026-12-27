@@ -12,14 +12,6 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
                 prefix("你"),
                 prefix("呢")
             ],
-            continuationCandidates: [
-                ContinuationCandidate(
-                    text: "继续推进",
-                    lengthLevel: .medium,
-                    confidence: 0.9,
-                    provider: "test"
-                )
-            ],
             aiRecommendation: .ready(
                 AIRecommendationCandidate(
                     prefixText: "你",
@@ -43,15 +35,15 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
         XCTAssertEqual(fixedSelections, [nil])
         XCTAssertEqual(
             pageableKinds,
-            [.prefixCandidate, .aiRecommendation, .prefixCandidate, .continuationCandidate]
+            [.prefixCandidate, .aiRecommendation, .prefixCandidate]
         )
         XCTAssertEqual(
             pageableSelections,
-            [.prefixCandidate(0), .aiRecommendation, .prefixCandidate(1), .continuationCandidate(0)]
+            [.prefixCandidate(0), .aiRecommendation, .prefixCandidate(1)]
         )
         XCTAssertEqual(
             numberShortcutEligibility,
-            [true, false, true, false]
+            [true, false, true]
         )
         XCTAssertEqual(CandidatePanelRowBuilder().defaultSelection(in: viewModel), .prefixCandidate(0))
     }
@@ -60,13 +52,11 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
         let preeditOnly = CandidatePanelViewModel(
             rawInput: "n",
             preeditDisplayText: "n",
-            prefixCandidates: [],
-            continuationCandidates: []
+            prefixCandidates: []
         )
         let pendingAI = CandidatePanelViewModel(
             rawInput: "n",
             prefixCandidates: [],
-            continuationCandidates: [],
             aiRecommendation: .pending(requestID: UUID())
         )
         let builder = CandidatePanelRowBuilder()
@@ -92,7 +82,6 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "api",
             prefixCandidates: [],
-            continuationCandidates: [],
             aiRecommendation: .ready(
                 AIRecommendationCandidate(
                     prefixText: "",
@@ -117,8 +106,7 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "",
             modeStatusText: "中 · 中文标点 · 半角",
-            prefixCandidates: [],
-            continuationCandidates: []
+            prefixCandidates: []
         )
 
         let rows = CandidatePanelRowBuilder().buildRows(in: viewModel)
@@ -137,7 +125,6 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
         let viewModel = CandidatePanelViewModel(
             rawInput: "",
             prefixCandidates: [],
-            continuationCandidates: [],
             symbolCandidates: [
                 InputSymbolCandidate(text: "、"),
                 InputSymbolCandidate(text: "/")
@@ -159,7 +146,6 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
             rawInput: "",
             preeditDisplayText: "、",
             prefixCandidates: [],
-            continuationCandidates: [],
             symbolCandidates: [
                 InputSymbolCandidate(text: "、"),
                 InputSymbolCandidate(text: "/")
@@ -181,8 +167,7 @@ final class CandidatePanelRowBuilderTests: XCTestCase {
             prefixCandidates: [
                 prefix("你好", rawRange: KnowTypeCore.TextRange(start: 0, length: 5)),
                 prefix("好", rawRange: KnowTypeCore.TextRange(start: 2, length: 3))
-            ],
-            continuationCandidates: []
+            ]
         )
 
         let rows = CandidatePanelRowBuilder().buildRows(in: viewModel)

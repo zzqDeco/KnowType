@@ -14,7 +14,6 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertEqual(state.windowState.anchorRect, CGRect(x: 10, y: 20, width: 1, height: 18))
         XCTAssertEqual(state.windowState.viewModel.rawInput, "wo jue")
         XCTAssertTrue(state.windowState.viewModel.prefixCandidates.isEmpty)
-        XCTAssertTrue(state.windowState.viewModel.continuationCandidates.isEmpty)
         XCTAssertEqual(state.windowState.selection, .rawInput)
     }
 
@@ -31,10 +30,14 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertEqual(state.windowState.placementPreference, .preferVisualAbove)
     }
 
-    func testSuggestionStateSeparatesPrefixAndContinuationRows() {
+    func testSuggestionStateRendersPrefixAndSlotTwoAIRecommendationRows() {
         var state = CandidatePanelState()
 
-        state.update(rawInput: "wo jue de", suggestion: suggestion())
+        state.update(
+            rawInput: "wo jue de",
+            suggestion: suggestion(),
+            aiRecommendation: readyAI("我觉得这个方案还有优化空间")
+        )
         let rendered = CandidatePanelRenderer(locale: .zhCN).render(
             state.windowState.viewModel,
             selected: state.windowState.selection
@@ -45,15 +48,14 @@ final class CandidatePanelStateTests: XCTestCase {
             rendered.rows.map(\.kind),
             [
                 .prefixCandidate,
-                .prefixCandidate,
-                .continuationCandidate,
-                .continuationCandidate
+                .aiRecommendation,
+                .prefixCandidate
             ]
         )
         XCTAssertEqual(rendered.rows[0].visualRole, .lockedPrefix)
-        XCTAssertEqual(rendered.rows[2].visualRole, .continuation)
+        XCTAssertEqual(rendered.rows[1].visualRole, .aiRecommendation)
         XCTAssertTrue(rendered.rows[0].isSelected)
-        XCTAssertFalse(rendered.rows[2].isSelected)
+        XCTAssertFalse(rendered.rows[1].isSelected)
     }
 
     func testPreeditRowDoesNotBecomeSelectionOrShortcutTarget() {
@@ -270,55 +272,40 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertEqual(state.windowState.selection, .prefixCandidate(5))
     }
 
-    func testVisibleShortcutIgnoresLegacyContinuationRowsWithoutNumberLabels() {
+    func testDefaultSelectionPrefersFirstPrefixOverRawAndAIRecommendation() {
+        var state = CandidatePanelState()
+
+        state.update(
+            rawInput: "wo jue de",
+            suggestion: suggestion(),
+            aiRecommendation: readyAI("我觉得可以继续")
+        )
+
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(0))
+    }
+
+    func testMoveSelectionNavigatesVisiblePrefixAndReadyAIRows() {
         var state = CandidatePanelState()
         state.update(
             rawInput: "wo jue de",
-            suggestion: suggestion(
-                prefixTexts: ["我觉得", "我觉的"],
-                continuationTexts: ["还有进一步优化空间", "需要继续确认"]
-            )
+            suggestion: suggestion(),
+            aiRecommendation: readyAI("我觉得可以继续")
         )
-        let rendered = CandidatePanelRenderer(locale: .zhCN).render(
-            state.windowState.viewModel,
-            selected: state.windowState.selection,
-            paging: state.windowState.paging
-        )
-
-        XCTAssertEqual(rendered.rows.map(\.shortcutLabel), ["1", "2", "⇥", "⌥2"])
-        XCTAssertNil(state.selectVisiblePrefixCandidate(shortcutNumber: 3))
-        XCTAssertEqual(state.windowState.selection, .prefixCandidate(0))
-    }
-
-    func testDefaultSelectionPrefersFirstPrefixOverRawAndContinuation() {
-        var state = CandidatePanelState()
-
-        state.update(rawInput: "wo jue de", suggestion: suggestion())
-
-        XCTAssertEqual(state.windowState.selection, .prefixCandidate(0))
-    }
-
-    func testMoveSelectionNavigatesVisibleSuggestionRows() {
-        var state = CandidatePanelState()
-        state.update(rawInput: "wo jue de", suggestion: suggestion())
 
         XCTAssertTrue(state.moveSelection(.down))
-        XCTAssertEqual(state.windowState.selection, .prefixCandidate(1))
+        XCTAssertEqual(state.windowState.selection, .aiRecommendation)
 
         XCTAssertTrue(state.moveSelection(.right))
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(0))
-
-        XCTAssertTrue(state.moveSelection(.down))
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(1))
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(1))
 
         XCTAssertTrue(state.moveSelection(.pageDown))
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(1))
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(1))
 
         XCTAssertTrue(state.moveSelection(.up))
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(0))
+        XCTAssertEqual(state.windowState.selection, .aiRecommendation)
 
         XCTAssertTrue(state.moveSelection(.pageUp))
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(0))
+        XCTAssertEqual(state.windowState.selection, .aiRecommendation)
     }
 
     func testPageDownAndPageUpPreserveVisibleRowOffset() {
@@ -438,21 +425,23 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertEqual(state.windowState.selection, .prefixCandidate(0))
     }
 
-    func testContinuationSelectionResetsWhenSameRawInputCandidateAtIndexChanges() {
+    func testAIRecommendationSelectionResetsWhenSameRawInputRecommendationChanges() {
         var state = CandidatePanelState()
         state.update(
-            rawInput: "",
-            suggestion: suggestion(prefixTexts: [], continuationTexts: ["延续1", "延续2"])
+            rawInput: "candidate",
+            suggestion: suggestion(prefixTexts: ["候选1", "候选2"]),
+            aiRecommendation: readyAI("延续1")
         )
         XCTAssertTrue(state.moveSelection(.down))
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(1))
+        XCTAssertEqual(state.windowState.selection, .aiRecommendation)
 
         state.update(
-            rawInput: "",
-            suggestion: suggestion(prefixTexts: [], continuationTexts: ["延续1", "云端延续"])
+            rawInput: "candidate",
+            suggestion: suggestion(prefixTexts: ["候选1", "候选2"]),
+            aiRecommendation: readyAI("云端延续")
         )
 
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(0))
+        XCTAssertEqual(state.windowState.selection, .prefixCandidate(0))
     }
 
     func testVisibleShortcutSelectsCandidateOnCurrentPage() {
@@ -512,30 +501,6 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertFalse(state.moveSelection(.down))
     }
 
-    func testDefaultSelectionFallsBackToFirstContinuationWhenSuggestionHasNoPrefixOrRawInput() {
-        var state = CandidatePanelState()
-
-        state.update(
-            rawInput: "",
-            suggestion: SuggestionResponse(
-                prefixCandidates: [],
-                lockedPrefix: nil,
-                continuationCandidates: [
-                    ContinuationCandidate(
-                        text: "continues from the protected prefix",
-                        lengthLevel: .medium,
-                        confidence: 0.8,
-                        provider: "test"
-                    )
-                ],
-                latencyMs: 3
-            )
-        )
-
-        XCTAssertTrue(state.windowState.isVisible)
-        XCTAssertEqual(state.windowState.selection, .continuationCandidate(0))
-    }
-
     func testEmptyUpdateHidesPanel() {
         var state = CandidatePanelState()
 
@@ -545,7 +510,6 @@ final class CandidatePanelStateTests: XCTestCase {
         XCTAssertNil(state.windowState.selection)
         XCTAssertEqual(state.windowState.viewModel.rawInput, "")
         XCTAssertTrue(state.windowState.viewModel.prefixCandidates.isEmpty)
-        XCTAssertTrue(state.windowState.viewModel.continuationCandidates.isEmpty)
     }
 
     func testHideResetsWindowState() {
@@ -667,25 +631,6 @@ final class CandidatePanelStateTests: XCTestCase {
         ]
         return SuggestionResponse(
             prefixCandidates: prefixCandidates,
-            lockedPrefix: LockedPrefix(
-                text: "我觉得",
-                rawInput: "wo jue de",
-                candidateID: "local"
-            ),
-            continuationCandidates: [
-                ContinuationCandidate(
-                    text: "这个方案还有优化空间",
-                    lengthLevel: .medium,
-                    confidence: 0.9,
-                    provider: "test"
-                ),
-                ContinuationCandidate(
-                    text: "这件事需要再评估",
-                    lengthLevel: .medium,
-                    confidence: 0.7,
-                    provider: "test"
-                )
-            ],
             latencyMs: 5
         )
     }
@@ -700,15 +645,12 @@ final class CandidatePanelStateTests: XCTestCase {
                     correctionLevel: .contextual
                 )
             },
-            lockedPrefix: nil,
-            continuationCandidates: [],
             latencyMs: 2
         )
     }
 
     private func suggestion(
-        prefixTexts: [String],
-        continuationTexts: [String] = []
+        prefixTexts: [String]
     ) -> SuggestionResponse {
         let prefixCandidates = prefixTexts.map {
             CorrectionCandidate(
@@ -720,18 +662,20 @@ final class CandidatePanelStateTests: XCTestCase {
         }
         return SuggestionResponse(
             prefixCandidates: prefixCandidates,
-            lockedPrefix: prefixCandidates.first.map {
-                LockedPrefix(text: $0.text, rawInput: "candidate", candidateID: "local")
-            },
-            continuationCandidates: continuationTexts.map {
-                ContinuationCandidate(
-                    text: $0,
-                    lengthLevel: .medium,
-                    confidence: 0.8,
-                    provider: "test"
-                )
-            },
             latencyMs: 2
+        )
+    }
+
+    private func readyAI(_ text: String) -> AIRecommendationState {
+        .ready(
+            AIRecommendationCandidate(
+                prefixText: "我觉得",
+                continuationText: text,
+                displayText: text,
+                confidence: 0.9,
+                provider: "test",
+                contextVersion: "v1"
+            )
         )
     }
 }

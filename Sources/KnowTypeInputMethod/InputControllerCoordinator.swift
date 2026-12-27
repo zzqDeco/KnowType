@@ -44,7 +44,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
     private let turnSequenceValidator = InputTurnSequenceValidator()
     #endif
     private let enablesAsyncSuggestionRefresh: Bool
-    private let asyncSuggestionDelayNanoseconds: UInt64
     private let aiAcceptedFeedbackProvider: (any AIAcceptedFeedbackSnapshotProviding)?
     private let aiRecommendationRuntime: InputAIRecommendationRuntime
     private let aiRecommendationSchedulePolicy = InputAIRecommendationSchedulePolicy.default
@@ -97,8 +96,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
         inputClientWriter: InputClientWriteCoordinator = InputClientWriteCoordinator(),
         host: InputControllerHost,
         anchorResolver: CandidateAnchorResolver,
-        enablesAsyncSuggestionRefresh: Bool = true,
-        asyncSuggestionDelayNanoseconds: UInt64 = 0
+        enablesAsyncSuggestionRefresh: Bool = true
     ) {
         let startupDebugStartedAt = Date()
         let inputModePreferences = inputModePreferenceStore.loadPreferences()
@@ -167,7 +165,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         )
         self.anchorResolver = anchorResolver
         self.enablesAsyncSuggestionRefresh = enablesAsyncSuggestionRefresh
-        self.asyncSuggestionDelayNanoseconds = asyncSuggestionDelayNanoseconds
         self.conversionEngine.synchronizeInputMode(self.inputModeSnapshot)
     }
 
@@ -614,8 +611,15 @@ final class InputControllerCoordinator: @unchecked Sendable {
         case .deleteBackward:
             guard hasActiveTextComposition() else {
                 resetPunctuationSessionContext()
-                precedingContextTracker.recordIdleDeleteBackward(client: client)
-                lexicalCommitRuntime.recordExternalDeleteBackward(clientID: client?.feedbackTrackingID)
+                let selectedRange = client?.selectedRange
+                precedingContextTracker.recordIdleDeleteBackward(
+                    client: client,
+                    selectedRange: selectedRange
+                )
+                lexicalCommitRuntime.recordExternalDeleteBackward(
+                    clientID: client?.feedbackTrackingID,
+                    selectedRange: selectedRange
+                )
                 _ = aiAcceptanceRuntime.observeDeleteBackward(client: client)
                 aiAcceptanceRuntime.recordExternalDelete(appBundleID: appBundleIdentifier(client: client))
                 return false
@@ -1520,11 +1524,10 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return
         }
 
-        let rimeSuggestion = rebuildCandidates(from: suggestion)
-        suggestionStateRuntime.store(suggestion: rimeSuggestion, rawInput: rawBuffer)
+        suggestionStateRuntime.store(suggestion: suggestion, rawInput: rawBuffer)
         refreshComposition(client: client)
-        scheduleAIRecommendation(for: rimeSuggestion, client: client, publishesPanelUpdate: false)
-        updateCandidatePanelImmediately(suggestion: rimeSuggestion, client: client)
+        scheduleAIRecommendation(for: suggestion, client: client, publishesPanelUpdate: false)
+        updateCandidatePanelImmediately(suggestion: suggestion, client: client)
     }
 
     private func refreshNativeHighlightPresentation(client: InputControllerClient?) {
@@ -1549,11 +1552,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
         lexicalCommitRuntime.lexicalContextSnapshot(schemaID: conversionEngine.activeSchemaID)
     }
 
-    static func confirmedLockedPrefixText(for suggestion: SuggestionResponse) -> String? {
-        let text = suggestion.lockedPrefix?.text
-        return text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? text : nil
-    }
-
     private func scheduleAIRecommendation(
         for suggestion: SuggestionResponse,
         client: InputControllerClient?,
@@ -1564,7 +1562,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             ? conversionEngine.snapshot.aiRecommendationContext(originalRawInput: rawBuffer)
             : nil
         let effectiveRawInput = rimeAIContext?.unresolvedRawInput ?? rawBuffer
-        let lockedPrefixText = rimeAIContext?.lockedPrefix ?? Self.confirmedLockedPrefixText(for: suggestion)
+        let lockedPrefixText = rimeAIContext?.lockedPrefix
         let shouldScheduleRecommendationRequest = aiRecommendationRuntime.shouldScheduleRecommendationRequest
         let canBuildRecommendationContext = aiRecommendationRuntime.shouldBuildRecommendationContext
         let scheduleDecision = aiRecommendationSchedulePolicy.decision(
@@ -1640,31 +1638,9 @@ final class InputControllerCoordinator: @unchecked Sendable {
     @MainActor
     private func applyAIRecommendationStateUpdate(_ state: AIRecommendationState) {
         aiRecommendationState = state
-        clearNoProviderFallbackContinuationsIfProviderIsKnown()
         updateCandidatePanel(
             suggestion: suggestionStateRuntime.currentSnapshot().suggestion,
             client: host?.currentClient
-        )
-    }
-
-    private func clearNoProviderFallbackContinuationsIfProviderIsKnown() {
-        _ = suggestionStateRuntime.clearNoProviderFallbackContinuationsIfNeeded(
-            hasKnownProvider: aiRecommendationRuntime.hasKnownProvider
-        )
-    }
-
-    private func rebuildCandidates(from suggestion: SuggestionResponse) -> SuggestionResponse {
-        guard !suggestion.continuationCandidates.isEmpty,
-              let firstPrefix = suggestion.prefixCandidates.first,
-              let rawRange = firstPrefix.rawRange,
-              rawRange != TextRange(start: 0, length: rawBuffer.count) else {
-            return suggestion
-        }
-        return SuggestionResponse(
-            prefixCandidates: suggestion.prefixCandidates,
-            lockedPrefix: suggestion.lockedPrefix,
-            continuationCandidates: [],
-            latencyMs: suggestion.latencyMs
         )
     }
 
@@ -1901,6 +1877,13 @@ final class InputControllerCoordinator: @unchecked Sendable {
             clearsOwnedMarkedText: clearsOwnedMarkedText
         )
         if recordsPunctuationContext {
+            let selectedRangeAfterInsertion = client?.selectedRange
+            let postCommitCaretOffset = Self.verifiedPostInsertCaretOffset(
+                insertedText: text,
+                selectedRangeBeforeInsertion: selectedRangeBeforeInsertion,
+                markedRangeBeforeInsertion: markedRangeBeforeInsertion,
+                selectedRangeAfterInsertion: selectedRangeAfterInsertion
+            )
             punctuationContextResolver.recordInsertion(
                 text,
                 client: client,
@@ -1910,11 +1893,40 @@ final class InputControllerCoordinator: @unchecked Sendable {
             precedingContextTracker.recordCommittedText(
                 text,
                 client: client,
+                postCommitCaretOffset: postCommitCaretOffset,
                 updatesActiveComposition: updatesActivePrecedingContext
+            )
+            lexicalCommitRuntime.updateRollbackCaretOffset(
+                postCommitCaretOffset,
+                clientID: client?.feedbackTrackingID
             )
         } else {
             punctuationContextResolver.invalidate()
         }
+    }
+
+    private static func verifiedPostInsertCaretOffset(
+        insertedText: String,
+        selectedRangeBeforeInsertion: NSRange?,
+        markedRangeBeforeInsertion: NSRange?,
+        selectedRangeAfterInsertion: NSRange?
+    ) -> Int? {
+        guard !insertedText.isEmpty,
+              let before = selectedRangeBeforeInsertion,
+              let after = selectedRangeAfterInsertion,
+              after.isValidCollapsedRange,
+              let insertionStart = NSRange.safeInsertionStartLocation(
+                  selectedRange: before,
+                  markedRange: markedRangeBeforeInsertion
+              ),
+              let expectedEnd = NSRange.safeOffsetEndLocation(
+                  from: insertionStart,
+                  byUTF16Length: (insertedText as NSString).length
+              ),
+              after.location == expectedEnd else {
+            return nil
+        }
+        return expectedEnd
     }
 
     private func insertDirectPassthroughText(_ text: String, client: InputControllerClient?) -> Bool {
@@ -2113,8 +2125,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 inputClientCompositionWriter.finishLifecycle(
                     shouldClearOwnedMarkedTextWhenEndingWithoutCommit: shouldClearOwnedMarkedTextWhenEndingWithoutCommit
                 )
-            case .publishCompositionEnded:
-                break
             case .cancelAIFeedback(let reason):
                 aiAcceptanceRuntime.cancelFeedback(reason: reason)
             case .insertDirectPassthroughText(let text):
@@ -2370,6 +2380,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
                 rawRevision: rawRevision,
                 anchorResult: candidateAnchorResult(client: client),
                 placementPreference: candidatePanelPlacementPreference(client: client),
+                clientWindowLevel: client?.windowLevel ?? 0,
                 preeditDisplayText: preeditDisplayText
                     ?? (rawBuffer.isEmpty ? nil : candidatePanelPreeditDisplayText(client: client)),
                 modeStatusText: modeStatusText,
@@ -2546,6 +2557,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             snapshot: candidatePanelPublicationSnapshot(suggestion: suggestion),
             anchorResult: candidateAnchorResult(client: client),
             placementPreference: candidatePanelPlacementPreference(client: client),
+            clientWindowLevel: client?.windowLevel ?? 0,
             preeditDisplayText: candidatePanelPreeditDisplayText(client: client),
             aiRecommendation: aiRecommendationState,
             modeStatusText: modeStatusText,
@@ -2562,7 +2574,7 @@ final class InputControllerCoordinator: @unchecked Sendable {
             return nil
         }
         switch selection {
-        case .aiRecommendation, .continuationCandidate, .rawInput, .segmentCandidate, .symbolCandidate:
+        case .aiRecommendation, .rawInput, .segmentCandidate, .symbolCandidate:
             return selection
         case .prefixCandidate, .fullCandidate:
             return nil
@@ -2842,7 +2854,6 @@ final class InputControllerCoordinator: @unchecked Sendable {
 
     private static let textOnlyKeyCode = -1
     private static let maxUserSelectionHistory = 64
-    private static let leadingFullCandidateCount = 5
     private static let preferenceReloadInterval: TimeInterval = 1
 
     private func traceStartupEvent(_ event: String, details: String = "") {

@@ -14,17 +14,20 @@ struct InputLexicalCommitContext: Sendable, Equatable {
     var schemaID: String
     var compositionID: Int
     var clientID: ObjectIdentifier?
+    var postCommitCaretOffset: Int?
 
     init(
         text: String,
         schemaID: String,
         compositionID: Int,
-        clientID: ObjectIdentifier? = nil
+        clientID: ObjectIdentifier? = nil,
+        postCommitCaretOffset: Int? = nil
     ) {
         self.text = text
         self.schemaID = schemaID
         self.compositionID = compositionID
         self.clientID = clientID
+        self.postCommitCaretOffset = postCommitCaretOffset
     }
 }
 
@@ -53,6 +56,7 @@ final class InputLexicalCommitRuntime: @unchecked Sendable {
         var originalText: String
         var remainingText: String
         var schemaID: String
+        var expectedCaretOffset: Int?
     }
 
     private let selectionHistoryRuntime: InputSelectionHistoryRuntime
@@ -98,7 +102,8 @@ final class InputLexicalCommitRuntime: @unchecked Sendable {
             clientID: context.clientID,
             originalText: trimmed,
             remainingText: trimmed,
-            schemaID: context.schemaID
+            schemaID: context.schemaID,
+            expectedCaretOffset: context.postCommitCaretOffset
         )
         scheduleLexicalProfileRefresh(reason: "commit", schemaID: context.schemaID)
         return .compositionCommitted(
@@ -108,15 +113,41 @@ final class InputLexicalCommitRuntime: @unchecked Sendable {
         )
     }
 
-    func recordExternalDeleteBackward(clientID: ObjectIdentifier?) {
+    func updateRollbackCaretOffset(
+        _ caretOffset: Int?,
+        clientID: ObjectIdentifier?
+    ) {
+        guard var state = activeRollbackState,
+              state.clientID == clientID else {
+            return
+        }
+        state.expectedCaretOffset = caretOffset
+        activeRollbackState = state
+    }
+
+    func recordExternalDeleteBackward(
+        clientID: ObjectIdentifier?,
+        selectedRange: NSRange? = nil
+    ) {
         guard var state = activeRollbackState,
               state.clientID == clientID,
               !state.remainingText.isEmpty else {
             activeRollbackState = nil
             return
         }
+        if let selectedRange, selectedRange.isValidNonNegativeRange {
+            if selectedRange.length > 0 {
+                activeRollbackState = nil
+                return
+            }
+            if let expectedOffset = state.expectedCaretOffset,
+               selectedRange.location != expectedOffset {
+                activeRollbackState = nil
+                return
+            }
+        }
         let previousRemaining = state.remainingText
-        state.remainingText.removeLast()
+        let removedChar = state.remainingText.removeLast()
         selectionHistoryRuntime.removeLastSelectionIfMatching(state.originalText)
         let updatedRemaining = state.remainingText.trimmingCharacters(in: .whitespacesAndNewlines)
         if recentLexicalCommits.last == previousRemaining {
@@ -126,6 +157,10 @@ final class InputLexicalCommitRuntime: @unchecked Sendable {
             } else {
                 recentLexicalCommits[recentLexicalCommits.count - 1] = updatedRemaining
                 state.remainingText = updatedRemaining
+                if let expectedOffset = state.expectedCaretOffset {
+                    let removedUTF16Length = (String(removedChar) as NSString).length
+                    state.expectedCaretOffset = max(0, expectedOffset - removedUTF16Length)
+                }
                 activeRollbackState = state
             }
         } else {

@@ -8,7 +8,6 @@ public enum InputCandidateSelectionKind: Sendable, Equatable {
     case fullCandidate(index: Int)
     case segmentCandidate(index: Int)
     case aiRecommendation
-    case continuationCandidate(index: Int)
     case symbolCandidate(index: Int)
 }
 
@@ -25,8 +24,6 @@ extension InputCandidateSelectionKind {
             return "traditional-segment"
         case .aiRecommendation:
             return "ai"
-        case .continuationCandidate:
-            return "continuation"
         case .symbolCandidate:
             return "symbol"
         }
@@ -54,7 +51,6 @@ public struct InputCandidateListBuilder: Sendable {
 
     public func candidateSelections(rawInput: String, suggestion: SuggestionResponse?) -> [InputCandidateSelection] {
         let hasSuggestedCandidates = suggestion?.prefixCandidates.isEmpty == false
-            || suggestion?.continuationCandidates.isEmpty == false
         var candidates: [InputCandidateSelection] = rawInput.isEmpty || hasSuggestedCandidates
             ? []
             : [InputCandidateSelection(text: rawInput, kind: .rawInput)]
@@ -92,19 +88,6 @@ public struct InputCandidateListBuilder: Sendable {
             seenTexts.insert(prefix.text)
         }
 
-        for (index, continuation) in suggestion.continuationCandidates.enumerated() {
-            let text = continuation.text
-            guard !seenTexts.contains(text) else {
-                continue
-            }
-            candidates.append(
-                InputCandidateSelection(
-                    text: text,
-                    kind: .continuationCandidate(index: index)
-                )
-            )
-            seenTexts.insert(text)
-        }
         return candidates
     }
 

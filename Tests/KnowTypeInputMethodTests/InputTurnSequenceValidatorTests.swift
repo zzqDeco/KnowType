@@ -176,8 +176,7 @@ final class InputTurnSequenceValidatorTests: XCTestCase {
             panelVisibilityReason: reason.panelVisibilityReason,
             finishedCompositionID: compositionID,
             commitText: commitText,
-            shouldClearOwnedMarkedText: shouldClearOwnedMarkedText,
-            shouldPublishCompositionEnded: true
+            shouldClearOwnedMarkedText: shouldClearOwnedMarkedText
         )
     }
 }

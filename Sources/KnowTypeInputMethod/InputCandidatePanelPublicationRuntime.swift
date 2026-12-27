@@ -17,6 +17,7 @@ struct InputCandidatePanelPublicationRequest: Sendable, Equatable {
     var snapshot: InputCandidatePanelPublicationSnapshot
     var anchorResult: CandidateAnchorResult
     var placementPreference: CandidatePanelPlacementPreference
+    var clientWindowLevel: Int = 0
     var preeditDisplayText: String?
     var aiRecommendation: AIRecommendationState
     var modeStatusText: String? = nil
@@ -47,6 +48,7 @@ struct InputCandidatePanelOverlayRequest: Sendable, Equatable {
     var rawRevision: Int
     var anchorResult: CandidateAnchorResult
     var placementPreference: CandidatePanelPlacementPreference
+    var clientWindowLevel: Int = 0
     var preeditDisplayText: String?
     var modeStatusText: String?
     var symbolCandidates: [InputSymbolCandidate]
@@ -242,6 +244,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
             pageSize: request.pageSize,
             layoutMode: request.layoutMode,
             placementPreference: request.placementPreference,
+            clientWindowLevel: request.clientWindowLevel,
             preeditDisplayText: request.preeditDisplayText,
             aiRecommendation: .idle,
             modeStatusText: request.modeStatusText,
@@ -433,6 +436,7 @@ final class InputCandidatePanelPublicationRuntime: @unchecked Sendable {
             pageSize: request.effectivePageSize,
             layoutMode: request.layoutMode,
             placementPreference: request.placementPreference,
+            clientWindowLevel: request.clientWindowLevel,
             preeditDisplayText: request.preeditDisplayText,
             aiRecommendation: request.aiRecommendation,
             modeStatusText: request.modeStatusText,

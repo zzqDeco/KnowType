@@ -735,6 +735,33 @@ final class CandidateAnchorResolverTests: XCTestCase {
             ),
             [5555, 9999]
         )
+        XCTAssertEqual(
+            SystemAccessibilityAnchorProvider.probeTargets(
+                preferredPID: nil,
+                bundlePIDs: [],
+                frontmostPID: 9999,
+                preferredBundleID: nil
+            ),
+            [.systemWide, .application(9999)]
+        )
+        XCTAssertEqual(
+            SystemAccessibilityAnchorProvider.probeTargets(
+                preferredPID: 4321,
+                bundlePIDs: [5555],
+                frontmostPID: 9999,
+                preferredBundleID: "com.apple.Spotlight"
+            ),
+            [.application(4321), .application(5555), .systemWide, .application(9999)]
+        )
+        XCTAssertEqual(
+            SystemAccessibilityAnchorProvider.probeTargets(
+                preferredPID: 4321,
+                bundlePIDs: [],
+                frontmostPID: 4321,
+                preferredBundleID: "com.apple.TextEdit"
+            ),
+            [.application(4321), .systemWide]
+        )
         #endif
     }
 

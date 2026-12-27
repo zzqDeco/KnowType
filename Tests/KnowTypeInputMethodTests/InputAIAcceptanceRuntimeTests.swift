@@ -48,7 +48,7 @@ final class InputAIAcceptanceRuntimeTests: XCTestCase {
                 )
             ).shouldRecordLexicalCommit
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             runtime.recordCommit(
                 context: commitContext(text: "，", rawInput: "")
             ).shouldRecordLexicalCommit
@@ -64,13 +64,14 @@ final class InputAIAcceptanceRuntimeTests: XCTestCase {
         )
 
         let recorded = await waitUntil {
-            await recorder.events.count == 4
+            await recorder.events.count == 5
         }
         XCTAssertTrue(recorded)
         let events = await recorder.events
         XCTAssertTrue(events.contains { $0.commitKind == .raw && $0.candidateSource == "raw" })
         XCTAssertTrue(events.contains { $0.commitKind == .traditional && $0.candidateSource == "traditional-full" })
         XCTAssertTrue(events.contains { $0.commitKind == .traditional && $0.candidateSource == "traditional-prefix" })
+        XCTAssertTrue(events.contains { $0.commitKind == .symbol && $0.candidateSource == "symbol" && $0.committedText == "，" })
         XCTAssertTrue(events.contains { $0.commitKind == .ai && $0.candidateSource == "ai:ai-test" })
     }
 
@@ -149,20 +150,21 @@ final class InputAIAcceptanceRuntimeTests: XCTestCase {
         XCTAssertTrue(acceptedLearning.allRecords().isEmpty)
     }
 
-    func testProtectedAppSkipsAcceptedLearningAndFeedbackTracking() async {
+    func testOrdinaryProseAndSymbolCommitsInXcodeAreRecordedWhileSecretsRemainBlocked() async throws {
+        let recorder = RecordingAcceptanceContextRecorder()
         let acceptedLearning = AIAcceptedLearningStore.inMemory()
         let acceptedFeedback = AIAcceptedFeedbackStore.inMemory()
         let diagnosticSink = RecordingAcceptanceDiagnosticSink()
         let runtime = InputAIAcceptanceRuntime(
-            contextEventRecorder: nil,
+            contextEventRecorder: recorder,
             acceptedLearningRecorder: acceptedLearning,
             acceptedFeedbackRecorder: acceptedFeedback,
             diagnosticSink: diagnosticSink,
             canRequestAIRecommendations: true,
-            runtimePreferences: InputMethodRuntimePreferences()
+            runtimePreferences: InputMethodRuntimePreferences(cloudContinuationEnabled: true)
         )
         let client = AcceptanceRuntimeClient(selectedRange: NSRange(location: 10, length: 0))
-        client.bundleIdentifier = "com.apple.Terminal"
+        client.bundleIdentifier = "com.apple.dt.Xcode"
         let candidate = AIRecommendationCandidate(
             prefixText: "我觉得",
             continuationText: "可以继续",
@@ -176,28 +178,87 @@ final class InputAIAcceptanceRuntimeTests: XCTestCase {
             context: InputAIAcceptanceFeedbackContext(
                 text: "我觉得可以继续",
                 schemaID: "pinyin_simp",
-                appBundleID: "com.apple.Terminal",
+                appBundleID: "com.apple.dt.Xcode",
                 acceptedAIRecommendation: candidate,
                 client: client
             )
         )
-        let effects = runtime.recordCommit(
+        let proseEffects = runtime.recordCommit(
             context: commitContext(
                 text: "我觉得可以继续",
                 rawInput: "wojuede",
-                appBundleID: "com.apple.Terminal",
+                appBundleID: "com.apple.dt.Xcode",
                 acceptedAIRecommendation: candidate,
+                acceptID: acceptID,
+                client: client
+            )
+        )
+        let symbolEffects = runtime.recordCommit(
+            context: commitContext(
+                text: "。",
+                rawInput: "",
+                appBundleID: "com.apple.dt.Xcode",
+                client: client
+            )
+        )
+
+        let recordedProseAndSymbol = await waitUntil {
+            let eventCount = await recorder.events.count
+            return acceptedLearning.allRecords().count == 1 && eventCount == 2
+        }
+        XCTAssertNotNil(acceptID)
+        XCTAssertTrue(proseEffects.shouldRecordLexicalCommit)
+        XCTAssertTrue(symbolEffects.shouldRecordLexicalCommit)
+        XCTAssertTrue(recordedProseAndSymbol)
+        let events = await recorder.events
+        XCTAssertTrue(events.contains { $0.appBundleID == "com.apple.dt.Xcode" && $0.commitKind == .ai })
+        XCTAssertTrue(events.contains { $0.appBundleID == "com.apple.dt.Xcode" && $0.commitKind == .symbol && $0.committedText == "。" })
+
+        // Secret-like text in Xcode must still be blocked across all local AI learning & memory paths.
+        let secretText = "sk-proj-abcdefghijklmnopqrstuvwxyz"
+        let secretCandidate = AIRecommendationCandidate(
+            prefixText: "sk-",
+            continuationText: "proj-abcdefghijklmnopqrstuvwxyz",
+            displayText: secretText,
+            confidence: 0.9,
+            provider: "ai-test",
+            contextVersion: "ctx"
+        )
+        let secretAcceptID = runtime.prepareAcceptedFeedbackTracking(
+            context: InputAIAcceptanceFeedbackContext(
+                text: secretText,
+                schemaID: "pinyin_simp",
+                appBundleID: "com.apple.dt.Xcode",
+                acceptedAIRecommendation: secretCandidate,
+                client: client
+            )
+        )
+        let secretEffects = runtime.recordCommit(
+            context: commitContext(
+                text: secretText,
+                rawInput: "sk",
+                appBundleID: "com.apple.dt.Xcode",
+                acceptedAIRecommendation: secretCandidate,
                 client: client
             )
         )
 
         try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertNil(acceptID)
-        XCTAssertFalse(effects.shouldRecordLexicalCommit)
-        XCTAssertTrue(acceptedLearning.allRecords().isEmpty)
-        XCTAssertTrue(acceptedFeedback.allRecords().isEmpty)
-        XCTAssertTrue(diagnosticSink.events.contains { $0.stage == .acceptedFeedbackTrackingCancelled })
-        XCTAssertTrue(diagnosticSink.events.contains { $0.stage == .acceptedLearningSkippedSecret })
+        XCTAssertNil(secretAcceptID)
+        XCTAssertFalse(secretEffects.shouldRecordLexicalCommit)
+        XCTAssertEqual(acceptedLearning.allRecords().count, 1)
+        let eventsAfterSecret = await recorder.events
+        XCTAssertEqual(eventsAfterSecret.count, 2)
+        XCTAssertTrue(diagnosticSink.events.contains { $0.stage == .acceptedFeedbackTrackingCancelled && $0.reason == "secret_like_text" })
+        XCTAssertTrue(diagnosticSink.events.contains { $0.stage == .acceptedLearningSkippedSecret && $0.reason == "secret_like_text" })
+    }
+
+    func testResolvedAppNameFallsBackToBundleIDWhenApplicationIsNotRunning() {
+        XCTAssertEqual(
+            InputAIAcceptanceRuntime.resolvedAppName(for: "com.knowtype.nonexistent.test.app"),
+            "com.knowtype.nonexistent.test.app"
+        )
+        XCTAssertNil(InputAIAcceptanceRuntime.resolvedAppName(for: nil))
     }
 
     func testSecretLikeCommitDoesNotRecordTypingEventOrLexicalEffect() async {

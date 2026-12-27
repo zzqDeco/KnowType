@@ -359,4 +359,17 @@ final class KnowTypeInputSourceSupportTests: XCTestCase {
         XCTAssertFalse(refusedResult.changed)
         XCTAssertEqual(refusedResult.entries.count, 1)
     }
+
+    @MainActor
+    func testWaitPollIntervalPumpsMainRunLoopInsteadOfStarvingIt() {
+        var didRunMainBlock = false
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            didRunMainBlock = true
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+
+        KnowTypeTISSupport.waitPollInterval(0.05)
+
+        XCTAssertTrue(didRunMainBlock)
+    }
 }

@@ -5,7 +5,6 @@ import KnowTypeCore
 public enum InputSessionCandidateSelection: Sendable, Equatable {
     case rawInput
     case prefixCandidate(index: Int)
-    case continuationCandidate(index: Int)
 }
 
 public enum InputSessionCommitPolicy {
@@ -36,12 +35,17 @@ public enum InputSessionCommitPolicy {
             )
         }
 
-        return InputCompositionController().handle(
-            action: action,
-            prefixCandidates: suggestion.prefixCandidates,
-            continuationCandidates: suggestion.continuationCandidates,
-            originalText: rawInput
-        )
+        guard let prefix = suggestion.prefixCandidates.first?.text else {
+            return .noAction
+        }
+        switch action {
+        case .space, .tab:
+            return .commit(prefix)
+        case .optionNumber, .toggleSymbolMode, .toggleTextMode, .toggleSymbolWidth:
+            return .noAction
+        case .commitRaw:
+            return rawInput.isEmpty ? .noAction : .commit(rawInput)
+        }
     }
 
     public static func resultForCandidateNumber(
@@ -92,40 +96,10 @@ public enum InputSessionCommitPolicy {
             guard suggestion.prefixCandidates.indices.contains(index) else {
                 return .noAction
             }
-            if index != 0 {
-                switch action {
-                case .space, .tab:
-                    return .commit(suggestion.prefixCandidates[index].text)
-                case .optionNumber:
-                    break
-                case .toggleSymbolMode, .toggleTextMode, .toggleSymbolWidth:
-                    return .noAction
-                case .commitRaw:
-                    return .commit(rawInput)
-                }
-            }
-            if action == .commitRaw {
-                return .commit(rawInput)
-            }
-            return InputCompositionController().handle(
-                action: action,
-                prefixCandidates: [suggestion.prefixCandidates[index]],
-                continuationCandidates: suggestion.continuationCandidates,
-                originalText: rawInput
-            )
-        case .continuationCandidate(let index):
-            guard suggestion.continuationCandidates.indices.contains(index) else {
-                return .noAction
-            }
             switch action {
-            case .space, .tab, .optionNumber:
-                return InputCompositionController().handle(
-                    action: .optionNumber(index + 1),
-                    prefixCandidates: suggestion.prefixCandidates,
-                    continuationCandidates: suggestion.continuationCandidates,
-                    originalText: rawInput
-                )
-            case .toggleSymbolMode, .toggleTextMode, .toggleSymbolWidth:
+            case .space, .tab:
+                return .commit(suggestion.prefixCandidates[index].text)
+            case .optionNumber, .toggleSymbolMode, .toggleTextMode, .toggleSymbolWidth:
                 return .noAction
             case .commitRaw:
                 return .commit(rawInput)
@@ -136,7 +110,6 @@ public enum InputSessionCommitPolicy {
 
 public enum InputCommitDirective: Sendable, Equatable {
     case insertAndReset(String)
-    case keepComposition
     case noAction
 }
 

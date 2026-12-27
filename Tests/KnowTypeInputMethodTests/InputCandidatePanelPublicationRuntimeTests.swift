@@ -635,15 +635,6 @@ private func suggestion() -> SuggestionResponse {
                 correctionLevel: .contextual
             )
         ],
-        lockedPrefix: LockedPrefix(text: "你", rawInput: "ni", candidateID: "local"),
-        continuationCandidates: [
-            ContinuationCandidate(
-                text: "好",
-                lengthLevel: .medium,
-                confidence: 0.9,
-                provider: "test"
-            )
-        ],
         latencyMs: 1
     )
 }
@@ -658,8 +649,6 @@ private func multiPageSuggestion(count: Int) -> SuggestionResponse {
                 correctionLevel: .contextual
             )
         },
-        lockedPrefix: nil,
-        continuationCandidates: [],
         latencyMs: 1
     )
 }
@@ -671,8 +660,6 @@ private final class RecordingCandidatePanelHost: InputControllerHost {
     private(set) var hideCount = 0
     private var scheduledOperations: [@Sendable () -> Void] = []
     private var postInsertVerificationOperations: [@Sendable () -> Void] = []
-
-    func updateComposition() {}
 
     func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale _: KnowTypeLocale) {
         candidatePanelFrames.append(frame)

@@ -101,14 +101,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
            case .aiRecommendation = selectedCandidate.kind {
             return .result(aiRecommendationCommitResult(state: context.aiRecommendationState))
         }
-        if let selectedCandidate,
-           case .continuationCandidate = selectedCandidate.kind {
-            return sessionCommitResultPlan(
-                context: context,
-                selectedCandidate: selectedCandidate,
-                respectsPendingFallback: false
-            )
-        }
         if context.isNativeActive,
            let selectedCandidate,
            context.selectedCandidateShouldSelectBeforeSpace {
@@ -130,8 +122,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
         if shouldSuppressTabCommitForPartialComposition(context: context) {
             return .result(.noAction)
         }
-        if context.enablesAsyncSuggestionRefresh,
-           !hasVisibleContinuationForCurrentSuggestion(context: context) {
+        if context.enablesAsyncSuggestionRefresh {
             return .result(.noAction)
         }
         return sessionCommitResultPlan(
@@ -158,8 +149,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
 
     private func sessionCommitResultPlan(
         context: InputCommitDecisionContext,
-        selectedCandidate: InputCandidateSelection?,
-        respectsPendingFallback: Bool = true
+        selectedCandidate: InputCandidateSelection?
     ) -> InputCommitDecisionResultPlan {
         let commitSuggestion = context.commitSuggestionSnapshot
         return .result(
@@ -168,9 +158,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
                 rawInput: context.rawInput,
                 suggestion: commitSuggestion.suggestion,
                 suggestionRawInput: commitSuggestion.rawInput,
-                selectedCandidate: (respectsPendingFallback && commitSuggestion.usesPendingFallback)
-                    ? nil
-                    : sessionSelection(from: selectedCandidate)
+                selectedCandidate: sessionSelection(from: selectedCandidate)
             )
         )
     }
@@ -188,7 +176,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
             return .result(context.rawInput.isEmpty ? .noAction : .commit(context.rawInput))
         case .symbolCandidate:
             return .result(.noAction)
-        case .prefixCandidate, .fullCandidate, .continuationCandidate:
+        case .prefixCandidate, .fullCandidate:
             if context.isNativeActive,
                InputNativeCandidateNavigationRuntime.isNativeSelectablePrefixOrFull(selection) {
                 return .selectNativeCandidateForCommit(selection)
@@ -249,8 +237,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
                 return nil
             case .aiRecommendation:
                 return nil
-            case .continuationCandidate:
-                return suggestion?.prefixCandidates.first?.text
             case .symbolCandidate:
                 return nil
             }
@@ -263,8 +249,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
             return nil
         case .aiRecommendation:
             return nil
-        case .continuationCandidate:
-            return suggestion?.prefixCandidates.first?.text
         case .symbolCandidate:
             return nil
         case .rawInput, .none:
@@ -293,13 +277,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
         return rawRange != TextRange(start: 0, length: context.rawInput.count)
     }
 
-    private func hasVisibleContinuationForCurrentSuggestion(context: InputCommitDecisionContext) -> Bool {
-        guard hasCurrentSuggestion(context: context) else {
-            return false
-        }
-        return context.suggestionSnapshot.suggestion?.continuationCandidates.isEmpty == false
-    }
-
     private func hasCurrentSuggestion(context: InputCommitDecisionContext) -> Bool {
         SuggestionPublicationGuard.hasCurrentSuggestion(
             suggestionRawInput: context.suggestionSnapshot.rawInput,
@@ -316,7 +293,7 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
             return false
         case .rawInput:
             return !canPreemptPendingNativePrewarm
-        case .segmentCandidate, .aiRecommendation, .continuationCandidate, .symbolCandidate:
+        case .segmentCandidate, .aiRecommendation, .symbolCandidate:
             return true
         }
     }
@@ -341,8 +318,6 @@ final class InputCommitDecisionRuntime: @unchecked Sendable {
             return nil
         case .aiRecommendation:
             return nil
-        case .continuationCandidate(let index):
-            return .continuationCandidate(index: index)
         case .symbolCandidate:
             return nil
         }

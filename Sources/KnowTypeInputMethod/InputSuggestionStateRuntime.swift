@@ -9,7 +9,6 @@ struct InputSuggestionStateSnapshot: Sendable, Equatable {
 struct InputSuggestionCommitSnapshot: Sendable, Equatable {
     var suggestion: SuggestionResponse?
     var rawInput: String?
-    var usesPendingFallback: Bool
 }
 
 final class InputSuggestionStateRuntime: @unchecked Sendable {
@@ -51,25 +50,7 @@ final class InputSuggestionStateRuntime: @unchecked Sendable {
     ) -> InputSuggestionCommitSnapshot {
         InputSuggestionCommitSnapshot(
             suggestion: suggestion,
-            rawInput: rawInput,
-            usesPendingFallback: false
+            rawInput: rawInput
         )
-    }
-
-    @discardableResult
-    func clearNoProviderFallbackContinuationsIfNeeded(hasKnownProvider: Bool) -> Bool {
-        guard hasKnownProvider,
-              let currentSuggestion = suggestion,
-              currentSuggestion.lockedPrefix?.candidateID == "composition-buffer",
-              !currentSuggestion.continuationCandidates.isEmpty else {
-            return false
-        }
-        suggestion = SuggestionResponse(
-            prefixCandidates: currentSuggestion.prefixCandidates,
-            lockedPrefix: currentSuggestion.lockedPrefix,
-            continuationCandidates: [],
-            latencyMs: currentSuggestion.latencyMs
-        )
-        return true
     }
 }

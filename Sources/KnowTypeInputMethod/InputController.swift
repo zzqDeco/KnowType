@@ -70,7 +70,6 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
     private let coordinator: InputControllerCoordinator
     private let hostAdapter: IMKInputControllerHostAdapter
     private let runtimePreferenceStore: any InputMethodRuntimePreferenceStore
-    @MainActor private lazy var candidatePanelController = CandidatePanelWindowController(interactionHandler: self)
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let startupDebugStartedAt = Date()
@@ -228,7 +227,11 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
 
     @objc func showAbout(_ sender: Any!) {
         MainActor.assumeIsolated {
-            NSApp.activate(ignoringOtherApps: true)
+            if #available(macOS 14.0, *) {
+                NSApp.activate()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             let bundle = Bundle.main
             let shortVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
             let buildVersion = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "local"
@@ -287,6 +290,13 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         coordinator.hidePalettes()
     }
 
+    public override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        MainActor.assumeIsolated {
+            CandidatePanelWindowController.shared.activate(interactionHandler: self)
+        }
+    }
+
     public override func deactivateServer(_ sender: Any!) {
         coordinator.deactivateServer(
             client: Self.inputControllerClient(from: sender)
@@ -313,13 +323,13 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         Self.inputControllerClient(from: client())
     }
 
-    fileprivate func performSuperUpdateComposition() {
-        super.updateComposition()
-    }
-
     fileprivate func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale) {
         MainActor.assumeIsolated {
-            candidatePanelController.apply(frame: frame, locale: locale)
+            CandidatePanelWindowController.shared.apply(
+                frame: frame,
+                locale: locale,
+                for: self
+            )
         }
     }
 
@@ -408,10 +418,6 @@ private final class IMKInputControllerHostAdapter: InputControllerHost, @uncheck
 
     var currentClient: InputControllerClient? {
         controller?.currentInputControllerClient
-    }
-
-    func updateComposition() {
-        controller?.performSuperUpdateComposition()
     }
 
     func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale) {

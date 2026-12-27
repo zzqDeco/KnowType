@@ -18,27 +18,28 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.commitPlan(context: context), .finishEmptyRawCommit)
     }
 
-    func testTabReadyAICommitsBeforeContinuationPolicy() {
+    func testTabReadyAICommitsRecommendation() {
         let ready = readyAI("AI 续写")
         let context = makeContext(
             action: .tab,
             rawInput: "ni",
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: [continuation("继续")]),
+            suggestion: suggestion(prefixes: [candidate("你")]),
             aiRecommendationState: ready
         )
 
         XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("AI 续写")))
     }
 
-    func testTabPendingAIFallsThroughToVisibleContinuation() {
+    func testTabPendingAIWaitsWhenAsyncRefreshIsEnabled() {
         let context = makeContext(
             action: .tab,
             rawInput: "ni",
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: [continuation("继续")]),
-            aiRecommendationState: .pending(requestID: UUID())
+            suggestion: suggestion(prefixes: [candidate("你")]),
+            aiRecommendationState: .pending(requestID: UUID()),
+            enablesAsyncSuggestionRefresh: true
         )
 
-        XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("你继续")))
+        XCTAssertEqual(runtime.resultPlan(context: context), .result(.noAction))
     }
 
     func testTabSuppressesPartialComposition() {
@@ -46,19 +47,19 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
             action: .tab,
             rawInput: "nishi",
             suggestion: suggestion(
-                prefixes: [candidate("你", rawRange: KnowTypeCore.TextRange(start: 0, length: 2))],
-                continuations: [continuation("继续")]
-            )
+                prefixes: [candidate("你", rawRange: KnowTypeCore.TextRange(start: 0, length: 2))]
+            ),
+            enablesAsyncSuggestionRefresh: false
         )
 
         XCTAssertEqual(runtime.resultPlan(context: context), .result(.noAction))
     }
 
-    func testTabWithoutVisibleContinuationIsNoActionWhenAsyncRefreshIsEnabled() {
+    func testTabWithoutReadyAIIsNoActionWhenAsyncRefreshIsEnabled() {
         let context = makeContext(
             action: .tab,
             rawInput: "ni",
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: []),
+            suggestion: suggestion(prefixes: [candidate("你")]),
             enablesAsyncSuggestionRefresh: true
         )
 
@@ -74,17 +75,6 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         )
 
         XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("AI 续写")))
-    }
-
-    func testSpaceSelectedContinuationUsesSessionCommitPolicy() {
-        let context = makeContext(
-            action: .space,
-            rawInput: "ni",
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: [continuation("继续")]),
-            selectedCandidate: InputCandidateSelection(text: "继续", kind: .continuationCandidate(index: 0))
-        )
-
-        XCTAssertEqual(runtime.resultPlan(context: context), .result(.commit("你继续")))
     }
 
     func testSpaceNativeSelectedPrefixWithKnownIndexSelectsBeforeSpace() {
@@ -106,7 +96,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         let context = makeContext(
             action: .space,
             rawInput: "ni",
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: []),
+            suggestion: suggestion(prefixes: [candidate("你")]),
             selectedCandidate: selected,
             isNativeActive: true,
             selectedCandidateShouldSelectBeforeSpace: false,
@@ -144,8 +134,8 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         XCTAssertEqual(runtime.numberSelectionPlan(selection: native, context: context), .selectNativeCandidateForCommit(native))
     }
 
-    func testPrefixLearningDecisionSkipsAIAndUsesPrefixOrContinuationSource() {
-        let suggestion = suggestion(prefixes: [candidate("你"), candidate("泥")], continuations: [continuation("继续")])
+    func testPrefixLearningDecisionSkipsAIAndUsesSelectedPrefix() {
+        let suggestion = suggestion(prefixes: [candidate("你"), candidate("泥")])
 
         XCTAssertTrue(runtime.shouldSkipPrefixLearning(action: .tab, aiRecommendationState: readyAI("AI 续写")))
         XCTAssertNil(
@@ -163,14 +153,6 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
             ),
             "泥"
         )
-        XCTAssertEqual(
-            runtime.selectedPrefixTextForLearning(
-                selectedCandidate: InputCandidateSelection(text: "继续", kind: .continuationCandidate(index: 0)),
-                panelSelection: nil,
-                suggestion: suggestion
-            ),
-            "你"
-        )
     }
 
     func testRimeHotPathSpaceUsesProcessNativeSpaceWhenNoNonNativeRowIsSelected() {
@@ -178,7 +160,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
         let context = makeContext(
             action: .space,
             rawInput: "ni",
-            suggestion: suggestion(prefixes: [candidate("你")], continuations: []),
+            suggestion: suggestion(prefixes: [candidate("你")]),
             selectedCandidate: selected,
             isNativeActive: true,
             selectedCandidateShouldSelectBeforeSpace: false,
@@ -231,8 +213,7 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
             suggestionSnapshot: suggestionSnapshot,
             commitSuggestionSnapshot: InputSuggestionCommitSnapshot(
                 suggestion: suggestion,
-                rawInput: suggestion == nil ? nil : rawInput,
-                usesPendingFallback: false
+                rawInput: suggestion == nil ? nil : rawInput
             ),
             selectedCandidate: selectedCandidate,
             panelSelection: panelSelection,
@@ -251,15 +232,10 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
     }
 
     private func suggestion(
-        prefixes: [CorrectionCandidate],
-        continuations: [ContinuationCandidate]
+        prefixes: [CorrectionCandidate]
     ) -> SuggestionResponse {
         SuggestionResponse(
             prefixCandidates: prefixes,
-            lockedPrefix: prefixes.first.map {
-                LockedPrefix(text: $0.text, rawInput: "ni", candidateID: $0.source)
-            },
-            continuationCandidates: continuations,
             latencyMs: 0
         )
     }
@@ -275,15 +251,6 @@ final class InputCommitDecisionRuntimeTests: XCTestCase {
             confidence: 1,
             correctionLevel: .contextual,
             rawRange: rawRange
-        )
-    }
-
-    private func continuation(_ text: String) -> ContinuationCandidate {
-        ContinuationCandidate(
-            text: text,
-            lengthLevel: .medium,
-            confidence: 1,
-            provider: "test"
         )
     }
 

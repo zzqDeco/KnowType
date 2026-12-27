@@ -445,7 +445,6 @@ private final class PerfInputControllerHost: InputControllerHost {
     var currentClient: InputControllerClient? { currentClientValue }
     private(set) var panelStates: [CandidatePanelState] = []
 
-    func updateComposition() {}
     func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale) {
         if frame.isVisible || frame.visibilityReason == .layoutImpossible {
             panelStates.append(frame.panelModel)

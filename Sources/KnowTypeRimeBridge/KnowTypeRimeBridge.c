@@ -430,15 +430,29 @@ void ktb_rime_session_destroy(KTBRimeSession *session) {
     if (!session) {
         return;
     }
-    if (session->api && session->session_id != 0 && session->api->destroy_session) {
-        ktb_rime_api_lock();
+    ktb_rime_api_lock();
+    if (ktb_rime_initialized && session->api && session->session_id != 0 && session->api->destroy_session) {
         session->api->destroy_session(session->session_id);
-        ktb_rime_api_unlock();
     }
+    ktb_rime_api_unlock();
     // Rime owns process-global state after initialize(). Mature IMK hosts keep
     // librime loaded until process exit; unloading on every session reset can
     // leave ktb_rime_initialized true while the dynamic library state is gone.
     free(session);
+}
+
+void ktb_rime_finalize(void) {
+    ktb_rime_api_lock();
+    if (ktb_rime_initialized && ktb_rime_api != NULL) {
+        if (KTB_RIME_API_HAS(ktb_rime_api, sync_user_data) && ktb_rime_api->sync_user_data != NULL) {
+            (void)ktb_rime_api->sync_user_data();
+        }
+        if (KTB_RIME_API_HAS(ktb_rime_api, finalize) && ktb_rime_api->finalize != NULL) {
+            ktb_rime_api->finalize();
+        }
+        ktb_rime_initialized = false;
+    }
+    ktb_rime_api_unlock();
 }
 
 bool ktb_rime_process_key(KTBRimeSession *session, int keycode, int mask) {

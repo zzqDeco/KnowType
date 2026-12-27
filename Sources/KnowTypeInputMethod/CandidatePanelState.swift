@@ -12,6 +12,7 @@ public struct CandidatePanelWindowState: Sendable, Equatable {
     public var paging: CandidatePanelPagingState
     public var layoutMode: CandidatePanelLayoutMode
     public var placementPreference: CandidatePanelPlacementPreference
+    public var clientWindowLevel: Int
 
     public init(
         isVisible: Bool = false,
@@ -19,13 +20,13 @@ public struct CandidatePanelWindowState: Sendable, Equatable {
         anchorSource: CandidateAnchorSource = .none,
         viewModel: CandidatePanelViewModel = CandidatePanelViewModel(
             rawInput: "",
-            prefixCandidates: [],
-            continuationCandidates: []
+            prefixCandidates: []
         ),
         selection: CandidatePanelSelection? = nil,
         paging: CandidatePanelPagingState = CandidatePanelPagingState(),
         layoutMode: CandidatePanelLayoutMode = .adaptive,
-        placementPreference: CandidatePanelPlacementPreference = .automatic
+        placementPreference: CandidatePanelPlacementPreference = .automatic,
+        clientWindowLevel: Int = 0
     ) {
         self.isVisible = isVisible
         self.anchorRect = anchorRect
@@ -35,6 +36,7 @@ public struct CandidatePanelWindowState: Sendable, Equatable {
         self.paging = paging
         self.layoutMode = layoutMode
         self.placementPreference = placementPreference
+        self.clientWindowLevel = clientWindowLevel
     }
 }
 
@@ -143,6 +145,7 @@ public struct CandidatePanelState: Sendable, Equatable {
         pageSize: Int = CandidatePanelPagingState.defaultPageSize,
         layoutMode: CandidatePanelLayoutMode = .adaptive,
         placementPreference: CandidatePanelPlacementPreference = .automatic,
+        clientWindowLevel: Int = 0,
         preeditDisplayText: String? = nil,
         aiRecommendation: AIRecommendationState = .idle,
         modeStatusText: String? = nil,
@@ -150,7 +153,6 @@ public struct CandidatePanelState: Sendable, Equatable {
         preferredSelection: CandidatePanelSelection? = nil
     ) {
         let prefixCandidates = suggestion?.prefixCandidates ?? []
-        let continuationCandidates = suggestion?.continuationCandidates ?? []
         let normalizedPreeditDisplayText = preeditDisplayText?.isEmpty == false
             ? preeditDisplayText
             : nil
@@ -159,7 +161,6 @@ public struct CandidatePanelState: Sendable, Equatable {
             preeditDisplayText: normalizedPreeditDisplayText,
             modeStatusText: modeStatusText,
             prefixCandidates: prefixCandidates,
-            continuationCandidates: continuationCandidates,
             aiRecommendation: aiRecommendation,
             symbolCandidates: symbolCandidates
         )
@@ -184,7 +185,8 @@ public struct CandidatePanelState: Sendable, Equatable {
             selection: selection,
             paging: paging,
             layoutMode: layoutMode,
-            placementPreference: placementPreference
+            placementPreference: placementPreference,
+            clientWindowLevel: clientWindowLevel
         )
         cachedRowList = rowList
     }
@@ -339,7 +341,7 @@ public struct CandidatePanelState: Sendable, Equatable {
         switch selection {
         case .prefixCandidate, .fullCandidate, .segmentCandidate:
             return true
-        case .aiRecommendation, .continuationCandidate, .rawInput, .symbolCandidate:
+        case .aiRecommendation, .rawInput, .symbolCandidate:
             return false
         }
     }
@@ -377,8 +379,6 @@ public struct CandidatePanelState: Sendable, Equatable {
             return !viewModel.rawInput.isEmpty
         case .prefixCandidate(let index), .fullCandidate(let index), .segmentCandidate(let index):
             return viewModel.prefixCandidates.indices.contains(index)
-        case .continuationCandidate(let index):
-            return viewModel.continuationCandidates.indices.contains(index)
         case .aiRecommendation:
             return viewModel.aiRecommendation.isSelectableRecommendation
         case .symbolCandidate(let index):
@@ -404,12 +404,6 @@ public struct CandidatePanelState: Sendable, Equatable {
                 return false
             }
             return windowState.viewModel.prefixCandidates[index].text == viewModel.prefixCandidates[index].text
-        case .continuationCandidate(let index):
-            guard windowState.viewModel.continuationCandidates.indices.contains(index),
-                  viewModel.continuationCandidates.indices.contains(index) else {
-                return false
-            }
-            return windowState.viewModel.continuationCandidates[index].text == viewModel.continuationCandidates[index].text
         case .aiRecommendation:
             return windowState.viewModel.aiRecommendation == viewModel.aiRecommendation
                 && viewModel.aiRecommendation.isSelectableRecommendation

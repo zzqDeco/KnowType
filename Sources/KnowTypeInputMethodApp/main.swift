@@ -1,5 +1,6 @@
 #if canImport(InputMethodKit)
 import AppKit
+import Darwin
 import InputMethodKit
 import KnowTypeCore
 import KnowTypeInputMethod
@@ -32,10 +33,12 @@ private enum RimeRuntimeSmoke {
         defer {
             try? FileManager.default.removeItem(at: sandbox)
         }
+        defer {
+            RimeConversionEngine.shutdownAndFinalize()
+        }
 
-        let exitCode: Int32
-        do {
-            var engine = RimeConversionEngine(configuration: configuration)
+        let exitCode: Int32 = {
+            let engine = RimeConversionEngine(configuration: configuration)
             guard engine.process(.text("w")).handled else {
                 fputs("rime.smoke=session-unavailable\n", stderr)
                 return 1
@@ -55,8 +58,8 @@ private enum RimeRuntimeSmoke {
                 return 1
             }
             print("rime.smoke=ok")
-            exitCode = 0
-        }
+            return 0
+        }()
         return exitCode
     }
 }
@@ -92,12 +95,27 @@ let arguments = CommandLine.arguments
 let startupExitCode = KnowTypeInputMethodStartupPolicy.run(
     explicitCommandRequested: RimeRuntimeSmoke.isRequested(in: arguments),
     serveInputMethod: {
-        let application = NSApplication.shared
-        let delegate = KnowTypeAppDelegate()
-        application.delegate = delegate
-        application.setActivationPolicy(.accessory)
-        withExtendedLifetime(delegate) {
-            application.run()
+        MainActor.assumeIsolated {
+            let application = NSApplication.shared
+            let delegate = KnowTypeAppDelegate()
+            application.delegate = delegate
+            application.setActivationPolicy(.accessory)
+            application.mainMenu = KnowTypeApplicationMainMenuBuilder.makeMainMenu()
+
+            signal(SIGTERM, SIG_IGN)
+            let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+            sigtermSource.setEventHandler {
+                inputMethodLogger.notice(
+                    "KnowTypeInputMethodApp received SIGTERM; finalizing Rime before exit"
+                )
+                RimeConversionEngine.shutdownAndFinalize()
+                _exit(0)
+            }
+            sigtermSource.resume()
+
+            withExtendedLifetime((delegate, sigtermSource)) {
+                application.run()
+            }
         }
     },
     runExplicitCommand: {

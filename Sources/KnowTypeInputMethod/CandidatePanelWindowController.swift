@@ -6,6 +6,7 @@ import KnowTypeCore
 
 @MainActor
 protocol CandidatePanelWindowOperating: AnyObject {
+    var level: NSWindow.Level { get set }
     func setFrame(_ frameRect: NSRect, display flag: Bool)
     func orderFrontRegardless()
     func orderOut(_ sender: Any?)
@@ -76,6 +77,8 @@ protocol CandidatePanelInteractionHandling: AnyObject {
 
 @MainActor
 final class CandidatePanelWindowController: CandidatePanelContentInteractionHandling {
+    static let shared = CandidatePanelWindowController()
+
     private var panel: CandidatePanelWindowOperating?
     private let contentView: CandidatePanelContentRendering
     private let screenProvider: ScreenGeometryProviding
@@ -115,12 +118,52 @@ final class CandidatePanelWindowController: CandidatePanelContentInteractionHand
         self.contentView.interactionHandler = self
     }
 
+    func activate(interactionHandler handler: CandidatePanelInteractionHandling) {
+        guard interactionHandler !== handler else {
+            return
+        }
+        if isPanelOrderedVisible {
+            hide()
+        }
+        interactionHandler = handler
+        latestAppliedPresentationGeneration = 0
+    }
+
+    func apply(
+        frame: CandidatePanelFrame,
+        locale: KnowTypeLocale,
+        for handler: CandidatePanelInteractionHandling
+    ) {
+        if frame.isVisible {
+            if interactionHandler !== handler {
+                interactionHandler = handler
+                latestAppliedPresentationGeneration = 0
+            }
+            apply(frame: frame, locale: locale)
+            return
+        }
+        if let currentHandler = interactionHandler, currentHandler !== handler {
+            return
+        }
+        if interactionHandler == nil {
+            interactionHandler = handler
+            latestAppliedPresentationGeneration = 0
+        }
+        apply(frame: frame, locale: locale)
+    }
+
+    static func resolvedWindowLevel(forClientWindowLevel clientWindowLevel: Int) -> NSWindow.Level {
+        let elevated = clientWindowLevel < Int.max ? clientWindowLevel + 1 : Int.max
+        return NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue, elevated))
+    }
+
     func update(state: CandidatePanelState, locale: KnowTypeLocale) {
         let windowState = state.windowState
         guard windowState.isVisible else {
             hide()
             return
         }
+        let targetLevel = Self.resolvedWindowLevel(forClientWindowLevel: windowState.clientWindowLevel)
         let presentationSignature = CandidatePanelPresentationSignature(
             windowState: windowState,
             locale: locale,
@@ -129,6 +172,9 @@ final class CandidatePanelWindowController: CandidatePanelContentInteractionHand
         if isPanelOrderedVisible,
            presentationSignature == lastPresentationSignature,
            let panel {
+            if panel.level != targetLevel {
+                panel.level = targetLevel
+            }
             panel.orderFrontRegardless()
             return
         }
@@ -167,6 +213,9 @@ final class CandidatePanelWindowController: CandidatePanelContentInteractionHand
             layoutPlan: layoutPlan,
             elapsedMilliseconds: InputDebugDiagnostics.milliseconds(layoutStartedAt.duration(to: .now))
         )
+        if panel.level != targetLevel {
+            panel.level = targetLevel
+        }
         panel.setFrame(NSRect(origin: layoutPlan.panelOrigin, size: layoutPlan.panelSize), display: false)
         contentView.update(model: renderModel, layoutPlan: layoutPlan)
         panel.orderFrontRegardless()

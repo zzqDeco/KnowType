@@ -646,6 +646,11 @@ public struct AppKitScreenGeometryProvider: ScreenGeometryProviding {
 import ApplicationServices
 
 public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
+    enum ProbeTarget: Equatable {
+        case application(pid_t)
+        case systemWide
+    }
+
     public init() {}
 
     public func focusedCaretRect(screenProvider: ScreenGeometryProviding) -> CGRect? {
@@ -675,14 +680,22 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
             bundlePIDs = []
         }
 
-        let candidatePIDs = Self.candidatePIDs(
+        let targets = Self.probeTargets(
             preferredPID: preferredPID,
             bundlePIDs: bundlePIDs,
-            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            preferredBundleID: preferredBundleID
         )
 
-        for pid in candidatePIDs {
-            if let rect = focusedCaretRect(forPID: pid, screenProvider: screenProvider) {
+        for target in targets {
+            let rootElement: AXUIElement
+            switch target {
+            case .application(let pid):
+                rootElement = AXUIElementCreateApplication(pid)
+            case .systemWide:
+                rootElement = AXUIElementCreateSystemWide()
+            }
+            if let rect = focusedCaretRect(forRootElement: rootElement, screenProvider: screenProvider) {
                 return rect
             }
         }
@@ -710,17 +723,46 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
         return ordered
     }
 
+    static func probeTargets(
+        preferredPID: pid_t?,
+        bundlePIDs: [pid_t],
+        frontmostPID: pid_t?,
+        preferredBundleID: String?
+    ) -> [ProbeTarget] {
+        var ordered: [ProbeTarget] = []
+        var seenPIDs: Set<pid_t> = []
+        func appendPIDIfValid(_ pid: pid_t?) {
+            guard let pid, pid > 0, seenPIDs.insert(pid).inserted else {
+                return
+            }
+            ordered.append(.application(pid))
+        }
+
+        let hasExplicitBundle = preferredBundleID?.isEmpty == false
+        if hasExplicitBundle || (preferredPID ?? 0) > 0 {
+            appendPIDIfValid(preferredPID)
+            for pid in bundlePIDs {
+                appendPIDIfValid(pid)
+            }
+            ordered.append(.systemWide)
+            appendPIDIfValid(frontmostPID)
+        } else {
+            ordered.append(.systemWide)
+            appendPIDIfValid(frontmostPID)
+        }
+        return ordered
+    }
+
     private static let messagingTimeoutSeconds: Float = 0.05
 
     private func focusedCaretRect(
-        forPID pid: pid_t,
+        forRootElement rootElement: AXUIElement,
         screenProvider: ScreenGeometryProviding
     ) -> CGRect? {
-        let appElement = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appElement, Self.messagingTimeoutSeconds)
+        AXUIElementSetMessagingTimeout(rootElement, Self.messagingTimeoutSeconds)
         var focusedValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
-            appElement,
+            rootElement,
             kAXFocusedUIElementAttribute as CFString,
             &focusedValue
         ) == .success,

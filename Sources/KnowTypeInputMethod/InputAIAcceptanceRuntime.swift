@@ -1,6 +1,9 @@
 import Foundation
 import KnowTypeAI
 import KnowTypeCore
+#if canImport(AppKit)
+import AppKit
+#endif
 
 struct InputAIAcceptanceCommitContext {
     var text: String
@@ -72,15 +75,6 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
               candidate.displayText == context.text else {
             return nil
         }
-        guard !TextProtection.isProtectedAppBundleID(context.appBundleID) else {
-            diagnosticSink.record(
-                AIRecommendationDiagnosticEvent(
-                    stage: .acceptedFeedbackTrackingCancelled,
-                    reason: "protected_app_context"
-                )
-            )
-            return nil
-        }
         guard !TextProtection.containsSecretLikeContent(context.text) else {
             diagnosticSink.record(
                 AIRecommendationDiagnosticEvent(
@@ -112,12 +106,14 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
     func recordCommit(context: InputAIAcceptanceCommitContext) -> InputAIAcceptanceCommitEffects {
         let commitKind = commitKind(for: context)
         let candidateSource = candidateSource(for: context)
+        let containsSecret = TextProtection.containsSecretLikeContent(context.text)
+            || TextProtection.containsSecretLikeContent(context.rawInput)
         if commitKind == .ai {
-            if TextProtection.isProtectedAppBundleID(context.appBundleID) {
+            if containsSecret {
                 diagnosticSink.record(
                     AIRecommendationDiagnosticEvent(
                         stage: .acceptedLearningSkippedSecret,
-                        reason: "protected_app_context"
+                        reason: "secret_like_text"
                     )
                 )
             } else {
@@ -129,10 +125,7 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
         } else {
             feedbackTracker.observeVerifiedReplacementCommit(context.text, client: context.client)
         }
-        guard !TextProtection.requiresNoCorrection(context.text, appBundleID: context.appBundleID),
-              !TextProtection.requiresNoCorrection(context.rawInput, appBundleID: context.appBundleID),
-              !TextProtection.containsSecretLikeContent(context.text),
-              !TextProtection.containsSecretLikeContent(context.rawInput) else {
+        guard !containsSecret else {
             return InputAIAcceptanceCommitEffects(shouldRecordLexicalCommit: false)
         }
         recordTypingEventIfNeeded(
@@ -151,7 +144,7 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
         }
         let event = AITypingEvent(
             appBundleID: appBundleID,
-            appName: appBundleID,
+            appName: Self.resolvedAppName(for: appBundleID),
             rawInput: nil,
             committedText: nil,
             commitKind: .externalDelete,
@@ -218,7 +211,7 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
         }
         let event = AITypingEvent(
             appBundleID: context.appBundleID,
-            appName: context.appBundleID,
+            appName: Self.resolvedAppName(for: context.appBundleID),
             rawInput: context.rawInput.isEmpty ? nil : context.rawInput,
             committedText: context.text,
             commitKind: commitKind,
@@ -268,6 +261,22 @@ final class InputAIAcceptanceRuntime: @unchecked Sendable {
             return (text, 0)
         }
         return slice
+    }
+
+    static func resolvedAppName(for appBundleID: String?) -> String? {
+        guard let appBundleID, !appBundleID.isEmpty else {
+            return appBundleID
+        }
+        #if canImport(AppKit)
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: appBundleID)
+        if let localizedName = (running.first(where: \.isActive) ?? running.first)?
+            .localizedName?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !localizedName.isEmpty {
+            return localizedName
+        }
+        #endif
+        return appBundleID
     }
 
     static func generatedContinuationSlice(
