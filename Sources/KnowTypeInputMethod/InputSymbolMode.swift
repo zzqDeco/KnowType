@@ -16,24 +16,6 @@ enum InputSymbolRule: Sendable, Equatable {
     case candidates(trigger: String, outputs: [InputSymbolCandidate])
 }
 
-@available(*, deprecated, message: "Use InputSymbolRule inside KnowTypeInputMethod.")
-public struct InputSymbolCandidateSession: Sendable, Equatable {
-    public var trigger: String
-    public var candidates: [InputSymbolCandidate]
-
-    public init(trigger: String, candidates: [InputSymbolCandidate]) {
-        self.trigger = trigger
-        self.candidates = candidates
-    }
-}
-
-@available(*, deprecated, message: "Use InputSymbolRule inside KnowTypeInputMethod.")
-public enum InputPunctuatorDecision: Sendable, Equatable {
-    case commit(String)
-    case showCandidates(InputSymbolCandidateSession)
-    case passThrough(String)
-}
-
 public enum InputPreviousCharacterKind: String, Sendable, Equatable {
     case asciiDigit
     case whitespace
@@ -97,19 +79,6 @@ public struct InputPunctuatorRuntime: Sendable {
         }
     }
 
-    @available(*, deprecated, message: "Use InputSymbolRule inside KnowTypeInputMethod.")
-    public mutating func decision(
-        for input: String,
-        state: InputModeState,
-        prefersCandidateList: Bool = true
-    ) -> InputPunctuatorDecision? {
-        decision(
-            for: input,
-            context: InputPunctuatorContext(state: state),
-            prefersCandidateList: prefersCandidateList
-        )
-    }
-
     mutating func rule(
         for input: String,
         state: InputModeState,
@@ -120,29 +89,6 @@ public struct InputPunctuatorRuntime: Sendable {
             context: InputPunctuatorContext(state: state),
             allowsCandidates: allowsCandidates
         )
-    }
-
-    @available(*, deprecated, message: "Use InputSymbolRule inside KnowTypeInputMethod.")
-    public mutating func decision(
-        for input: String,
-        context: InputPunctuatorContext,
-        prefersCandidateList: Bool = true
-    ) -> InputPunctuatorDecision? {
-        guard let rule = rule(
-            for: input,
-            context: context,
-            allowsCandidates: prefersCandidateList
-        ) else {
-            return nil
-        }
-        switch rule {
-        case .direct(let text):
-            return .commit(text)
-        case .candidates(let trigger, let outputs):
-            return .showCandidates(
-                InputSymbolCandidateSession(trigger: trigger, candidates: outputs)
-            )
-        }
     }
 
     mutating func rule(

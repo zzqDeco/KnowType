@@ -84,14 +84,6 @@ swift build
 swift test
 ```
 
-不安装输入法，先跑 package-level 流程：
-
-```bash
-swift run knowtype-demo --locale zh-CN --action tab woxiangceshi
-swift run knowtype-demo --locale mixed --action space nihao
-swift run knowtype-demo --locale en-US --action tab "I think this approach"
-```
-
 ## 安装本地输入法
 
 构建并安装本地开发 bundle：
@@ -442,7 +434,6 @@ Sources/KnowTypeAI/             AI 推荐、上下文记忆、纠错说明
 Sources/KnowTypeInputMethod/    IMK controller、会话动作、候选窗
 Sources/KnowTypeInputMethodApp/ 本地 macOS 输入法 app 入口
 Sources/KnowTypeSettingsUI/     共享 SwiftUI 设置 UI
-Sources/KnowTypeSettingsApp/    开发预览设置 app 宿主
 Tests/                          单元测试
 Resources/                      macOS bundle 资源
 ```

@@ -88,7 +88,7 @@ enum StructuredResponseNormalizer {
                 candidates: [LLMCandidate(text: markdown)],
                 diagnostics: diagnostics
             )
-        case .correction, .continuation:
+        case .continuation:
             guard let rawCandidates = object["candidates"] as? [Any] else {
                 throw structuredDecodeError("missing candidates")
             }

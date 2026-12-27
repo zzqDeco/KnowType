@@ -2,12 +2,7 @@ import XCTest
 @testable import KnowTypeCore
 
 final class InputModePreferencesTests: XCTestCase {
-    func testStandardPreferencesKeepLegacyShapesAndExposeGlobalWidth() {
-        XCTAssertEqual(InputModePreferences.standard.defaultState.punctuationMode, .chinese)
-        XCTAssertEqual(InputModePreferences.standard.defaultState.symbolWidth, .halfWidth)
-        XCTAssertEqual(InputModePreferences.standard.codeAppState.textMode, .ascii)
-        XCTAssertEqual(InputModePreferences.standard.codeAppState.punctuationMode, .english)
-        XCTAssertEqual(InputModePreferences.standard.codeAppState.symbolWidth, .halfWidth)
+    func testStandardPreferencesDefaultToHalfWidthGlobalSymbolWidth() {
         XCTAssertEqual(InputModePreferences.standard.globalSymbolWidth, .halfWidth)
     }
 
@@ -15,33 +10,24 @@ final class InputModePreferencesTests: XCTestCase {
         let suiteName = "KnowTypeInputModePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = UserDefaultsInputModePreferenceStore(defaults: defaults)
 
         XCTAssertEqual(store.loadPreferences(), .standard)
     }
 
-    func testUserDefaultsStorePersistsOnlyGlobalSymbolWidth() throws {
+    func testUserDefaultsStorePersistsGlobalSymbolWidth() throws {
         let suiteName = "KnowTypeInputModePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = UserDefaultsInputModePreferenceStore(defaults: defaults)
-        let preferences = InputModePreferences(
-            defaultState: InputModeState(
-                textMode: .chinese,
-                punctuationMode: .english,
-                symbolWidth: .fullWidth
-            ),
-            codeAppState: InputModeState(
-                textMode: .chinese,
-                punctuationMode: .chinese,
-                symbolWidth: .fullWidth
-            )
-        )
+        let preferences = InputModePreferences(globalSymbolWidth: .fullWidth)
 
         try store.savePreferences(preferences)
 
         XCTAssertEqual(defaults.string(forKey: "input.global.symbolWidth"), "fullWidth")
-        XCTAssertEqual(store.loadPreferences().globalSymbolWidth, .fullWidth)
+        XCTAssertEqual(store.loadPreferences(), preferences)
         XCTAssertNil(defaults.string(forKey: "input.default.punctuationMode"))
         XCTAssertNil(defaults.string(forKey: "input.codeApp.punctuationMode"))
     }
@@ -50,6 +36,7 @@ final class InputModePreferencesTests: XCTestCase {
         let suiteName = "KnowTypeInputModePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         defaults.set("fullWidth", forKey: "input.default.symbolWidth")
         defaults.set("halfWidth", forKey: "input.codeApp.symbolWidth")
         let store = UserDefaultsInputModePreferenceStore(defaults: defaults)
@@ -57,10 +44,11 @@ final class InputModePreferencesTests: XCTestCase {
         XCTAssertEqual(store.loadPreferences().globalSymbolWidth, .fullWidth)
     }
 
-    func testGlobalWidthTakesPrecedenceAndLegacyKeysRemainReadOnly() throws {
+    func testGlobalWidthTakesPrecedenceAndLeavesLegacyKeysUntouched() throws {
         let suiteName = "KnowTypeInputModePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         defaults.set("fullWidth", forKey: "input.global.symbolWidth")
         defaults.set("halfWidth", forKey: "input.default.symbolWidth")
         defaults.set("english", forKey: "input.default.punctuationMode")
@@ -69,8 +57,6 @@ final class InputModePreferencesTests: XCTestCase {
 
         var preferences = store.loadPreferences()
         XCTAssertEqual(preferences.globalSymbolWidth, .fullWidth)
-        XCTAssertEqual(preferences.defaultState.punctuationMode, .english)
-        XCTAssertEqual(preferences.codeAppState.textMode, .chinese)
 
         preferences.globalSymbolWidth = .halfWidth
         try store.savePreferences(preferences)
@@ -81,26 +67,13 @@ final class InputModePreferencesTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "input.codeApp.textMode"), "chinese")
     }
 
-    func testGlobalWidthMutatorKeepsLegacyShapesAlignedForCallers() {
-        var preferences = InputModePreferences(
-            defaultState: InputModeState(symbolWidth: .halfWidth),
-            codeAppState: InputModeState(symbolWidth: .halfWidth)
-        )
-
-        preferences.globalSymbolWidth = .fullWidth
-
-        XCTAssertEqual(preferences.defaultState.symbolWidth, .fullWidth)
-        XCTAssertEqual(preferences.codeAppState.symbolWidth, .fullWidth)
-    }
-
     func testUserDefaultsStoreIgnoresInvalidRawValues() {
         let suiteName = "KnowTypeInputModePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
-        defaults.set("invalid", forKey: "input.default.textMode")
-        defaults.set("invalid", forKey: "input.default.punctuationMode")
-        defaults.set("invalid", forKey: "input.codeApp.textMode")
-        defaults.set("invalid", forKey: "input.codeApp.symbolWidth")
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("invalid", forKey: "input.global.symbolWidth")
+        defaults.set("invalid", forKey: "input.default.symbolWidth")
         let store = UserDefaultsInputModePreferenceStore(defaults: defaults)
 
         XCTAssertEqual(store.loadPreferences(), .standard)

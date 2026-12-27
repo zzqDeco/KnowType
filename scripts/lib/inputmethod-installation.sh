@@ -155,22 +155,6 @@ knowtype_input_method_host_is_running() {
   [[ -n "$(knowtype_input_method_host_pids)" ]]
 }
 
-knowtype_settings_host_pids() {
-  local pid comm
-  while read -r pid comm; do
-    [[ -n "${pid:-}" && -n "${comm:-}" ]] || continue
-    case "$comm" in
-      KnowTypeSettingsApp|*/KnowTypeSettingsApp|KnowTypeSettings|*/KnowTypeSettings)
-        printf '%s\n' "$pid"
-        ;;
-    esac
-  done < <(ps -xo pid=,comm= 2>/dev/null)
-}
-
-knowtype_settings_host_is_running() {
-  [[ -n "$(knowtype_settings_host_pids)" ]]
-}
-
 KNOWTYPE_HOST_STOP_STATUS="not-run"
 
 knowtype_stop_input_method_host() {

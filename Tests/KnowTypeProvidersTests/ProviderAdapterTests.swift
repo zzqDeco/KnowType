@@ -244,24 +244,25 @@ final class ProviderAdapterTests: XCTestCase {
 
     func testPromptBuilderUsesContinuationSpecificSuffixPrompt() {
         let continuation = PromptBuilder.systemPrompt(for: .continuation)
-        let correction = PromptBuilder.systemPrompt(for: .correction)
         let contextDigest = PromptBuilder.systemPrompt(for: .contextDigest)
 
         XCTAssertTrue(continuation.contains("suffix generator"))
         XCTAssertTrue(continuation.contains("lockedPrefix"))
+        XCTAssertTrue(continuation.contains("precedingContext"))
         XCTAssertTrue(continuation.contains("rawInput"))
+        XCTAssertTrue(continuation.contains("preedit"))
+        XCTAssertTrue(continuation.contains("candidateHints"))
         XCTAssertTrue(continuation.contains("Unconfirmed input-method candidates are not user intent"))
+        XCTAssertTrue(continuation.contains("do not repeat precedingContext"))
         XCTAssertTrue(continuation.contains("Empty candidates are allowed only"))
         XCTAssertTrue(continuation.contains("complete commit-ready recommendation"))
         XCTAssertTrue(continuation.contains("same language and intent"))
         XCTAssertTrue(continuation.contains(#"lockedPrefix="我觉得这个方案" text="还可以再细化一下。""#))
         XCTAssertTrue(continuation.contains(#"lockedPrefix=null rawInput="this approach""#))
-        XCTAssertFalse(continuation.contains("candidateHints"))
         XCTAssertFalse(continuation.contains("highlighted hint"))
         XCTAssertFalse(continuation.contains("first hint"))
         XCTAssertFalse(continuation.contains("useful Chinese recommendation"))
         XCTAssertFalse(continuation.contains("Chinese continuation"))
-        XCTAssertFalse(correction.contains("suffix generator"))
         XCTAssertFalse(contextDigest.contains("suffix only"))
     }
 

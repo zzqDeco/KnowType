@@ -106,19 +106,8 @@ final class InputSymbolModeTests: XCTestCase {
         )
     }
 
-    func testLegacyAppPreferencesDoNotDefineTheRuntimeInitialState() {
-        let preferences = InputModePreferences(
-            defaultState: InputModeState(
-                textMode: .chinese,
-                punctuationMode: .english,
-                symbolWidth: .fullWidth
-            ),
-            codeAppState: InputModeState(
-                textMode: .ascii,
-                punctuationMode: .chinese,
-                symbolWidth: .halfWidth
-            )
-        )
+    func testGlobalWidthPreferenceSetsOnlySymbolWidthInRuntimeInitialState() {
+        let preferences = InputModePreferences(globalSymbolWidth: .fullWidth)
         let machine = InputModeStateMachine(symbolWidth: preferences.globalSymbolWidth)
 
         XCTAssertEqual(

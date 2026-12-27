@@ -21,7 +21,6 @@ KEEP_BACKUPS="$KNOWTYPE_DEFAULT_BACKUP_RETENTION"
 QUIESCE_DISABLE_STATUS="not-run"
 QUIESCE_DISABLED_COUNT="0"
 QUIESCE_HOST_STOP_STATUS="not-run"
-QUIESCE_PROVIDER_WRITER_STATUS="not-run"
 QUIESCE_MENU_AGENTS_RESTARTED="no"
 QUIESCE_STARTED=0
 STALE_LAUNCHSERVICES_CLEANUP_COUNT="0"
@@ -239,7 +238,6 @@ prepare_provider_storage_for_source_bundle() {
     return 0
   fi
 
-  stop_provider_profile_writer_hosts
   local current_generation=""
   current_generation="$(provider_storage_generation_for_bundle "$TARGET_PATH" || true)"
   if [[ "$current_generation" =~ ^[0-9]+$ ]] && (( current_generation >= 2 )); then
@@ -460,33 +458,6 @@ require_input_method_host_stopped() {
   fi
 }
 
-stop_provider_profile_writer_hosts() {
-  local pids=""
-  pids="$(knowtype_settings_host_pids | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-  if [[ -n "$pids" ]]; then
-    echo "Requesting KnowType Settings shutdown before provider profile migration: $pids"
-    # shellcheck disable=SC2086
-    kill -TERM $pids 2>/dev/null || true
-  fi
-
-  local attempt
-  for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if ! knowtype_settings_host_is_running; then
-      if [[ -n "$pids" ]]; then
-        QUIESCE_PROVIDER_WRITER_STATUS="stopped"
-      elif [[ "$QUIESCE_PROVIDER_WRITER_STATUS" == "not-run" ]]; then
-        QUIESCE_PROVIDER_WRITER_STATUS="not-running"
-      fi
-      return 0
-    fi
-    sleep 0.2
-  done
-
-  QUIESCE_PROVIDER_WRITER_STATUS="still-running"
-  echo "error: close KnowType Settings before installing so provider profiles can migrate safely" >&2
-  return 1
-}
-
 switch_away_before_replace() {
   ensure_inputsource_tool || return 0
   local tool="$INPUTSOURCE_TOOL"
@@ -546,7 +517,6 @@ quiesce_before_replace() {
   restart_text_input_agents_for_quiesce
   stop_input_method_host_after_quiesce
   require_input_method_host_stopped
-  stop_provider_profile_writer_hosts
 }
 
 migrate_provider_profiles() {
@@ -565,7 +535,6 @@ migrate_provider_profiles() {
     return 1
   fi
   provider_tool="$INPUTSOURCE_TOOL"
-  stop_provider_profile_writer_hosts
   PROVIDER_MIGRATION_ATTEMPTED=1
   if ! output="$("$provider_tool" migrate-provider-profiles 2>&1)"; then
     [[ -n "$output" ]] && printf '%s\n' "$output" >&2
@@ -867,7 +836,7 @@ if (( DRY_RUN == 1 )); then
   [[ -n "$SOURCE_GIT_TAG" ]] && echo "Release tag: $SOURCE_GIT_TAG"
   [[ -n "$SOURCE_GIT_COMMIT" ]] && echo "Release commit: $SOURCE_GIT_COMMIT"
   echo "Target bundle: $TARGET_PATH"
-  echo "Quiesce plan: build/validate incoming bundle first, then switch away from KnowType, disable old KnowType input-source rows, restart text-input agents, TERM the host, and close KnowType Settings if open."
+  echo "Quiesce plan: build/validate incoming bundle first, then switch away from KnowType, disable old KnowType input-source rows, restart text-input agents, and TERM the host."
   if (( FORCE_STOP_HOST == 1 )); then
     echo "Quiesce plan: --force-stop-host would KILL the host only after TERM fails."
   fi
@@ -1018,8 +987,8 @@ printf '  %-18s %s\n' "Backup:" "${BACKUP_ID:-<none>}"
 printf '  %-18s %s\n' "Postflight:" "$postflight_result"
 printf '  %-18s disable=%s disabledCount=%s hostStop=%s menuAgentsRestarted=%s\n' \
   "Quiesce:" "$QUIESCE_DISABLE_STATUS" "$QUIESCE_DISABLED_COUNT" "$QUIESCE_HOST_STOP_STATUS" "$QUIESCE_MENU_AGENTS_RESTARTED"
-printf '  %-18s writerStop=%s migration=%s\n' \
-  "Provider profiles:" "$QUIESCE_PROVIDER_WRITER_STATUS" "$PROVIDER_MIGRATION_STATUS"
+printf '  %-18s migration=%s\n' \
+  "Provider profiles:" "$PROVIDER_MIGRATION_STATUS"
 printf '  %-18s %s\n' "Stale LS cleanup:" "$STALE_LAUNCHSERVICES_CLEANUP_COUNT"
 
 echo "KnowType settings are available from the input-method menu: KnowType 设置..."

@@ -119,26 +119,6 @@ provider_storage_generation_for_bundle() {
     "$bundle_path/Contents/Info.plist"
 }
 
-stop_provider_profile_writer_hosts() {
-  local pids=""
-  pids="$(knowtype_settings_host_pids | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-  if [[ -n "$pids" ]]; then
-    echo "Requesting KnowType Settings shutdown before provider storage rollback: $pids"
-    # shellcheck disable=SC2086
-    kill -TERM $pids 2>/dev/null || true
-  fi
-
-  local attempt
-  for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if ! knowtype_settings_host_is_running; then
-      return 0
-    fi
-    sleep 0.2
-  done
-  echo "error: close KnowType Settings before restoring an older input method" >&2
-  return 1
-}
-
 run_provider_storage_downgrade() {
   local provider_tool="$1"
   local output=""
@@ -167,7 +147,6 @@ run_provider_storage_downgrade() {
 prepare_provider_storage_for_restored_app() {
   local restored_generation current_generation
   restored_generation="$(provider_storage_generation_for_bundle "$backup_materialized_dir/KnowType.app" || true)"
-  stop_provider_profile_writer_hosts
   if [[ "$restored_generation" =~ ^[0-9]+$ ]] && (( restored_generation >= 2 )); then
     return 0
   fi
@@ -368,7 +347,7 @@ if (( DRY_RUN == 1 )); then
   echo "Target app: $target_path"
   restored_provider_generation="$(provider_storage_generation_for_bundle "$backup_materialized_dir/KnowType.app" || true)"
   if [[ ! "$restored_provider_generation" =~ ^[0-9]+$ ]] || (( restored_provider_generation < 2 )); then
-    echo "[dry-run] Would quiesce KnowType Settings and convert current provider metadata to the legacy numeric schema before publishing this pre-v2 app."
+    echo "[dry-run] Would convert current provider metadata to the legacy numeric schema before publishing this pre-v2 app."
   else
     echo "[dry-run] Restored app supports provider storage generation $restored_provider_generation; after publishing it, rollback would migrate any legacy metadata before registration."
   fi

@@ -100,7 +100,7 @@ final class ProviderAdapterRegressionTests: XCTestCase {
     }
 
     func testLLMOutputContractSchemasAndDynamicMaxOutputTokens() {
-        for task in [LLMTask.contextDigest, .correction, .continuation] {
+        for task in [LLMTask.contextDigest, .continuation] {
             let geminiSchema = LLMOutputContract.geminiResponseSchema(for: task)
             XCTAssertFalse(
                 Self.containsKey("additionalProperties", in: geminiSchema),
@@ -116,13 +116,6 @@ final class ProviderAdapterRegressionTests: XCTestCase {
             LLMOutputContract.maxOutputTokens(for: LLMRequest(task: .contextDigest, maxCandidates: 1)),
             4_096
         )
-
-        let corr1 = LLMOutputContract.maxOutputTokens(for: LLMRequest(task: .correction, maxCandidates: 1))
-        let corr3 = LLMOutputContract.maxOutputTokens(for: LLMRequest(task: .correction, maxCandidates: 3))
-        let corr20 = LLMOutputContract.maxOutputTokens(for: LLMRequest(task: .correction, maxCandidates: 20))
-        XCTAssertEqual(corr1, 512)
-        XCTAssertGreaterThan(corr3, corr1)
-        XCTAssertEqual(corr20, 1_536)
 
         let contShort1 = LLMOutputContract.maxOutputTokens(for: LLMRequest(task: .continuation, maxCandidates: 1, lengthLevel: .short))
         let contShort3 = LLMOutputContract.maxOutputTokens(for: LLMRequest(task: .continuation, maxCandidates: 3, lengthLevel: .short))

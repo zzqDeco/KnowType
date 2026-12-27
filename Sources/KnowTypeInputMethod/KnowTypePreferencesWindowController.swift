@@ -27,8 +27,17 @@ public final class KnowTypePreferencesWindowController: NSWindowController {
         return controller
     }
 
+    @MainActor
+    static func resetSharedInstanceForTesting() {
+        sharedInstance = nil
+    }
+
     public convenience init() {
         self.init(window: Self.makeWindow())
+    }
+
+    convenience init(rootView: KnowTypeSettingsRootView) {
+        self.init(window: Self.makeWindow(rootView: rootView))
     }
 
     public override init(window: NSWindow?) {
@@ -46,9 +55,11 @@ public final class KnowTypePreferencesWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private static func makeWindow() -> NSWindow {
+    private static func makeWindow(
+        rootView: KnowTypeSettingsRootView = KnowTypeSettingsRootView()
+    ) -> NSWindow {
         let contentView = NSHostingView(
-            rootView: KnowTypeSettingsRootView()
+            rootView: rootView
                 .frame(minWidth: 840, minHeight: 560)
         )
         let window = NSWindow(

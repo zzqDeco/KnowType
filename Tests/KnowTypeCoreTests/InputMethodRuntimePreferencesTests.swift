@@ -54,9 +54,10 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         let suiteName = "KnowTypeInputMethodRuntimePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
-        defaults.set("unknown", forKey: "runtime.input.scheme")
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         defaults.set("unknown", forKey: "runtime.candidates.layoutMode")
-        defaults.set("unknown", forKey: "runtime.ai.continuationLengthLevel")
+        defaults.set("invalid", forKey: "runtime.candidates.pageSize")
+        defaults.set("unknown", forKey: "runtime.ai.cloudContinuationEnabled")
         let store = UserDefaultsInputMethodRuntimePreferenceStore(defaults: defaults)
 
         XCTAssertEqual(store.loadPreferences(), .standard)
@@ -90,20 +91,23 @@ final class InputMethodRuntimePreferencesTests: XCTestCase {
         let suiteName = "KnowTypeInputMethodRuntimePreferencesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = UserDefaultsInputMethodRuntimePreferenceStore(defaults: defaults)
 
-        // Wrong types: string/bool/float for ints, string/int for bools, int for string.
-        defaults.set(123, forKey: "runtime.input.scheme")
+        // Wrong types: int for string, string/float for int, string/int for bool.
+        defaults.set(123, forKey: "runtime.candidates.layoutMode")
         defaults.set("not-a-number", forKey: "runtime.candidates.pageSize")
-        defaults.set(3.5, forKey: "runtime.ai.maxContinuationCandidates")
         defaults.set("not-a-bool", forKey: "runtime.ai.cloudContinuationEnabled")
-        defaults.set(0, forKey: "runtime.ai.localContinuationEnabledWhenNoProvider")
-
         XCTAssertEqual(store.loadPreferences(), .standard)
 
-        // Boolean stored in integer key must also fall back to standard.
+        defaults.set(true, forKey: "runtime.candidates.layoutMode")
+        defaults.set(3.5, forKey: "runtime.candidates.pageSize")
+        defaults.set(0, forKey: "runtime.ai.cloudContinuationEnabled")
+        XCTAssertEqual(store.loadPreferences(), .standard)
+
+        // Boolean stored in integer key and float stored in boolean key must also fall back to standard.
         defaults.set(true, forKey: "runtime.candidates.pageSize")
-        defaults.set(false, forKey: "runtime.ai.maxContinuationCandidates")
+        defaults.set(0.0, forKey: "runtime.ai.cloudContinuationEnabled")
         XCTAssertEqual(store.loadPreferences().candidatePageSize, InputMethodRuntimePreferences.standard.candidatePageSize)
         XCTAssertEqual(store.loadPreferences(), .standard)
     }

@@ -815,7 +815,13 @@ final class InputControllerCoordinatorRefactorRegressionTests: InputControllerCo
             InputKeyStroke(text: "", keyCode: 58, modifiers: [.option], eventKind: .flagsChanged)
         )
 
-        let first = KnowTypePreferencesWindowController.shared
+        KnowTypePreferencesWindowController.resetSharedInstanceForTesting()
+        defer { KnowTypePreferencesWindowController.resetSharedInstanceForTesting() }
+
+        let rootView = makeInMemorySettingsRootView()
+        let first = KnowTypePreferencesWindowController.shared {
+            KnowTypePreferencesWindowController(rootView: rootView)
+        }
         let second = KnowTypePreferencesWindowController.shared
         XCTAssertTrue(first === second)
     }
