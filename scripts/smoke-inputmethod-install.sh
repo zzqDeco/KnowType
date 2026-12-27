@@ -9,8 +9,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/smoke-inputmethod-install.sh
 
-Runs deterministic install/profile smoke checks without installing KnowType,
-selecting an input source, or installing a configuration profile.
+Runs deterministic install, bundle hygiene, and .pkg packaging smoke checks
+without installing KnowType or selecting an input source.
 
 Options:
   -h, --help  Show this help.
@@ -100,42 +100,6 @@ plist_read() {
   "$PLIST_BUDDY" -c "Print $key_path" "$plist_path"
 }
 
-codesign_value() {
-  local key="$1"
-  local details="$2"
-  printf '%s\n' "$details" |
-    awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); exit }'
-}
-
-codesign_requirement() {
-  local bundle_path="$1"
-  local output
-  local requirement
-  output="$(codesign -dr - "$bundle_path" 2>&1 || true)"
-  requirement="$(
-    printf '%s\n' "$output" |
-      sed -n 's/^designated => //p' |
-      head -n 1
-  )"
-  if [[ -z "$requirement" ]]; then
-    requirement="$(
-      printf '%s\n' "$output" |
-        sed -n 's/^# designated => //p' |
-        head -n 1
-    )"
-  fi
-  if [[ -z "$requirement" ]]; then
-    local details
-    local cd_hash
-    details="$(codesign -dvvv "$bundle_path" 2>&1 || true)"
-    cd_hash="$(codesign_value "CDHash" "$details")"
-    if [[ -n "$cd_hash" ]]; then
-      requirement="cdhash H\"$cd_hash\""
-    fi
-  fi
-  printf '%s' "$requirement"
-}
-
 if [[ ! -x "$PLIST_BUDDY" ]]; then
   die "PlistBuddy is unavailable at $PLIST_BUDDY"
 fi
@@ -147,10 +111,9 @@ done < <(find "$ROOT_DIR/scripts" -type f -name '*.sh' | sort)
 help_scripts=(
   "$ROOT_DIR/scripts/accept-inputmethod-local.sh"
   "$ROOT_DIR/scripts/build-inputmethod-bundle.sh"
-  "$ROOT_DIR/scripts/create-local-system-policy-profile.sh"
   "$ROOT_DIR/scripts/diagnose-inputmethod.sh"
   "$ROOT_DIR/scripts/install-inputmethod.sh"
-  "$ROOT_DIR/scripts/package-dmg.sh"
+  "$ROOT_DIR/scripts/package-pkg.sh"
   "$ROOT_DIR/scripts/package-release.sh"
   "$ROOT_DIR/scripts/perf-input-hotpath.sh"
   "$ROOT_DIR/scripts/repair-inputmethod-selection.sh"
@@ -233,6 +196,41 @@ assert_file "$bundle_path/Contents/Info.plist"
 assert_file "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp"
 [[ -x "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp" ]] ||
   die "input-method executable is not executable"
+assert_file "$bundle_path/Contents/Helpers/knowtype-inputsource-tool"
+[[ -x "$bundle_path/Contents/Helpers/knowtype-inputsource-tool" ]] ||
+  die "embedded input-source helper is not executable"
+ds_store_count="$(find "$bundle_path" -name '.DS_Store' | wc -l | tr -d ' ')"
+assert_equals "0" "$ds_store_count" ".DS_Store count inside KnowType.app"
+codesign --verify --deep --strict "$bundle_path" >/dev/null 2>&1 ||
+  die "codesign --verify --deep --strict failed on freshly built bundle"
+for checked_bin in \
+  "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp" \
+  "$bundle_path/Contents/Helpers/knowtype-inputsource-tool"; do
+  bin_rpaths="$(otool -l "$checked_bin" | awk '
+    $1 == "cmd" && $2 == "LC_RPATH" { in_rpath = 1; next }
+    in_rpath && $1 == "path" {
+      line = $0
+      sub(/^[[:space:]]*path[[:space:]]+/, "", line)
+      sub(/[[:space:]]+\(offset [0-9]+\)[[:space:]]*$/, "", line)
+      print line
+      in_rpath = 0
+    }
+  ')"
+  assert_not_contains "$bin_rpaths" "/Applications/Xcode" "LC_RPATH in $checked_bin"
+  assert_not_contains "$bin_rpaths" "/var/run/" "LC_RPATH in $checked_bin"
+  assert_not_contains "$bin_rpaths" "/Library/Developer/" "LC_RPATH in $checked_bin"
+done
+app_rpaths="$(otool -l "$bundle_path/Contents/MacOS/KnowTypeInputMethodApp" | awk '
+  $1 == "cmd" && $2 == "LC_RPATH" { in_rpath = 1; next }
+  in_rpath && $1 == "path" {
+    line = $0
+    sub(/^[[:space:]]*path[[:space:]]+/, "", line)
+    sub(/[[:space:]]+\(offset [0-9]+\)[[:space:]]*$/, "", line)
+    print line
+    in_rpath = 0
+  }
+')"
+assert_contains "$app_rpaths" "@loader_path/../Frameworks" "KnowTypeInputMethodApp required LC_RPATH"
 assert_dir "$bundle_path/Contents/Resources/KnowType_KnowTypeSettingsUI.bundle"
 [[ ! -e "$bundle_path/Contents/Resources/KnowType_KnowTypeInputMethodTests.bundle" ]] ||
   die "unexpected SwiftPM test resource bundle packaged in KnowType.app: KnowType_KnowTypeInputMethodTests.bundle"
@@ -361,40 +359,6 @@ if bad_zip_output="$(
   die "release zip installer accepted a checksum-mismatched zip"
 fi
 assert_contains "$bad_zip_output" "checksum does not match" "pre-extraction release zip checksum check"
-
-dmg_payload_root="$install_state_tmp/dmg-payload"
-mkdir -p "$dmg_payload_root/Payload" "$dmg_payload_root/Resources"
-cp -R "$bundle_path" "$dmg_payload_root/Payload/KnowType.app"
-cp "$release_stage/release-manifest.json" "$dmg_payload_root/Resources/release-manifest.json"
-dmg_payload_dry_run_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-  bash "$ROOT_DIR/scripts/install-inputmethod.sh" --dry-run --from-dmg-payload "$dmg_payload_root" --no-backup
-)"
-assert_contains "$dmg_payload_dry_run_output" "Source mode: dmg-dev-preview" "DMG payload install dry run output"
-assert_contains "$dmg_payload_dry_run_output" "Source DMG payload: $dmg_payload_root" "DMG payload install dry run output"
-assert_contains "$dmg_payload_dry_run_output" "Release commit: fixture-commit" "DMG payload install dry run output"
-
-packaged_dmg_root="$install_state_tmp/packaged-dmg-root"
-mkdir -p "$packaged_dmg_root/Payload" "$packaged_dmg_root/Resources" "$packaged_dmg_root/Scripts/lib"
-cp -R "$bundle_path" "$packaged_dmg_root/Payload/KnowType.app"
-cp "$release_stage/release-manifest.json" "$packaged_dmg_root/Resources/release-manifest.json"
-cp "$ROOT_DIR/scripts/install-inputmethod.sh" "$packaged_dmg_root/Scripts/"
-cp "$ROOT_DIR/scripts/lib/inputsource-ids.sh" "$packaged_dmg_root/Scripts/lib/"
-cp "$ROOT_DIR/scripts/lib/inputsource-tool.sh" "$packaged_dmg_root/Scripts/lib/"
-cp "$ROOT_DIR/scripts/lib/inputmethod-installation.sh" "$packaged_dmg_root/Scripts/lib/"
-packaged_dmg_dry_run_output="$(
-  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
-  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
-  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
-  bash "$packaged_dmg_root/Scripts/install-inputmethod.sh" \
-    --dry-run \
-    --from-dmg-payload "$packaged_dmg_root" \
-    --no-backup
-)"
-assert_contains "$packaged_dmg_dry_run_output" "Source mode: dmg-dev-preview" "packaged DMG install dry run output"
-assert_not_contains "$packaged_dmg_dry_run_output" "local build short version is missing" "packaged DMG install dry run output"
 
 # Atomic KnowType.app replacement preserves existing app if incoming validation fails.
 atomic_target_dir="$install_state_tmp/atomic-target"
@@ -581,8 +545,11 @@ corrupt_rollback_output="$(
 )"
 assert_contains "$corrupt_rollback_output" "input-method executable is missing" "rollback corrupt backup output"
 
+fake_system_input_dir="$install_state_tmp/System Input Methods"
+mkdir -p "$fake_system_input_dir"
 printf '{"schemaVersion":1,"source":"bundle"}\n' >"$fake_support_dir/install-state.json"
 uninstall_dry_run_output="$(
+  KNOWTYPE_SYSTEM_INPUTMETHOD_DIR="$fake_system_input_dir" \
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
   KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
@@ -592,7 +559,18 @@ assert_contains "$uninstall_dry_run_output" "Would create install backup" "unins
 assert_contains "$uninstall_dry_run_output" "Would remove KnowType install state" "uninstall dry run output"
 assert_contains "$uninstall_dry_run_output" "Preserved KnowType install backups" "uninstall dry run output"
 assert_contains "$uninstall_dry_run_output" "Would prune old install backup" "uninstall dry run output"
+cp -R "$bundle_path" "$fake_system_input_dir/KnowType.app"
+uninstall_system_dry_run_output="$(
+  KNOWTYPE_SYSTEM_INPUTMETHOD_DIR="$fake_system_input_dir" \
+  KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
+  KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
+  KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  bash "$ROOT_DIR/scripts/uninstall-inputmethod.sh" --dry-run --no-backup
+)"
+assert_contains "$uninstall_system_dry_run_output" "Would remove system KnowType bundle: $fake_system_input_dir/KnowType.app" "system uninstall dry run output"
+rm -rf "$fake_system_input_dir/KnowType.app"
 uninstall_purge_dry_run_output="$(
+  KNOWTYPE_SYSTEM_INPUTMETHOD_DIR="$fake_system_input_dir" \
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
   KNOWTYPE_PREFPANE_TARGET_DIR="$fake_prefpane_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
@@ -698,81 +676,128 @@ if KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
   die "diagnose-inputmethod.sh --strict --json exited 0 when executable was not executable"
 fi
 
-# Verify knowtype_inputsource_tool auto-discovers Scripts/bin/knowtype-inputsource-tool when unset.
-auto_dmg_root="$install_state_tmp/auto-dmg"
-mkdir -p "$auto_dmg_root/Scripts/bin"
-cp "$provider_tool_path" "$auto_dmg_root/Scripts/bin/knowtype-inputsource-tool"
-discovered_tool="$(unset KNOWTYPE_INPUTSOURCE_TOOL; knowtype_inputsource_tool "$auto_dmg_root")"
-assert_equals "$auto_dmg_root/Scripts/bin/knowtype-inputsource-tool" "$discovered_tool" "auto-discovered DMG inputsource tool"
+# Verify knowtype_inputsource_tool auto-discovers Contents/Helpers/knowtype-inputsource-tool when unset.
+discovered_tool="$(unset KNOWTYPE_INPUTSOURCE_TOOL; knowtype_inputsource_tool "$bundle_path")"
+assert_equals "$bundle_path/Contents/Helpers/knowtype-inputsource-tool" "$discovered_tool" "auto-discovered bundle Helpers inputsource tool"
+discovered_env_tool="$(unset KNOWTYPE_INPUTSOURCE_TOOL; KNOWTYPE_BUNDLE_PATH="$bundle_path" knowtype_inputsource_tool "$ROOT_DIR")"
+assert_equals "$bundle_path/Contents/Helpers/knowtype-inputsource-tool" "$discovered_env_tool" "auto-discovered KNOWTYPE_BUNDLE_PATH Helpers inputsource tool"
 
 # Verify install-state write/read works without python3 in PATH.
 no_py_state="$install_state_tmp/no-py-install-state.json"
 KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" \
-  knowtype_write_install_state "dmg-dev-preview" "$fake_input_dir/KnowType.app" "" "abc123" "v1.0.0" ""
-assert_equals "dmg-dev-preview" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "source")" "install-state source without python3"
+  knowtype_write_install_state "pkg" "$fake_input_dir/KnowType.app" "" "abc123" "v1.0.0" ""
+assert_equals "pkg" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "source")" "install-state source without python3"
 assert_equals "abc123" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "gitCommit")" "install-state gitCommit without python3"
 assert_equals "" "$(KNOWTYPE_INSTALL_STATE_PATH="$no_py_state" PATH="/usr/bin:/bin" knowtype_read_install_state_field "previousBackupID")" "install-state null previousBackupID without python3"
 
 rm -rf "$install_state_tmp"
 
-make_smoke_temp_dir "knowtype-profile-smoke" tmp_dir
-profile_path="$tmp_dir/KnowTypeLocalSystemPolicy.mobileconfig"
-profile_output="$(bash "$ROOT_DIR/scripts/create-local-system-policy-profile.sh" --path "$bundle_path" --output "$profile_path")"
+# Verify unsigned .pkg build + expanded layout, Distribution XML, PackageInfo, and scripts.
+make_smoke_temp_dir "knowtype-pkg-smoke" pkg_smoke_root
+pkg_smoke_dir="$pkg_smoke_root/out"
+pkg_expanded_dir="$pkg_smoke_root/expanded"
+bash "$ROOT_DIR/scripts/package-pkg.sh" \
+  --version 0.2.14 \
+  --build 999 \
+  --from-bundle "$bundle_path" \
+  --skip-sign \
+  --output-dir "$pkg_smoke_dir" >/dev/null
 
-assert_file "$profile_path"
-plutil -lint "$profile_path" >/dev/null
+pkg_file="$pkg_smoke_dir/KnowType-v0.2.14-macos.pkg"
+pkg_sha_file="$pkg_smoke_dir/KnowType-v0.2.14-macos.pkg.sha256"
+pkg_manifest_file="$pkg_smoke_dir/release-manifest-pkg.json"
+assert_file "$pkg_file"
+assert_file "$pkg_sha_file"
+assert_file "$pkg_manifest_file"
+(cd "$pkg_smoke_dir" && shasum -a 256 -c "$(basename "$pkg_sha_file")" >/dev/null)
 
-expected_requirement="$(codesign_requirement "$bundle_path")"
-[[ -n "$expected_requirement" ]] || die "codesign did not return or allow deriving a requirement"
-actual_requirement="$(plist_read ":PayloadContent:0:Requirement" "$profile_path")"
-assert_equals "$expected_requirement" "$actual_requirement" "SystemPolicyRule requirement"
-codesign -R "=$actual_requirement" -v "$bundle_path"
+python3 - "$pkg_manifest_file" "$pkg_sha_file" <<'PY'
+import json
+import sys
 
-assert_equals "com.knowtype.local.systempolicy" \
-  "$(plist_read ":PayloadIdentifier" "$profile_path")" \
-  "profile PayloadIdentifier"
-assert_equals "Configuration" \
-  "$(plist_read ":PayloadType" "$profile_path")" \
-  "profile PayloadType"
-assert_equals "System" \
-  "$(plist_read ":PayloadScope" "$profile_path")" \
-  "profile PayloadScope"
-assert_equals "com.knowtype.local.systempolicy.rule" \
-  "$(plist_read ":PayloadContent:0:PayloadIdentifier" "$profile_path")" \
-  "rule PayloadIdentifier"
-assert_equals "com.apple.systempolicy.rule" \
-  "$(plist_read ":PayloadContent:0:PayloadType" "$profile_path")" \
-  "rule PayloadType"
-assert_equals "operation:execute" \
-  "$(plist_read ":PayloadContent:0:OperationType" "$profile_path")" \
-  "rule OperationType"
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    manifest = json.load(fh)
+with open(sys.argv[2], "r", encoding="utf-8") as fh:
+    expected_sha = fh.read().split()[0]
 
-rule_comment="$(plist_read ":PayloadContent:0:Comment" "$profile_path")"
-assert_contains "$rule_comment" "$bundle_path" "rule Comment"
-assert_contains "$profile_output" "Bundle: $bundle_path" "profile script output"
-assert_contains "$profile_output" "PayloadIdentifier: com.knowtype.local.systempolicy" "profile script output"
-assert_contains "$profile_output" "Rule PayloadType: com.apple.systempolicy.rule" "profile script output"
-assert_contains "$profile_output" "Requirement: $expected_requirement" "profile script output"
-assert_contains "$profile_output" "Requirement Source:" "profile script output"
+if manifest.get("distribution") != "unsigned-pkg-smoke":
+    raise SystemExit(f"unexpected distribution: {manifest.get('distribution')!r}")
+if manifest.get("version") != "0.2.14":
+    raise SystemExit(f"unexpected version: {manifest.get('version')!r}")
+if manifest.get("build") != "999":
+    raise SystemExit(f"unexpected build: {manifest.get('build')!r}")
+if manifest.get("bundleIdentifier") != "com.knowtype.inputmethod.KnowType":
+    raise SystemExit(f"unexpected bundleIdentifier: {manifest.get('bundleIdentifier')!r}")
+if not manifest.get("architectures"):
+    raise SystemExit("architectures missing in release-manifest-pkg.json")
+if manifest.get("sha256") != expected_sha:
+    raise SystemExit(f"manifest sha256 {manifest.get('sha256')!r} != checksum {expected_sha!r}")
+PY
 
-codesign_details="$(codesign -dvvv "$bundle_path" 2>&1)"
-signing_identifier="$(codesign_value "Identifier" "$codesign_details")"
-team_identifier="$(codesign_value "TeamIdentifier" "$codesign_details")"
-signature_kind="$(codesign_value "Signature" "$codesign_details")"
+pkgutil --expand-full "$pkg_file" "$pkg_expanded_dir"
+dist_xml="$(cat "$pkg_expanded_dir/Distribution")"
+assert_contains "$dist_xml" 'enable_localSystem="true"' "Distribution XML"
+assert_contains "$dist_xml" 'enable_currentUserHome="false"' "Distribution XML"
+assert_contains "$dist_xml" 'enable_anywhere="false"' "Distribution XML"
+assert_contains "$dist_xml" 'min="13.0"' "Distribution XML"
 
-if [[ -n "$signing_identifier" ]]; then
-  assert_contains "$rule_comment" "identifier=$signing_identifier" "rule Comment"
-  assert_contains "$profile_output" "Signing Identifier: $signing_identifier" "profile script output"
-fi
+component_dir="$(find "$pkg_expanded_dir" -maxdepth 1 -type d -name '*.pkg' | head -n 1)"
+[[ -n "$component_dir" && -d "$component_dir" ]] || die "expanded component pkg directory not found"
+package_info="$(cat "$component_dir/PackageInfo")"
+assert_contains "$package_info" 'relocatable="false"' "component PackageInfo"
+assert_contains "$package_info" 'install-location="/Library/Input Methods"' "component PackageInfo"
+assert_contains "$package_info" 'identifier="com.knowtype.inputmethod.KnowType.pkg"' "component PackageInfo"
 
-if [[ -n "$team_identifier" ]]; then
-  assert_contains "$rule_comment" "team=$team_identifier" "rule Comment"
-  assert_contains "$profile_output" "Team Identifier: $team_identifier" "profile script output"
-fi
+assert_file "$component_dir/Scripts/preinstall"
+assert_file "$component_dir/Scripts/postinstall"
+[[ -x "$component_dir/Scripts/preinstall" ]] || die "preinstall script is not executable"
+[[ -x "$component_dir/Scripts/postinstall" ]] || die "postinstall script is not executable"
+bash -n "$component_dir/Scripts/preinstall"
+bash -n "$component_dir/Scripts/postinstall"
+preinstall_body="$(cat "$component_dir/Scripts/preinstall")"
+postinstall_body="$(cat "$component_dir/Scripts/postinstall")"
+assert_not_contains "$preinstall_body" "repair-preferences" "preinstall script"
+assert_not_contains "$preinstall_body" "killall cfprefsd" "preinstall script"
+assert_not_contains "$postinstall_body" "repair-preferences" "postinstall script"
+assert_not_contains "$postinstall_body" "killall cfprefsd" "postinstall script"
 
-if [[ -n "$signature_kind" ]]; then
-  assert_contains "$rule_comment" "signature=$signature_kind" "rule Comment"
-  assert_contains "$profile_output" "Signature: $signature_kind" "profile script output"
-fi
+assert_file "$component_dir/Payload/KnowType.app/Contents/Helpers/knowtype-inputsource-tool"
+[[ -x "$component_dir/Payload/KnowType.app/Contents/Helpers/knowtype-inputsource-tool" ]] ||
+  die "expanded pkg KnowType.app helper is not executable"
+assert_file "$component_dir/Payload/KnowType.app/Contents/Frameworks/librime.1.dylib"
 
-echo "Input method install/profile smoke passed"
+# Verify package-release.sh --from-bundle creates KnowType-v0.2.14-macos-app.zip + valid .sha256 + manifest.
+zip_smoke_dir="$pkg_smoke_root/zip-out"
+bash "$ROOT_DIR/scripts/package-release.sh" \
+  --from-bundle "$bundle_path" \
+  --version 0.2.14 \
+  --build 999 \
+  --output-dir "$zip_smoke_dir" >/dev/null
+
+zip_file="$zip_smoke_dir/KnowType-v0.2.14-macos-app.zip"
+zip_sha_file="$zip_smoke_dir/KnowType-v0.2.14-macos-app.zip.sha256"
+zip_manifest_file="$zip_smoke_dir/release-manifest-zip.json"
+assert_file "$zip_file"
+assert_file "$zip_sha_file"
+assert_file "$zip_manifest_file"
+(cd "$zip_smoke_dir" && shasum -a 256 -c "$(basename "$zip_sha_file")" >/dev/null)
+
+python3 - "$zip_manifest_file" "$zip_sha_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    manifest = json.load(fh)
+with open(sys.argv[2], "r", encoding="utf-8") as fh:
+    expected_sha = fh.read().split()[0]
+
+if manifest.get("artifacts", {}).get("archive") != "KnowType-v0.2.14-macos-app.zip":
+    raise SystemExit(f"unexpected zip archive name: {manifest.get('artifacts')!r}")
+if manifest.get("sha256") != expected_sha:
+    raise SystemExit(f"zip manifest sha256 {manifest.get('sha256')!r} != checksum {expected_sha!r}")
+bundles = manifest.get("bundles") or []
+if len(bundles) != 1 or bundles[0].get("bundleIdentifier") != "com.knowtype.inputmethod.KnowType":
+    raise SystemExit(f"unexpected zip bundles metadata: {bundles!r}")
+PY
+
+echo "Input method install/pkg smoke passed"

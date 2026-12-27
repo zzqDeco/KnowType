@@ -35,7 +35,22 @@ jobs:
         env:
           KNOWTYPE_ENFORCE_SNAPSHOTS: "1"
         run: swift test
-      - name: Input method install/profile script smoke
+      - name: Build Universal 2 input method bundle
+        env:
+          CODESIGN_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          ./scripts/build-inputmethod-bundle.sh --configuration release --universal
+          for bin in \
+            dist/KnowType.app/Contents/MacOS/KnowTypeInputMethodApp \
+            dist/KnowType.app/Contents/Helpers/knowtype-inputsource-tool \
+            dist/KnowType.app/Contents/Frameworks/librime.1.dylib; do
+            archs="$(lipo -archs "$bin")"
+            echo "$bin: $archs"
+            grep -qw arm64 <<<"$archs"
+            grep -qw x86_64 <<<"$archs"
+          done
+      - name: Input method install/pkg script smoke
         run: ./scripts/smoke-inputmethod-install.sh
       - name: Input hot path performance smoke
         run: ./scripts/perf-input-hotpath.sh

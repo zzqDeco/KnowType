@@ -125,6 +125,8 @@ final class InputMethodBundleInfoTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/install-lexicon-pack.sh").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypeDemo").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("Sources/KnowTypeSettingsApp").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/package-dmg.sh").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rootURL.appendingPathComponent("scripts/create-local-system-policy-profile.sh").path))
     }
 
     func testInputSourceIdentifiersStayConsistentBetweenSwiftShellAndPlist() throws {

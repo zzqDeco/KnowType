@@ -12,10 +12,11 @@ continuation must not rewrite the locked prefix you have already accepted.
 | Area | Current state |
 |---|---|
 | Language | Swift 6 (`swift-tools-version: 6.0`) |
-| Platform | macOS 13+ |
+| Platform | macOS 13+ (Universal 2: `arm64` + `x86_64`) |
 | Core package | Swift Package Manager |
 | Input method host | AppKit + InputMethodKit |
-| Settings UI | SwiftUI |
+| Settings UI | SwiftUI (in-process `KnowType 设置...`) |
+| Distribution | Developer ID signed & Apple notarized `.pkg` installer |
 | Development branch | `main` |
 
 ## Why KnowType
@@ -64,20 +65,58 @@ the locked prefix into another sentence.
 
 ## Status
 
-KnowType is currently a local MVP for development and manual testing. It
-includes a Swift package, unit tests, a local InputMethodKit app bundle,
-SwiftUI settings hosts, provider profile storage, Keychain-backed API keys, and
-Rime artifact preparation scripts.
+KnowType includes a Swift 6 core package, unit tests, a Universal 2 (`arm64` +
+`x86_64`) InputMethodKit bundle with embedded `librime` and input-source helper,
+an in-process SwiftUI settings window (`KnowType 设置...`), transactional
+provider profile storage, Keychain-backed API keys, and a signed & notarized
+macOS `.pkg` release pipeline.
 
-It is not yet a notarized installer, auto-updater, or App Store package.
+GitHub Releases publish a Developer ID signed and Apple notarized Universal 2
+installer named `KnowType-vX.Y.Z-macos.pkg` (installing to
+`/Library/Input Methods/KnowType.app`) together with
+`KnowType-vX.Y.Z-macos.pkg.sha256`, a stapled app archive
+`KnowType-vX.Y.Z-macos-app.zip` (+ `.sha256`), and sidecar manifests
+`release-manifest-pkg.json` and `release-manifest-zip.json`.
 
-GitHub Releases provide a Developer Preview DMG named
-`KnowType-vX.Y.Z-macos-dev-preview.dmg` together with a separate sidecar
-`KnowType-vX.Y.Z-macos-dev-preview.dmg.sha256` checksum asset. The DMG contains
-`KnowType.app`, a command-file installer, and a release manifest. Sidecar manifests `release-manifest-dmg.json` and `release-manifest-zip.json` are published separately alongside each asset's `.sha256`. The DMG is not
-Developer ID signed or notarized; macOS may require Control-click > Open or
-Privacy & Security > Open Anyway before installation. The local MVP zip remains
-available as a developer/debug asset.
+It does not currently include an auto-updater or Mac App Store distribution.
+
+## Installation
+
+### Standard macOS Installer (Recommended)
+
+1. Download `KnowType-vX.Y.Z-macos.pkg` (and optionally
+   `KnowType-vX.Y.Z-macos.pkg.sha256`) from GitHub Releases.
+2. Verify the download checksum (optional):
+
+```bash
+cd ~/Downloads
+shasum -a 256 -c KnowType-vX.Y.Z-macos.pkg.sha256
+```
+
+3. Open `KnowType-vX.Y.Z-macos.pkg` and complete the standard macOS Installer.
+   KnowType installs cleanly to `/Library/Input Methods/KnowType.app`
+   (non-relocatable), automatically migrates any legacy user-level
+   `~/Library/Input Methods/KnowType.app`, and registers the input source via
+   official Carbon TIS APIs.
+4. If KnowType is not yet enabled, open **System Settings > Keyboard > Input
+   Sources**, add **知键 / KnowType**, and select it from the macOS input menu.
+5. Open **KnowType 设置...** from the macOS input menu to configure your AI
+   provider, inspect runtime and optional Accessibility status, edit `ENV.md` or
+   `CORRECTION.md`, or rebuild/clear accepted-AI learning data.
+
+To uninstall a system-level or local install while preserving all user data
+under `~/Library/Application Support/KnowType/` and Keychain secrets:
+
+```bash
+./scripts/uninstall-inputmethod.sh
+```
+
+Or remove `/Library/Input Methods/KnowType.app` and forget its receipt manually:
+
+```bash
+sudo rm -rf "/Library/Input Methods/KnowType.app"
+sudo pkgutil --forget com.knowtype.inputmethod.KnowType.pkg
+```
 
 ## Quick Start
 
@@ -93,15 +132,20 @@ swift build
 swift test
 ```
 
-## Install Local IME
+## Local Development Install
 
-Build and install the local development bundle:
+Build and install a local development bundle into `~/Library/Input Methods`:
 
 ```bash
+./scripts/prepare-rime-artifacts.sh
 ./scripts/build-inputmethod-bundle.sh --configuration release
 ./scripts/install-inputmethod.sh
 ./scripts/diagnose-inputmethod.sh
 ```
+
+Pass `--universal` to `./scripts/build-inputmethod-bundle.sh` to build a
+Universal 2 (`arm64` + `x86_64`) bundle locally, or build an unsigned `.pkg`
+locally with `./scripts/package-pkg.sh --version X.Y.Z --skip-sign`.
 
 The local installer refreshes the traditional InputMethodKit app registration,
 purges stale `.Mode` development state, registers and enables the KnowType
@@ -155,15 +199,19 @@ input-method, AI continuation, Rime user data, and privacy status. Core AI provi
 settings (protocol, Base URL, model, API Key, delete profile, explicit API key
 clear, read-only connection test, and corrupt-config reload/reset recovery) are
 available directly on the AI page, while timeout, custom HTTP headers, and
-Custom HTTP templates sit under a collapsible advanced-parameters group. Logs
-and local diagnostics live on the Advanced troubleshooting page.
-In the Input Experience page, **Restore Defaults** resets only punctuation and
-character-width preferences without changing AI continuation or candidate
-settings.
-The local install does not install a standalone settings app or System Settings
-PreferencePane (`KnowTypePreferencePane` is retired; `install-inputmethod.sh`
-and `uninstall-inputmethod.sh` safely clean up any leftover non-symlink
-`com.knowtype.preferencepane` bundle in `~/Library/PreferencePanes`).
+Custom HTTP templates sit under a collapsible advanced-parameters group. The
+Input Experience page shows optional Accessibility status (with a shortcut to
+macOS Accessibility settings) and lets **Restore Defaults** reset only
+punctuation and character-width preferences without changing AI continuation or
+candidate settings. The Privacy & Data page provides self-contained controls to
+open/edit `ENV.md` and `CORRECTION.md`, rebuild accepted-AI learning summaries,
+or clear accepted-AI learning and feedback history. Logs and local diagnostics
+live on the Advanced troubleshooting page.
+KnowType does not ship a standalone settings app or System Settings
+PreferencePane (`KnowTypeDemo`, `KnowTypeSettingsApp`, and
+`KnowTypePreferencePane` are retired; installers and uninstall scripts safely
+clean up any leftover non-symlink `com.knowtype.preferencepane` bundle in
+`~/Library/PreferencePanes`).
 
 After the first install or a mode-id migration, macOS may still require the
 System Settings input-source approval path. Open System Settings > Keyboard >
@@ -204,27 +252,33 @@ published; an unsafe conversion fails closed.
 
 Local IME behavior must still be verified by typing in real host apps.
 
-For a GitHub Release DMG, verify the downloaded image with the published
-`.sha256` file first:
+A stapled app archive zip from GitHub Releases can also be installed into
+`~/Library/Input Methods` for local development/debugging:
 
 ```bash
-cd ~/Downloads
-shasum -a 256 -c KnowType-v0.2.14-macos-dev-preview.dmg.sha256
-```
-
-Open the DMG and run `Install KnowType.command`. If macOS blocks it, use
-Control-click > Open, or open System Settings > Privacy & Security and choose
-Open Anyway. The command records `source=dmg-dev-preview`, release commit/tag,
-and manifest digest in diagnostics, but it does not launch the input method host
-or perform a typing probe.
-
-The older local MVP zip can still be installed for developer debugging:
-
-```bash
-./scripts/install-inputmethod.sh --from-release-zip ~/Downloads/KnowType-v0.2.14-macos-local-mvp.zip
+./scripts/install-inputmethod.sh --from-release-zip ~/Downloads/KnowType-vX.Y.Z-macos-app.zip
 ```
 
 ## Configuration
+
+All user-owned KnowType data lives under one unified Application Support
+directory (while API keys stay in macOS Keychain):
+
+```text
+~/Library/Application Support/KnowType/
+  providers.v2.json              Transactional provider profile metadata (0600)
+  Rime/                          Native librime user dictionary and state
+  AI/
+    ENV.md                       Local context memory and User Notes
+    CORRECTION.md                User-editable AI correction instructions
+    LEXICAL_PROFILE.md           Mirrored top-K local lexical profile
+    lexical-profile.json         Canonical local lexical profile
+    accepted-ai-learning.jsonl   Bounded accepted-AI learning window
+    accepted-ai-feedback.jsonl   Bounded post-accept edit feedback window
+    events/                      Pending & processed Context Digest batches
+  Backups/                       Local dev overwrite rollback archives
+  install-state.json             Local dev install metadata
+```
 
 Provider profiles are stored as JSON metadata (`0600`); API keys are stored
 separately in macOS Keychain under stable per-profile account names
@@ -569,15 +623,35 @@ Branch workflow:
   never delete or rewrite a published release branch or tag)
 
 Use Conventional Commits and open topic PRs directly into `main` (merged via
-squash or rebase after `Swift build and test` passes). For code changes,
-run `swift test`; for input-method hot-path changes also run
-`./scripts/perf-input-hotpath.sh`. For documentation-only changes, run at least `git diff --check`.
+squash or rebase after `Swift build and test` passes on `macos-latest`). For
+code changes, run `swift test`; for input-method hot-path changes also run
+`./scripts/perf-input-hotpath.sh`. For documentation-only changes, run at least
+`git diff --check`.
+
+### Release Pipeline Secrets
+
+Automated Developer ID signing and Apple notarization in
+`.github/workflows/release.yml` requires the following GitHub Actions
+repository secrets:
+
+| Secret | Purpose |
+|---|---|
+| `MACOS_DEV_ID_APP_P12_BASE64` | Base64-encoded `.p12` containing the `Developer ID Application` certificate and private key |
+| `MACOS_DEV_ID_APP_P12_PASSWORD` | Password for the `Developer ID Application` `.p12` |
+| `MACOS_DEV_ID_INSTALLER_P12_BASE64` | Base64-encoded `.p12` containing the `Developer ID Installer` certificate and private key |
+| `MACOS_DEV_ID_INSTALLER_P12_PASSWORD` | Password for the `Developer ID Installer` `.p12` |
+| `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
+| `APPLE_NOTARY_KEY_P8_BASE64` | *(Recommended auth)* Base64-encoded App Store Connect API `.p8` key for `notarytool` |
+| `APPLE_NOTARY_KEY_ID` | *(Recommended auth)* App Store Connect API Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | *(Recommended auth)* App Store Connect API Issuer ID |
+| `APPLE_ID` | *(Alternative auth)* Apple ID email when not using an API key |
+| `APPLE_APP_SPECIFIC_PASSWORD` | *(Alternative auth)* App-specific password paired with `APPLE_ID` |
 
 ## Roadmap / Non-Goals
 
 Current non-goals:
 
-- signed installer, notarization, auto-update, or App Store distribution
+- auto-update or Mac App Store distribution
 - complete real-world pinyin dictionary coverage beyond the bundled pinned Rime schemas
 - universal compatibility claims for every macOS host app
 - using local fallback continuation as fake configured-provider output
@@ -585,4 +659,4 @@ Current non-goals:
 
 ## License
 
-License not declared yet.
+Released under the [MIT License](LICENSE).

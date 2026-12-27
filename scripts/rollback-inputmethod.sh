@@ -265,10 +265,6 @@ restore_app_staging_dir=""
 rm -rf "$current_app_staging_dir"
 current_app_staging_dir=""
 
-if command -v xattr >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine "$target_path" 2>/dev/null || true
-fi
-
 knowtype_unregister_launchservices_records_except "$target_path" 0
 knowtype_register_launchservices_path "$target_path" 0
 
