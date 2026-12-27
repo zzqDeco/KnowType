@@ -118,8 +118,8 @@ raw 输入可用并报告 degraded conversion state，而不是回退到已经�
 覆盖安装会先在 `~/Library/Application Support/KnowType/Backups/` 创建 best-effort 的
 app 级回滚备份（`KnowType.app.zip` 与精简 `manifest.json`），并把当前安装来源、版本、build、
 commit/tag 和备份 id 写入 `~/Library/Application Support/KnowType/install-state.json`。
-备份仅包含 `KnowType.app`，不会复制、回滚或改写 Rime userdb、provider 配置、Keychain secret、
-AI 上下文文档或 `~/.knowtype`。若现有已安装的 `KnowType.app` 签名损坏，备份会打印警告
+备份仅包含 `KnowType.app`，不会复制、回滚或改写 Rime userdb、provider 配置、Keychain secret 或
+AI 上下文文档。若现有已安装的 `KnowType.app` 签名损坏，备份会打印警告
 并跳过，不会阻断重装或卸载恢复。回滚会在原子替换前验证 `codesign --verify --deep --strict`
 及 manifest 中的版本/build 元数据。
 
@@ -235,7 +235,9 @@ OpenAI Chat、OpenAI Responses 与 Anthropic Messages 适配器默认发送
 `thinking: { type: "disabled" }` 以降低实时续写延迟；若特定模型不支持关闭思考，
 会自动回退并在当前会话缓存该能力结果。
 
-AI 上下文文件位于 `~/.knowtype/`。`ENV.md` 保存 AI 推荐槽使用的本地上下文
+AI 上下文文件位于 `~/Library/Application Support/KnowType/AI/`（若旧路径
+`~/.knowtype/` 存在 `ENV.md` 或 `CORRECTION.md` 且新目标尚未创建，会在首次加载时自动执行
+一次性无损复制）。`ENV.md` 保存 AI 推荐槽使用的本地上下文
 记忆，`CORRECTION.md` 保存用户可编辑的 AI 纠错说明，`LEXICAL_PROFILE.md`
 是由 Rime userdb 词频、KnowType 近期提交、选择历史，以及用户明确接受过的
 AI 推荐摘要合成的本地 top-K 词汇画像镜像。`ENV.md` 与 `CORRECTION.md` 在
@@ -251,14 +253,16 @@ Learning 和 feedback 历史只保存在本机 Application Support，不会直�
 provider 请求；canonical lexical profile JSON 位于
 `~/Library/Application Support/KnowType/AI/`，传统输入引擎不依赖这些文件。
 可以用 `./scripts/accepted-learning.sh status`、`rebuild` 或 `clear --yes`
+（支持 `--app-support-dir PATH` 与 `KNOWTYPE_APP_SUPPORT_DIR`）
 查看、重建或删除 accepted-AI learning/feedback 数据。`rebuild` 会跳过损坏的
-JSONL 行、重写有效滑窗记录并输出跳过计数告警；显式确认的 `clear --yes` 会
+JSONL 行、重写有效滑窗记录、清理过期的派生词汇画像缓存（`lexical-profile.json` 与
+`LEXICAL_PROFILE.md`）并输出跳过计数告警；显式确认的 `clear --yes` 会
 删除 accepted-AI learning 与 feedback 文件，并一并移除派生的词汇画像缓存
 （`lexical-profile.json` 与 `LEXICAL_PROFILE.md`，后续打字会按 Rime userdb
 自动重建），确保历史或已淘汰的 accepted-AI 提交不会残留，且不会删除
 Rime、provider、Keychain、ENV 或 CORRECTION 数据。
 已提交的 Context Digest 事件会先以 JSONL 保存在本机
-`~/.knowtype/events/`。事件文本字段最多保留 2048 个 Unicode scalar；raw input
+`~/Library/Application Support/KnowType/AI/events/`。事件文本字段最多保留 2048 个 Unicode scalar；raw input
 或 locked prefix 超过 4 KiB UTF-8 时跳过 AI 且不做语义截断。pending 最多保留
 500 条或 1 MiB，溢出后丢弃最旧的派生事件。每次 provider digest 最多处理
 最旧的 50 条或 48 KiB。生产环境只有在 pending 达到 50 条或最旧 pending 已满

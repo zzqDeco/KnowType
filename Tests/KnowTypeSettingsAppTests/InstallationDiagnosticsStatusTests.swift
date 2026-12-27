@@ -22,15 +22,11 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             at: support.appendingPathComponent("AI", isDirectory: true),
             withIntermediateDirectories: true
         )
-        try FileManager.default.createDirectory(
-            at: home.appendingPathComponent(".knowtype", isDirectory: true),
-            withIntermediateDirectories: true
-        )
         try Data("{}".utf8).write(to: support.appendingPathComponent("AI/lexical-profile.json"))
-        try Data("env".utf8).write(to: home.appendingPathComponent(".knowtype/ENV.md"))
-        try Data("correction".utf8).write(to: home.appendingPathComponent(".knowtype/CORRECTION.md"))
+        try Data("env".utf8).write(to: support.appendingPathComponent("AI/ENV.md"))
+        try Data("correction".utf8).write(to: support.appendingPathComponent("AI/CORRECTION.md"))
         try Data("lexical\n- accepted-ai-summary: terms=1 commits=1 history=abc123\n".utf8)
-            .write(to: home.appendingPathComponent(".knowtype/LEXICAL_PROFILE.md"))
+            .write(to: support.appendingPathComponent("AI/LEXICAL_PROFILE.md"))
         let acceptedTextHash = sha256("JSON Schema 可以继续推进")
         let acceptedHistoryHash = sha256(acceptedTextHash)
         try Data(
@@ -61,7 +57,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             ],
             to: support.appendingPathComponent("AI/accepted-ai-summary.json")
         )
-        try Data("Accepted count: 1\n".utf8).write(to: home.appendingPathComponent(".knowtype/ACCEPTED_AI_LEARNING.md"))
+        try Data("Accepted count: 1\n".utf8).write(to: support.appendingPathComponent("AI/ACCEPTED_AI_LEARNING.md"))
         let acceptID = "11111111-1111-1111-1111-111111111111"
         let acceptedFeedbackHash = sha256(
             [
@@ -96,7 +92,7 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
             ],
             to: support.appendingPathComponent("AI/accepted-ai-feedback-summary.json")
         )
-        try Data("Feedback count: 1\n".utf8).write(to: home.appendingPathComponent(".knowtype/ACCEPTED_AI_FEEDBACK.md"))
+        try Data("Feedback count: 1\n".utf8).write(to: support.appendingPathComponent("AI/ACCEPTED_AI_FEEDBACK.md"))
 
         try writeJSON(
             [
@@ -242,10 +238,6 @@ final class InstallationDiagnosticsStatusTests: XCTestCase {
         let support = root.appendingPathComponent("Support/KnowType", isDirectory: true)
         try FileManager.default.createDirectory(
             at: support.appendingPathComponent("AI", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-        try FileManager.default.createDirectory(
-            at: home.appendingPathComponent(".knowtype", isDirectory: true),
             withIntermediateDirectories: true
         )
         try Data("{not-json".utf8).write(to: support.appendingPathComponent("AI/accepted-ai-summary.json"))

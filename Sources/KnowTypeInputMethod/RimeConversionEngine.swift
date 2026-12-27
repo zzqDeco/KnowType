@@ -698,20 +698,24 @@ public struct NativeRimeConfiguration: Sendable, Equatable {
         environment: [String: String],
         fileManager: FileManager
     ) -> URL {
+        if let rawOverride = environment[KnowTypeApplicationSupport.environmentVariable]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawOverride.isEmpty {
+            return KnowTypeApplicationSupport.directoryURL(
+                environment: environment,
+                fileManager: fileManager,
+                create: true
+            )
+        }
         if isXCTestEnvironment(environment) {
             return fileManager.temporaryDirectory
                 .appendingPathComponent("KnowTypeRimeXCTest-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
         }
-        if let directory = try? fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
+        return KnowTypeApplicationSupport.directoryURL(
+            environment: environment,
+            fileManager: fileManager,
             create: true
-        ) {
-            return directory.appendingPathComponent("KnowType", isDirectory: true)
-        }
-        return fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent(".knowtype", isDirectory: true)
+        )
     }
 
     private static func isXCTestEnvironment(_ environment: [String: String]) -> Bool {

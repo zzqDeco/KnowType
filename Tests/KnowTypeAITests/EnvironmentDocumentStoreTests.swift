@@ -495,6 +495,171 @@ final class EnvironmentDocumentStoreTests: XCTestCase {
         }
     }
 
+    func testAutomaticOneTimeLosslessMigrationFromLegacyDotKnowTypeForEnvironmentAndCorrection() throws {
+        let root = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let legacyDir = fakeHome.appendingPathComponent(".knowtype", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+
+        let legacyEnvContent = """
+        # KnowType Environment
+
+        <!-- KNOWTYPE:BEGIN GENERATED -->
+        ## Global Style
+        - Concise Chinese with technical English.
+        <!-- KNOWTYPE:END GENERATED -->
+
+        ## User Notes
+        - Keep my legacy note verbatim.
+        """
+        let legacyCorrectionContent = "# Custom Legacy Correction\n- Preserve snake_case.\n"
+        let legacyEnvURL = legacyDir.appendingPathComponent("ENV.md")
+        let legacyCorrURL = legacyDir.appendingPathComponent("CORRECTION.md")
+        try Data(legacyEnvContent.utf8).write(to: legacyEnvURL)
+        try Data(legacyCorrectionContent.utf8).write(to: legacyCorrURL)
+
+        let supportAI = root.appendingPathComponent("Support/KnowType/AI", isDirectory: true)
+        let targetEnvURL = supportAI.appendingPathComponent("ENV.md")
+        let targetCorrURL = supportAI.appendingPathComponent("CORRECTION.md")
+
+        let envStore = EnvironmentDocumentStore(fileURL: targetEnvURL, legacyHomeURL: fakeHome)
+        let corrStore = CorrectionInstructionStore(fileURL: targetCorrURL, legacyHomeURL: fakeHome)
+
+        let envSnapshot = try envStore.loadSnapshot()
+        let corrSnapshot = try corrStore.loadSnapshot()
+
+        XCTAssertTrue(envSnapshot.content.contains("Keep my legacy note verbatim."))
+        XCTAssertEqual(corrSnapshot.content, legacyCorrectionContent)
+        XCTAssertEqual(try String(contentsOf: targetEnvURL, encoding: .utf8), legacyEnvContent)
+        XCTAssertEqual(try String(contentsOf: targetCorrURL, encoding: .utf8), legacyCorrectionContent)
+        // Non-destructive copy: legacy files stay intact.
+        XCTAssertEqual(try String(contentsOf: legacyEnvURL, encoding: .utf8), legacyEnvContent)
+        XCTAssertEqual(try String(contentsOf: legacyCorrURL, encoding: .utf8), legacyCorrectionContent)
+
+        // Permissions: intermediate AI directory is 0700 and copied files are 0600.
+        let aiDirPerms = try FileManager.default.attributesOfItem(atPath: supportAI.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual((aiDirPerms?.intValue ?? 0) & 0o777, 0o700)
+        let envPerms = try FileManager.default.attributesOfItem(atPath: targetEnvURL.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual((envPerms?.intValue ?? 0) & 0o777, 0o600)
+
+        // One-time semantics: modifying legacy later does not overwrite existing target.
+        try Data("# Mutated legacy\n".utf8).write(to: legacyCorrURL, options: .atomic)
+        let corrStoreReload = CorrectionInstructionStore(fileURL: targetCorrURL, legacyHomeURL: fakeHome)
+        XCTAssertEqual(try corrStoreReload.loadSnapshot().content, legacyCorrectionContent)
+
+        // Absent ~/.knowtype is never created during load.
+        let emptyHome = root.appendingPathComponent("EmptyHome", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyHome, withIntermediateDirectories: true)
+        let freshEnvURL = root.appendingPathComponent("FreshAI/ENV.md")
+        let freshStore = EnvironmentDocumentStore(fileURL: freshEnvURL, legacyHomeURL: emptyHome)
+        _ = try freshStore.loadSnapshot()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: emptyHome.appendingPathComponent(".knowtype").path))
+
+        // Oversized (> 256 KiB) legacy document is skipped safely rather than migrated.
+        let oversizedHome = root.appendingPathComponent("OversizedHome", isDirectory: true)
+        let oversizedLegacyDir = oversizedHome.appendingPathComponent(".knowtype", isDirectory: true)
+        try FileManager.default.createDirectory(at: oversizedLegacyDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 256 * 1_024 + 1)
+            .write(to: oversizedLegacyDir.appendingPathComponent("CORRECTION.md"))
+        let oversizedTarget = root.appendingPathComponent("OversizedAI/CORRECTION.md")
+        let oversizedStore = CorrectionInstructionStore(fileURL: oversizedTarget, legacyHomeURL: oversizedHome)
+        XCTAssertEqual(try oversizedStore.loadSnapshot().content, CorrectionInstructionStore.defaultContent)
+    }
+
+    func testLegacyDotKnowTypeMigrationRejectsSymlinkDirectoryAndSymlinkFiles() throws {
+        let root = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let secretSource = root.appendingPathComponent("outside-secret.md")
+        try Data("SHOULD NOT BE COPIED\n".utf8).write(to: secretSource)
+
+        // Case 1: ~/.knowtype itself is a symlink -> rejected.
+        let symlinkDirHome = root.appendingPathComponent("SymDirHome", isDirectory: true)
+        let realTargetDir = root.appendingPathComponent("RealTargetDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: symlinkDirHome, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: realTargetDir, withIntermediateDirectories: true)
+        try Data("FROM SYMLINK DIR\n".utf8).write(to: realTargetDir.appendingPathComponent("ENV.md"))
+        try Data("FROM SYMLINK DIR\n".utf8).write(to: realTargetDir.appendingPathComponent("CORRECTION.md"))
+        try FileManager.default.createSymbolicLink(
+            at: symlinkDirHome.appendingPathComponent(".knowtype"),
+            withDestinationURL: realTargetDir
+        )
+
+        let envTarget1 = root.appendingPathComponent("Target1/ENV.md")
+        let corrTarget1 = root.appendingPathComponent("Target1/CORRECTION.md")
+        let envSnap1 = try EnvironmentDocumentStore(fileURL: envTarget1, legacyHomeURL: symlinkDirHome).loadSnapshot()
+        let corrSnap1 = try CorrectionInstructionStore(fileURL: corrTarget1, legacyHomeURL: symlinkDirHome).loadSnapshot()
+        XCTAssertFalse(envSnap1.content.contains("FROM SYMLINK DIR"))
+        XCTAssertEqual(corrSnap1.content, CorrectionInstructionStore.defaultContent)
+
+        // Case 2: ~/.knowtype is a real directory, but ENV.md and CORRECTION.md are symlinks -> rejected.
+        let symlinkFileHome = root.appendingPathComponent("SymFileHome", isDirectory: true)
+        let realLegacyDir = symlinkFileHome.appendingPathComponent(".knowtype", isDirectory: true)
+        try FileManager.default.createDirectory(at: realLegacyDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: realLegacyDir.appendingPathComponent("ENV.md"),
+            withDestinationURL: secretSource
+        )
+        try FileManager.default.createSymbolicLink(
+            at: realLegacyDir.appendingPathComponent("CORRECTION.md"),
+            withDestinationURL: secretSource
+        )
+
+        let envTarget2 = root.appendingPathComponent("Target2/ENV.md")
+        let corrTarget2 = root.appendingPathComponent("Target2/CORRECTION.md")
+        let envSnap2 = try EnvironmentDocumentStore(fileURL: envTarget2, legacyHomeURL: symlinkFileHome).loadSnapshot()
+        let corrSnap2 = try CorrectionInstructionStore(fileURL: corrTarget2, legacyHomeURL: symlinkFileHome).loadSnapshot()
+        XCTAssertFalse(envSnap2.content.contains("SHOULD NOT BE COPIED"))
+        XCTAssertEqual(corrSnap2.content, CorrectionInstructionStore.defaultContent)
+    }
+
+    func testEnvironmentBackupsPruneToNewestTenFiles() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("ENV.md")
+        let backupsDir = directory.appendingPathComponent("backups", isDirectory: true)
+        let store = EnvironmentDocumentStore(fileURL: url)
+
+        // Create 12 distinct disturbed documents that each trigger a backup on replaceGeneratedSection.
+        for index in 0..<12 {
+            let polluted = """
+            # KnowType Environment
+
+            <!-- KNOWTYPE:BEGIN GENERATED -->
+            ## Global Style
+            - old-\(index)
+            <!-- KNOWTYPE:END GENERATED -->
+
+            <!-- KNOWTYPE:BEGIN GENERATED -->
+            ## Global Style
+            - dup-\(index)
+            <!-- KNOWTYPE:END GENERATED -->
+
+            ## User Notes
+            - note-\(index)
+            """
+            try Data(polluted.utf8).write(to: url, options: .atomic)
+            _ = try store.replaceGeneratedSection(with: "## Global Style\n- Fresh-\(index).")
+            // Advance existing backup mtime determinism by setting explicit timestamps for older files.
+            let files = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
+            if let newest = files.max(by: { $0.lastPathComponent < $1.lastPathComponent }), index == 0 {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                    ofItemAtPath: newest.path
+                )
+            }
+        }
+
+        let remaining = try FileManager.default.contentsOfDirectory(
+            at: backupsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ).filter { $0.lastPathComponent.hasPrefix("ENV-") && $0.pathExtension == "md" }
+        XCTAssertEqual(remaining.count, 10)
+    }
+
     private func makeDirectory() -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

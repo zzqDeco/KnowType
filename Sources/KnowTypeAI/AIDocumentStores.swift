@@ -1,13 +1,45 @@
 import CryptoKit
 import Foundation
+import KnowTypeCore
 
 public struct AIUserDirectory: Sendable, Equatable {
     public var rootURL: URL
 
     public init(rootURL: URL) { self.rootURL = rootURL }
 
-    public static func defaultDirectory(fileManager: FileManager = .default) -> AIUserDirectory {
-        AIUserDirectory(rootURL: fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".knowtype", isDirectory: true))
+    public static func applicationSupportDirectory(
+        explicitPath: String? = nil,
+        homeDirectoryURL: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileManager: FileManager = .default
+    ) -> URL {
+        if let rawExplicit = explicitPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawExplicit.isEmpty {
+            let expanded = (rawExplicit as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+        }
+        return KnowTypeApplicationSupport.directoryURL(
+            environment: environment,
+            fileManager: fileManager,
+            homeDirectoryURL: homeDirectoryURL,
+            create: false
+        )
+    }
+
+    public static func forApplicationSupportDirectory(_ supportURL: URL) -> AIUserDirectory {
+        AIUserDirectory(rootURL: supportURL.appendingPathComponent("AI", isDirectory: true))
+    }
+
+    public static func defaultDirectory(
+        fileManager: FileManager = .default,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AIUserDirectory {
+        let supportURL = KnowTypeApplicationSupport.directoryURL(
+            environment: environment,
+            fileManager: fileManager,
+            create: false
+        )
+        return forApplicationSupportDirectory(supportURL)
     }
 
     public var environmentURL: URL { rootURL.appendingPathComponent("ENV.md") }
@@ -128,27 +160,44 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
     ## User Notes
     """
 
+    private static let maximumBackupFileCount = 10
+
     private let fileURL: URL
     private let fileManager: FileManager
+    private let legacyHomeURL: URL?
     private let cache = DocumentSnapshotCache()
     private let onRead: (@Sendable () -> Void)?
 
     public init(
-        fileURL: URL = AIUserDirectory.defaultDirectory().environmentURL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        legacyHomeURL: URL? = nil
+    ) {
+        self.fileURL = AIUserDirectory.defaultDirectory(fileManager: fileManager).environmentURL
+        self.fileManager = fileManager
+        self.legacyHomeURL = legacyHomeURL ?? fileManager.homeDirectoryForCurrentUser
+        self.onRead = nil
+    }
+
+    public init(
+        fileURL: URL,
+        fileManager: FileManager = .default,
+        legacyHomeURL: URL? = nil
     ) {
         self.fileURL = fileURL
         self.fileManager = fileManager
+        self.legacyHomeURL = legacyHomeURL
         self.onRead = nil
     }
 
     init(
         fileURL: URL,
         fileManager: FileManager = .default,
+        legacyHomeURL: URL? = nil,
         onRead: (@Sendable () -> Void)?
     ) {
         self.fileURL = fileURL
         self.fileManager = fileManager
+        self.legacyHomeURL = legacyHomeURL
         self.onRead = onRead
     }
 
@@ -189,6 +238,15 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
     public func replaceGeneratedSection(with generatedMarkdown: String) throws -> AIDocumentSnapshot {
         try Self.validateGeneratedMarkdown(generatedMarkdown)
         let trimmedGenerated = generatedMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !fileManager.fileExists(atPath: fileURL.path) {
+            _ = try? migrateLegacyKnowTypeFileIfNeeded(
+                filename: "ENV.md",
+                to: fileURL,
+                legacyHomeURL: legacyHomeURL,
+                fileManager: fileManager
+            )
+        }
 
         let rawUserNotes: String
         if fileManager.fileExists(atPath: fileURL.path) {
@@ -595,7 +653,16 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
 
     private func ensureExists(defaultContent: String) throws {
         let directory = fileURL.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try createPrivateDirectory(at: directory, fileManager: fileManager)
+        guard !fileManager.fileExists(atPath: fileURL.path) else { return }
+        if try migrateLegacyKnowTypeFileIfNeeded(
+            filename: "ENV.md",
+            to: fileURL,
+            legacyHomeURL: legacyHomeURL,
+            fileManager: fileManager
+        ) {
+            return
+        }
         guard !fileManager.fileExists(atPath: fileURL.path) else { return }
         try secureAtomicWrite(Data(defaultContent.utf8), to: fileURL, fileManager: fileManager)
     }
@@ -610,13 +677,66 @@ public struct EnvironmentDocumentStore: @unchecked Sendable {
 
     private func backup(data: Data) throws {
         let directory = fileURL.deletingLastPathComponent().appendingPathComponent("backups", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try createPrivateDirectory(at: directory, fileManager: fileManager)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let destination = directory.appendingPathComponent("ENV-\(digest).md")
-        guard !fileManager.fileExists(atPath: destination.path) else {
+        if !fileManager.fileExists(atPath: destination.path) {
+            try secureAtomicWrite(data, to: destination, fileManager: fileManager)
+        }
+        pruneBackups(in: directory, protecting: destination)
+    }
+
+    private func pruneBackups(in directory: URL, protecting protectedURL: URL) {
+        guard let urls = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else {
             return
         }
-        try secureAtomicWrite(data, to: destination, fileManager: fileManager)
+        let protectedPath = protectedURL.standardizedFileURL.path
+        struct BackupEntry {
+            var url: URL
+            var modifiedAt: Date
+        }
+        var otherBackups: [BackupEntry] = []
+        var totalMatchingBackups = 0
+        for url in urls {
+            guard url.lastPathComponent.hasPrefix("ENV-"),
+                  url.pathExtension == "md",
+                  let values = try? url.resourceValues(forKeys: [
+                      .contentModificationDateKey,
+                      .isRegularFileKey,
+                      .isSymbolicLinkKey
+                  ]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true else {
+                continue
+            }
+            totalMatchingBackups += 1
+            guard url.standardizedFileURL.path != protectedPath else {
+                continue
+            }
+            otherBackups.append(
+                BackupEntry(
+                    url: url,
+                    modifiedAt: values.contentModificationDate ?? .distantPast
+                )
+            )
+        }
+        guard totalMatchingBackups > Self.maximumBackupFileCount else {
+            return
+        }
+        otherBackups.sort { lhs, rhs in
+            if lhs.modifiedAt == rhs.modifiedAt {
+                return lhs.url.lastPathComponent > rhs.url.lastPathComponent
+            }
+            return lhs.modifiedAt > rhs.modifiedAt
+        }
+        let retainedOtherCount = max(0, Self.maximumBackupFileCount - 1)
+        for entry in otherBackups.dropFirst(retainedOtherCount) {
+            try? fileManager.removeItem(at: entry.url)
+        }
     }
 }
 
@@ -633,25 +753,40 @@ public struct CorrectionInstructionStore: @unchecked Sendable {
 
     private let fileURL: URL
     private let fileManager: FileManager
+    private let legacyHomeURL: URL?
     private let cache = DocumentSnapshotCache()
     private let onRead: (@Sendable () -> Void)?
 
     public init(
-        fileURL: URL = AIUserDirectory.defaultDirectory().correctionInstructionURL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        legacyHomeURL: URL? = nil
+    ) {
+        self.fileURL = AIUserDirectory.defaultDirectory(fileManager: fileManager).correctionInstructionURL
+        self.fileManager = fileManager
+        self.legacyHomeURL = legacyHomeURL ?? fileManager.homeDirectoryForCurrentUser
+        self.onRead = nil
+    }
+
+    public init(
+        fileURL: URL,
+        fileManager: FileManager = .default,
+        legacyHomeURL: URL? = nil
     ) {
         self.fileURL = fileURL
         self.fileManager = fileManager
+        self.legacyHomeURL = legacyHomeURL
         self.onRead = nil
     }
 
     init(
         fileURL: URL,
         fileManager: FileManager = .default,
+        legacyHomeURL: URL? = nil,
         onRead: (@Sendable () -> Void)?
     ) {
         self.fileURL = fileURL
         self.fileManager = fileManager
+        self.legacyHomeURL = legacyHomeURL
         self.onRead = onRead
     }
 
@@ -690,7 +825,16 @@ public struct CorrectionInstructionStore: @unchecked Sendable {
 
     private func ensureExists() throws {
         let directory = fileURL.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try createPrivateDirectory(at: directory, fileManager: fileManager)
+        guard !fileManager.fileExists(atPath: fileURL.path) else { return }
+        if try migrateLegacyKnowTypeFileIfNeeded(
+            filename: "CORRECTION.md",
+            to: fileURL,
+            legacyHomeURL: legacyHomeURL,
+            fileManager: fileManager
+        ) {
+            return
+        }
         guard !fileManager.fileExists(atPath: fileURL.path) else { return }
         try secureAtomicWrite(Data(Self.defaultContent.utf8), to: fileURL, fileManager: fileManager)
     }

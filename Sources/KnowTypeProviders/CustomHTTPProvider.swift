@@ -13,10 +13,9 @@ public struct CustomHTTPProvider: LLMProvider {
 
     public func complete(_ request: LLMRequest) async throws -> LLMResponse {
         try ProviderRequestBudget.validate(request)
-        guard let components = URLComponents(url: configuration.baseURL, resolvingAgainstBaseURL: true),
-              components.scheme?.isEmpty == false,
-              components.host?.isEmpty == false,
-              let endpointURL = components.url else {
+        guard let endpointURL = ProviderEndpointURLPolicy.validatedHTTPURL(
+            configuration.baseURL.absoluteURL.absoluteString
+        ) else {
             throw ProviderError.invalidResponse("invalid provider base URL")
         }
 

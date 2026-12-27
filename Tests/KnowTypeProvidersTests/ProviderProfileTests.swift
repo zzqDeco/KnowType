@@ -163,8 +163,24 @@ private final class ConfigurationCapture: @unchecked Sendable {
     }
 }
 
+private func makeOpenAICompatibleProfile(
+    displayName: String = "OpenAI Compatible",
+    baseURL: URL = URL(string: "https://api.openai.com")!,
+    model: String = "gpt-4.1-mini",
+    secretName: String = "knowtype.openai.apiKey"
+) -> ProviderProfile {
+    ProviderProfile(
+        displayName: displayName,
+        kind: .openAIChat,
+        baseURL: baseURL,
+        model: model,
+        secretName: secretName,
+        isDefault: true
+    )
+}
+
 final class ProviderProfileTests: XCTestCase {
-    func testRemoteProfileTemplatesUseCurrentModelIDs() {
+    func testRemoteProfileTemplatesUseCurrentModelIDsAndNilDefaultSecretNames() {
         XCTAssertEqual(
             ProviderProfileTemplates.defaultProfile(kind: .anthropicMessages).model,
             "claude-haiku-4-5-20251001"
@@ -173,9 +189,15 @@ final class ProviderProfileTests: XCTestCase {
             ProviderProfileTemplates.defaultProfile(kind: .geminiNative).model,
             "gemini-3.5-flash"
         )
+        for kind in ProviderKind.allCases {
+            XCTAssertNil(
+                ProviderProfileTemplates.defaultProfile(kind: kind).secretName,
+                "Expected template default secretName to be nil for \(kind.rawValue)"
+            )
+        }
     }
 
-    func testRetiredModelMigrationIsOfficialExactAndOneTime() throws {
+    func testRetiredModelMigrationInMemoryIsOfficialExactAndDoesNotWriteToDisk() throws {
         let store = RecordingProfileStore(file: ProviderProfilesFile(
             revision: 41,
             profiles: [
@@ -212,12 +234,10 @@ final class ProviderProfileTests: XCTestCase {
             ]
         ))
 
-        let migrated = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(from: store)
-        let loadedAgain = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(from: store)
+        let migrated = try ProviderProfileTemplates.loadProfilesApplyingRetiredModelMigrationsInMemory(from: store)
 
-        XCTAssertEqual(migrated.revision, 42)
-        XCTAssertEqual(loadedAgain.revision, 42)
-        XCTAssertEqual(store.savedFiles.count, 1)
+        XCTAssertEqual(migrated.revision, 41)
+        XCTAssertTrue(store.savedFiles.isEmpty)
         XCTAssertEqual(migrated.profiles.map(\.model), [
             "claude-haiku-4-5-20251001",
             "gemini-3.5-flash",
@@ -278,28 +298,8 @@ final class ProviderProfileTests: XCTestCase {
         }
     }
 
-    func testRetiredModelMigrationRetriesAgainstLatestRevision() throws {
-        let store = RevisionConflictOnceProfileStore(file: ProviderProfilesFile(
-            revision: 7,
-            profiles: [
-                ProviderProfile(
-                    displayName: "Anthropic",
-                    kind: .anthropicMessages,
-                    baseURL: URL(string: "https://api.anthropic.com")!,
-                    model: "claude-3-5-haiku-latest"
-                )
-            ]
-        ))
-
-        let migrated = try ProviderProfileTemplates.loadProfilesMigratingRetiredModels(from: store)
-
-        XCTAssertEqual(migrated.revision, 9)
-        XCTAssertEqual(migrated.profiles.first?.displayName, "Concurrent edit")
-        XCTAssertEqual(migrated.profiles.first?.model, "claude-haiku-4-5-20251001")
-    }
-
     func testProfileResolverDoesNotPersistAPIKeyInProfile() throws {
-        let profile = ProviderProfileDefaults.openAICompatible(
+        let profile = makeOpenAICompatibleProfile(
             baseURL: URL(string: "https://api.example.com/v1")!,
             model: "example-model",
             secretName: "knowtype.test.key"
@@ -315,7 +315,7 @@ final class ProviderProfileTests: XCTestCase {
     }
 
     func testProfileResolverRequiresNamedSecret() throws {
-        let profile = ProviderProfileDefaults.openAICompatible(secretName: "missing")
+        let profile = makeOpenAICompatibleProfile(secretName: "missing")
         let resolver = ProviderProfileResolver(secretStore: DictionarySecretStore(values: [:]))
 
         XCTAssertThrowsError(try resolver.configuration(for: profile)) { error in
@@ -329,7 +329,7 @@ final class ProviderProfileTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = FileProviderProfileStore(fileURL: directory.appendingPathComponent("providers.json"))
         let profiles = ProviderProfilesFile(profiles: [
-            ProviderProfileDefaults.openAICompatible()
+            makeOpenAICompatibleProfile()
         ])
 
         try store.saveProfiles(profiles)
@@ -380,7 +380,7 @@ final class ProviderProfileTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let storeA = FileProviderProfileStore(fileURL: directory.appendingPathComponent("providers.json"))
         let storeB = FileProviderProfileStore(fileURL: storeA.fileURL)
-        let profile = ProviderProfileDefaults.openAICompatible()
+        let profile = makeOpenAICompatibleProfile()
 
         let committed = try storeA.transactProfiles(expectedRevision: 0) { current in
             var updated = current
@@ -510,7 +510,7 @@ final class ProviderProfileTests: XCTestCase {
             applicationSupportDirectory: applicationSupport
         )
         let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let profile = ProviderProfileDefaults.openAICompatible()
+        let profile = makeOpenAICompatibleProfile()
 
         let committed = try store.transactProfiles(expectedRevision: 0) { current in
             var updated = current
@@ -538,7 +538,7 @@ final class ProviderProfileTests: XCTestCase {
 
         _ = try store.transactProfiles(expectedRevision: 0) { current in
             var updated = current
-            updated.profiles = [ProviderProfileDefaults.openAICompatible()]
+            updated.profiles = [makeOpenAICompatibleProfile()]
             return updated
         }
         // Simulate a leftover legacy tombstone from an older install alongside deleted providers.v2.json.
@@ -604,412 +604,28 @@ final class ProviderProfileTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
     }
 
-    func testLegacyProfileMigrationRekeysCredentialsWritesBackupAndRemovesLegacyFile() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-migrate-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let profile = ProviderProfile(
-            id: "profile-a",
-            displayName: "Legacy",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            secretName: "legacy.secret",
-            isDefault: true
-        )
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        )
-        try legacyData.write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: ["legacy.secret": "secret-value"])
+    func testWithSharedLockDoesNotDoubleExecuteBodyWhenLockFileIsCreatedConcurrently() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("provider-profile-lock-once-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
 
-        let result = try store.migrateLegacyProfiles(
-            secretStore: secrets,
-            credentialReferenceGenerator: { "new.\($0)" }
+        let store = FileProviderProfileStore(
+            fileURL: directory.appendingPathComponent(FileProviderProfileStore.canonicalFilename),
+            revisionSignal: RecordingProviderProfileRevisionSignal()
         )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.lockFileURL.path))
 
-        XCTAssertEqual(
-            result,
-            ProviderProfileStorageMigrationResult(
-                status: .migrated,
-                revision: 1,
-                profileCount: 1,
-                credentialsRekeyed: 1
-            )
-        )
-        let migrated = try store.loadProfiles()
-        XCTAssertEqual(migrated.schemaVersion, 2)
-        XCTAssertEqual(migrated.revision, 1)
-        XCTAssertEqual(migrated.profiles.first?.secretName, "new.profile-a")
-        XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
-        XCTAssertEqual(try secrets.secret(named: "legacy.secret"), "secret-value")
-        XCTAssertEqual(try Data(contentsOf: snapshotURL), legacyData)
-        XCTAssertEqual(store.legacyStorageState(), .absent)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
-    }
-
-    func testLegacyMigrationRollbackRestoresMetadataBeforeRemovingNewCredential() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-migration-rollback-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let profile = ProviderProfile(
-            id: "profile-a",
-            displayName: "Legacy",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            secretName: "legacy.secret",
-            isDefault: true
-        )
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        )
-        try legacyData.write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: ["legacy.secret": "secret-value"])
-        _ = try store.migrateLegacyProfiles(
-            secretStore: secrets,
-            credentialReferenceGenerator: { "new.\($0)" }
-        )
-
-        let rollback = try store.rollbackLegacyMigration(
-            expectedCanonicalRevision: 1,
-            secretStore: secrets
-        )
-
-        XCTAssertEqual(
-            rollback,
-            ProviderProfileStorageRollbackResult(
-                credentialsRemoved: 1,
-                credentialCleanupFailures: 0
-            )
-        )
-        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
-        XCTAssertNil(try secrets.secret(named: "new.profile-a"))
-        XCTAssertEqual(try secrets.secret(named: "legacy.secret"), "secret-value")
-    }
-
-    func testLegacyMigrationRollbackKeepsRestoredMetadataWhenCredentialCleanupFails() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-migration-cleanup-failure-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let profile = ProviderProfile(
-            id: "profile-a",
-            displayName: "Legacy",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            secretName: "legacy.secret",
-            isDefault: true
-        )
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        )
-        try legacyData.write(to: legacyURL, options: [.atomic])
-        let secrets = DeleteFailingSecretStore(values: ["legacy.secret": "secret-value"])
-        _ = try store.migrateLegacyProfiles(
-            secretStore: secrets,
-            credentialReferenceGenerator: { "new.\($0)" }
-        )
-
-        let rollback = try store.rollbackLegacyMigration(
-            expectedCanonicalRevision: 1,
-            secretStore: secrets
-        )
-
-        XCTAssertEqual(
-            rollback,
-            ProviderProfileStorageRollbackResult(
-                credentialsRemoved: 0,
-                credentialCleanupFailures: 1
-            )
-        )
-        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-        XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
-    }
-
-    func testLegacyMigrationRollbackRejectsChangedCanonicalRevision() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-migration-stale-rollback-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
-        ).write(to: legacyURL, options: [.atomic])
-        _ = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-        _ = try store.transactProfiles(expectedRevision: 1) { $0 }
-
-        XCTAssertThrowsError(
-            try store.rollbackLegacyMigration(
-                expectedCanonicalRevision: 1,
-                secretStore: InMemorySecretStore()
-            )
-        ) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .revisionConflict(expected: 1, actual: 2)
-            )
-        }
-        XCTAssertEqual(try store.loadProfiles().revision, 2)
-        XCTAssertEqual(store.legacyStorageState(), .absent)
-    }
-
-    func testLegacyNumericV2WithoutRevisionStillMigrates() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-migrate-v2-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        try Data(#"{"schemaVersion":2,"profiles":[]}"#.utf8)
-            .write(to: legacyURL, options: [.atomic])
-
-        let result = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-
-        XCTAssertEqual(result.status, .migrated)
-        XCTAssertEqual(result.revision, 1)
-        XCTAssertEqual(try store.loadProfiles().revision, 1)
-    }
-
-    func testCanonicalProfilesDowngradePreservesCurrentProfilesForLegacyRuntime() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-downgrade-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let original = ProviderProfile(
-            id: "profile-a",
-            displayName: "Original",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model-a",
-            secretName: "legacy.secret",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [original])
-        ).write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: ["legacy.secret": "secret-value"])
-        _ = try store.migrateLegacyProfiles(
-            secretStore: secrets,
-            credentialReferenceGenerator: { "new.\($0)" }
-        )
-        _ = try store.transactProfiles(expectedRevision: 1) { current in
-            var updated = current
-            updated.profiles[0].displayName = "Current"
-            return updated
+        var executionCount = 0
+        let revision = try store.withSharedLock { file -> UInt64 in
+            executionCount += 1
+            // Simulate a concurrent writer lazily creating the lock file while body runs.
+            FileManager.default.createFile(atPath: store.lockFileURL.path, contents: nil)
+            return file.revision
         }
 
-        let result = try store.downgradeCanonicalProfilesForLegacyRuntime()
-
-        XCTAssertEqual(
-            result,
-            ProviderProfileStorageDowngradeResult(
-                status: .downgraded,
-                revision: 2,
-                profileCount: 1
-            )
-        )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-        let legacyData = try Data(contentsOf: legacyURL)
-        let legacyObject = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: legacyData) as? [String: Any]
-        )
-        XCTAssertEqual(legacyObject["schemaVersion"] as? Int, 1)
-        XCTAssertNil(legacyObject["revision"])
-        let decoded = try JSONDecoder().decode(PreV2ProviderProfilesFile.self, from: legacyData)
-        XCTAssertEqual(decoded.profiles.first?.displayName, "Current")
-        XCTAssertEqual(decoded.profiles.first?.secretName, "new.profile-a")
-        XCTAssertEqual(try secrets.secret(named: "new.profile-a"), "secret-value")
-    }
-
-    func testMigrationClearsMissingCredentialReference() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-missing-secret-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let profile = ProviderProfile(
-            id: "missing",
-            displayName: "Missing",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            secretName: "missing.secret",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        ).write(to: legacyURL, options: [.atomic])
-
-        let result = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
-
-        XCTAssertEqual(result.missingCredentials, 1)
-        XCTAssertEqual(result.credentialsRekeyed, 0)
-        XCTAssertNil(try store.loadProfiles().profiles.first?.secretName)
-    }
-
-    func testMigrationCompensatesCreatedCredentialsWhenReferenceGenerationFails() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-secret-compensation-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let profiles = ["a", "b"].map { id in
-            ProviderProfile(
-                id: id,
-                displayName: id,
-                kind: .openAIChat,
-                baseURL: URL(string: "https://example.com/v1")!,
-                model: "model",
-                secretName: "legacy.\(id)",
-                isDefault: id == "a"
-            )
-        }
-        let legacyData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: profiles)
-        )
-        try legacyData.write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: [
-            "legacy.a": "secret-a",
-            "legacy.b": "secret-b"
-        ])
-
-        XCTAssertThrowsError(
-            try store.migrateLegacyProfiles(
-                secretStore: secrets,
-                credentialReferenceGenerator: { _ in "new.duplicate" }
-            )
-        ) { error in
-            XCTAssertEqual(
-                error as? ProviderProfileStoreError,
-                .invalidMigrationCredentialReference
-            )
-        }
-        XCTAssertNil(try secrets.secret(named: "new.duplicate"))
-        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyData)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-    }
-
-    func testMigrationRejectsOccupiedCredentialDestinationWithoutChangingIt() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-secret-collision-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let profile = ProviderProfile(
-            id: "a",
-            displayName: "A",
-            kind: .openAIChat,
-            baseURL: URL(string: "https://example.com/v1")!,
-            model: "model",
-            secretName: "legacy.a",
-            isDefault: true
-        )
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [profile])
-        ).write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: [
-            "legacy.a": "legacy-value",
-            "new.a": "existing-value"
-        ])
-
-        XCTAssertThrowsError(
-            try store.migrateLegacyProfiles(
-                secretStore: secrets,
-                credentialReferenceGenerator: { "new.\($0)" }
-            )
-        ) { error in
-            XCTAssertEqual(error as? ProviderProfileStoreError, .invalidMigrationCredentialReference)
-        }
-        XCTAssertEqual(try secrets.secret(named: "new.a"), "existing-value")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
-    }
-
-    func testFailedMigrationRefreshesLegacySnapshotBeforeSuccessfulRetry() throws {
-        let applicationSupport = FileManager.default.temporaryDirectory
-            .appendingPathComponent("provider-profile-snapshot-retry-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: applicationSupport) }
-        let store = try FileProviderProfileStore.defaultStore(
-            applicationSupportDirectory: applicationSupport
-        )
-        let legacyURL = try XCTUnwrap(store.legacyFileURL)
-        let snapshotURL = try XCTUnwrap(store.legacySnapshotURL)
-        let firstProfiles = ["a", "b"].map { id in
-            ProviderProfile(
-                id: id,
-                displayName: id,
-                kind: .openAIChat,
-                baseURL: URL(string: "https://example.com/v1")!,
-                model: "model",
-                secretName: "legacy.\(id)",
-                isDefault: id == "a"
-            )
-        }
-        try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: firstProfiles)
-        ).write(to: legacyURL, options: [.atomic])
-        let secrets = InMemorySecretStore(values: [
-            "legacy.a": "secret-a",
-            "legacy.b": "secret-b",
-            "legacy.c": "secret-c"
-        ])
-        XCTAssertThrowsError(
-            try store.migrateLegacyProfiles(
-                secretStore: secrets,
-                credentialReferenceGenerator: { _ in "duplicate" }
-            )
-        )
-
-        let replacement = ProviderProfile(
-            id: "c",
-            displayName: "Replacement",
-            kind: .openAIResponses,
-            baseURL: URL(string: "https://replacement.example.com/v1")!,
-            model: "replacement",
-            secretName: "legacy.c",
-            isDefault: true
-        )
-        let replacementData = try JSONEncoder().encode(
-            PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [replacement])
-        )
-        try replacementData.write(to: legacyURL, options: [.atomic])
-
-        _ = try store.migrateLegacyProfiles(
-            secretStore: secrets,
-            credentialReferenceGenerator: { "new.\($0)" }
-        )
-
-        XCTAssertEqual(try Data(contentsOf: snapshotURL), replacementData)
-        XCTAssertEqual(try store.loadProfiles().profiles.first?.id, "c")
+        XCTAssertEqual(revision, 0)
+        XCTAssertEqual(executionCount, 1, "withSharedLock must execute body exactly once even if the lock file appears mid-call")
     }
 
     func testBackupCorruptFileAndResetMovesCorruptFileToRestrictedBackupAndWritesDefaults() throws {
@@ -1224,7 +840,7 @@ final class ProviderProfileTests: XCTestCase {
     }
 
     func testRuntimeLoaderBuildsDefaultProviderWithResolvedSecret() throws {
-        let defaultProfile = ProviderProfileDefaults.openAICompatible(
+        let defaultProfile = makeOpenAICompatibleProfile(
             baseURL: URL(string: "https://api.example.com/v1")!,
             model: "example-model",
             secretName: "secret-name"
@@ -1513,7 +1129,7 @@ final class ProviderProfileTests: XCTestCase {
     }
 
     func testRuntimeLoaderReturnsNilWhenStoreSecretOrFactoryFails() throws {
-        let profile = ProviderProfileDefaults.openAICompatible(secretName: "secret-name")
+        let profile = makeOpenAICompatibleProfile(secretName: "secret-name")
 
         let storeFailure = ProviderRuntimeLoader(
             profileStore: StubProfileStore(result: .failure(ProviderError.invalidResponse("bad file"))),
@@ -1533,7 +1149,7 @@ final class ProviderProfileTests: XCTestCase {
             profileStore: StubProfileStore(result: .success(ProviderProfilesFile(profiles: [profile]))),
             secretStore: DictionarySecretStore(values: ["secret-name": "secret"]),
             providerBuilder: { _ in
-                throw ProviderError.unsupportedKind(.openAIChat)
+                throw ProviderError.invalidResponse("factory failed")
             }
         )
         XCTAssertNil(factoryFailure.loadDefaultProvider())
@@ -1663,7 +1279,7 @@ final class ProviderProfileTests: XCTestCase {
             profileStore: StubProfileStore(result: .success(ProviderProfilesFile())),
             secretStore: DictionarySecretStore(values: [:]),
             providerBuilder: { _ in
-                throw ProviderError.unsupportedKind(.openAIChat)
+                throw ProviderError.invalidResponse("factory failed")
             }
         )
 
@@ -1728,7 +1344,7 @@ final class ProviderProfileTests: XCTestCase {
 
         let saved = ProviderProfilesFile(
             revision: 3,
-            profiles: [ProviderProfileDefaults.openAICompatible()]
+            profiles: [makeOpenAICompatibleProfile()]
         )
         try JSONEncoder().encode(saved).write(to: fileURL, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
@@ -1752,7 +1368,7 @@ final class ProviderProfileTests: XCTestCase {
             PreV2ProviderProfilesFile(schemaVersion: 1, profiles: [])
         ).write(to: legacyURL, options: [.atomic])
 
-        _ = try store.migrateLegacyProfiles(secretStore: InMemorySecretStore())
+        _ = try store.transactProfiles(expectedRevision: 0) { $0 }
 
         for url in [store.fileURL, snapshotURL] {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -1809,7 +1425,7 @@ final class ProviderProfileTests: XCTestCase {
     }
 
     func testProfileResolverTrimsSecretAndValidatesFinitePositiveTimeout() throws {
-        let profile = ProviderProfileDefaults.openAICompatible(secretName: "trim.key")
+        let profile = makeOpenAICompatibleProfile(secretName: "trim.key")
         let trimmedResolver = ProviderProfileResolver(
             secretStore: DictionarySecretStore(values: ["trim.key": "  sk-trimmed \n"])
         )
@@ -1871,6 +1487,34 @@ final class ProviderProfileTests: XCTestCase {
         try store.deleteSecret(named: "never.existed")
         try store.deleteSecret(named: "api.key")
         XCTAssertNil(try store.secret(named: "api.key"))
+    }
+
+    func testKeychainSecretStoreRecoversFromStaleACLOnAuthFailedAndInteractionNotAllowed() throws {
+        for staleStatus in [errSecAuthFailed, errSecInteractionNotAllowed] {
+            let backend = MockKeychainBackend()
+            backend.rawItems["stale.key"] = Data("old-secret".utf8)
+            backend.updateErrorStatusOnce = staleStatus
+            let store = KeychainSecretStore(service: "KnowTypeTest", backend: backend)
+
+            try store.setSecret("refreshed-secret", named: "stale.key")
+
+            XCTAssertEqual(backend.updateCalls, 1)
+            XCTAssertEqual(backend.deleteCalls, 1)
+            XCTAssertEqual(backend.addCalls, 1)
+            XCTAssertEqual(try store.secret(named: "stale.key"), "refreshed-secret")
+        }
+
+        // If SecItemDelete itself fails during stale-ACL recovery, the error propagates without adding.
+        let failingDeleteBackend = MockKeychainBackend()
+        failingDeleteBackend.rawItems["locked.key"] = Data("old-secret".utf8)
+        failingDeleteBackend.updateErrorStatusOnce = errSecAuthFailed
+        failingDeleteBackend.deleteErrorStatus = errSecInteractionNotAllowed
+        let failingStore = KeychainSecretStore(service: "KnowTypeTest", backend: failingDeleteBackend)
+
+        XCTAssertThrowsError(try failingStore.setSecret("new-secret", named: "locked.key")) { error in
+            XCTAssertEqual(error as? KeychainError, .osStatus(errSecInteractionNotAllowed))
+        }
+        XCTAssertEqual(failingDeleteBackend.addCalls, 0)
     }
     #endif
 
@@ -1950,8 +1594,11 @@ private final class MockKeychainBackend: KeychainBackend, @unchecked Sendable {
     private let lock = NSLock()
     var rawItems: [String: Data] = [:]
     var simulateDuplicateOnFirstAdd = false
+    var updateErrorStatusOnce: OSStatus?
+    var deleteErrorStatus: OSStatus?
     var updateCalls = 0
     var addCalls = 0
+    var deleteCalls = 0
 
     func copyMatching(_ query: CFDictionary, result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
         lock.lock()
@@ -1969,6 +1616,10 @@ private final class MockKeychainBackend: KeychainBackend, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         updateCalls += 1
+        if let injected = updateErrorStatusOnce {
+            updateErrorStatusOnce = nil
+            return injected
+        }
         let dict = query as NSDictionary
         let attrs = attributesToUpdate as NSDictionary
         guard let account = dict[kSecAttrAccount as String] as? String,
@@ -2006,6 +1657,10 @@ private final class MockKeychainBackend: KeychainBackend, @unchecked Sendable {
     func delete(_ query: CFDictionary) -> OSStatus {
         lock.lock()
         defer { lock.unlock() }
+        deleteCalls += 1
+        if let injected = deleteErrorStatus {
+            return injected
+        }
         let dict = query as NSDictionary
         guard let account = dict[kSecAttrAccount as String] as? String else {
             return errSecParam

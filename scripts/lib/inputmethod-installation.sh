@@ -46,7 +46,7 @@ knowtype_backup_id_timestamp() {
 }
 
 knowtype_resolve_inputsource_tool() {
-  local tool_path="${KNOWTYPE_PROVIDER_PROFILE_TOOL:-${KNOWTYPE_INPUTSOURCE_TOOL:-}}"
+  local tool_path="${KNOWTYPE_INPUTSOURCE_TOOL:-}"
   if [[ -n "$tool_path" ]]; then
     [[ -x "$tool_path" ]] || return 1
     printf '%s\n' "$tool_path"
@@ -72,68 +72,6 @@ knowtype_json_scalar_field() {
       /usr/bin/plutil -extract "$key" raw -o - "$json_path" 2>/dev/null
       ;;
     *)
-      return 1
-      ;;
-  esac
-}
-
-knowtype_legacy_provider_storage_is_compatible() {
-  local legacy_path="${1:-$(knowtype_app_support_dir)/providers.json}"
-  if [[ -L "$legacy_path" && ! -e "$legacy_path" ]]; then
-    return 1
-  fi
-  if [[ ! -e "$legacy_path" ]]; then
-    return 0
-  fi
-  local tool_path=""
-  tool_path="$(knowtype_resolve_inputsource_tool 2>/dev/null)" || return 1
-  "$tool_path" check-legacy-provider-storage --path "$legacy_path"
-}
-
-knowtype_provider_storage_is_pre_v2_compatible() {
-  local support_dir="${1:-$(knowtype_app_support_dir)}"
-  local canonical_path="$support_dir/providers.v2.json"
-  local snapshot_path="$support_dir/providers.legacy.json"
-  local conflict_path=""
-
-  if [[ -e "$canonical_path" || -L "$canonical_path" ||
-        -e "$snapshot_path" || -L "$snapshot_path" ]]; then
-    return 1
-  fi
-  if [[ -d "$support_dir" ]]; then
-    conflict_path="$(find "$support_dir" -maxdepth 1 \
-      \( -type f -o -type l \) \
-      -name 'providers.legacy-conflict.*.json' -print -quit 2>/dev/null || true)"
-    [[ -z "$conflict_path" ]] || return 1
-  fi
-  knowtype_legacy_provider_storage_is_compatible "$support_dir/providers.json"
-}
-
-knowtype_migrate_provider_storage_for_bundle() {
-  local bundle_path="$1"
-  local tool_path="${2:-${KNOWTYPE_PROVIDER_PROFILE_TOOL:-${KNOWTYPE_INPUTSOURCE_TOOL:-}}}"
-  local output=""
-  local status=""
-
-  if [[ -z "$tool_path" ]]; then
-    tool_path="$(knowtype_resolve_inputsource_tool)" || true
-  fi
-  if [[ ! -x "$tool_path" ]]; then
-    echo "error: provider profile helper is unavailable for generation-2 migration: $bundle_path" >&2
-    return 1
-  fi
-  if ! output="$("$tool_path" migrate-provider-profiles 2>&1)"; then
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    return 1
-  fi
-  [[ -n "$output" ]] && printf '%s\n' "$output"
-  status="$(printf '%s\n' "$output" | awk -F= '/^provider\.migration\.status=/{print $2; exit}')"
-  case "$status" in
-    migrated|already_current|no_legacy_configuration|unmanaged)
-      return 0
-      ;;
-    *)
-      echo "error: provider profile migration returned an unknown status" >&2
       return 1
       ;;
   esac

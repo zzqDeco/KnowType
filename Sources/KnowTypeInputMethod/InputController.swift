@@ -384,9 +384,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
     }
 
     private static var knowTypeSupportURL: URL {
-        libraryURL
-            .appendingPathComponent("Application Support", isDirectory: true)
-            .appendingPathComponent("KnowType", isDirectory: true)
+        KnowTypeApplicationSupport.directoryURL()
     }
 
     private static var knowTypeLogsURL: URL {

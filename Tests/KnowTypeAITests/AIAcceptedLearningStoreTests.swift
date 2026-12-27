@@ -448,6 +448,12 @@ final class AIAcceptedLearningStoreTests: XCTestCase {
         XCTAssertEqual(rebuilt.summary.acceptedCount, 1)
         XCTAssertGreaterThan(rebuilt.summary.termCount, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: mirrorURL.path))
+        // rebuild() clears stale derived lexical profile caches so subsequent typing regenerates them cleanly.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalJSONURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lexicalMarkdownURL.path))
+        XCTAssertFalse(rebuilt.lexicalProfile.jsonExists)
+        XCTAssertFalse(rebuilt.lexicalProfile.markdownExists)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: envURL.path))
 
         XCTAssertThrowsError(try maintenance.clear(confirm: false)) { error in
             XCTAssertEqual(error as? AIAcceptedLearningMaintenance.Error, .clearRequiresConfirmation)

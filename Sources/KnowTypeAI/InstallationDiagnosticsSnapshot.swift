@@ -134,6 +134,8 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     public var warnings: [String]
     public var failures: [String]
 
+    private static let maximumMetadataFileByteCount = 256 * 1_024
+
     public static func collect(
         fileManager: FileManager = .default,
         homeDirectoryURL: URL? = nil,
@@ -144,8 +146,15 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         rimeUserDataURL: URL? = nil
     ) -> InstallationDiagnosticsSnapshot {
         let homeURL = homeDirectoryURL ?? fileManager.homeDirectoryForCurrentUser
-        let supportURL = applicationSupportURL ?? homeURL
-            .appendingPathComponent("Library/Application Support/KnowType", isDirectory: true)
+        let supportURL: URL
+        if let applicationSupportURL {
+            supportURL = applicationSupportURL
+        } else if let homeDirectoryURL {
+            supportURL = homeDirectoryURL
+                .appendingPathComponent("Library/Application Support/KnowType", isDirectory: true)
+        } else {
+            supportURL = KnowTypeApplicationSupport.directoryURL(fileManager: fileManager, create: false)
+        }
         let bundleURL = inputMethodBundleURL ?? homeURL
             .appendingPathComponent("Library/Input Methods/KnowType.app", isDirectory: true)
         let resolvedInstallStateURL = installStateURL ?? supportURL
@@ -160,22 +169,14 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
         let providerProfiles = collectProviderProfiles(supportURL: supportURL, fileManager: fileManager)
         let backups = collectBackups(rootURL: resolvedBackupRootURL, fileManager: fileManager)
 
-        let aiDirectoryURL = supportURL.appendingPathComponent("AI", isDirectory: true)
-        let dotKnowTypeURL = homeURL.appendingPathComponent(".knowtype", isDirectory: true)
-        let lexicalJSONURL = aiDirectoryURL.appendingPathComponent("lexical-profile.json", isDirectory: false)
-        let envURL = dotKnowTypeURL.appendingPathComponent("ENV.md", isDirectory: false)
-        let correctionURL = dotKnowTypeURL.appendingPathComponent("CORRECTION.md", isDirectory: false)
-        let lexicalMarkdownURL = dotKnowTypeURL.appendingPathComponent("LEXICAL_PROFILE.md", isDirectory: false)
+        let aiDirectory = AIUserDirectory.forApplicationSupportDirectory(supportURL)
+        let lexicalJSONURL = aiDirectory.rootURL.appendingPathComponent("lexical-profile.json", isDirectory: false)
+        let envURL = aiDirectory.environmentURL
+        let correctionURL = aiDirectory.correctionInstructionURL
+        let lexicalMarkdownURL = aiDirectory.lexicalProfileURL
 
         let acceptedLearning = AIAcceptedLearningMaintenance(
-            historyURL: aiDirectoryURL.appendingPathComponent("accepted-ai-learning.jsonl", isDirectory: false),
-            summaryURL: aiDirectoryURL.appendingPathComponent("accepted-ai-summary.json", isDirectory: false),
-            mirrorURL: dotKnowTypeURL.appendingPathComponent("ACCEPTED_AI_LEARNING.md", isDirectory: false),
-            feedbackHistoryURL: aiDirectoryURL.appendingPathComponent("accepted-ai-feedback.jsonl", isDirectory: false),
-            feedbackSummaryURL: aiDirectoryURL.appendingPathComponent("accepted-ai-feedback-summary.json", isDirectory: false),
-            feedbackMirrorURL: dotKnowTypeURL.appendingPathComponent("ACCEPTED_AI_FEEDBACK.md", isDirectory: false),
-            lexicalJSONURL: lexicalJSONURL,
-            lexicalMarkdownURL: lexicalMarkdownURL,
+            applicationSupportDirectory: supportURL,
             fileManager: fileManager
         ).status()
 
@@ -324,7 +325,7 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
 
         if isRegularFile(at: infoURL, fileManager: fileManager) {
             do {
-                let data = try Data(contentsOf: infoURL)
+                let data = try readBoundedData(at: infoURL, limit: maximumMetadataFileByteCount)
                 let object = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
                 if let plist = object as? [String: Any] {
                     version = plist["CFBundleShortVersionString"] as? String
@@ -351,7 +352,7 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     }
 
     private static func loadInstallState(at url: URL) -> InstallStateRecord? {
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? readBoundedData(at: url, limit: maximumMetadataFileByteCount),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -378,7 +379,7 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
 
         let legacyExists = entryKind(at: legacyURL, fileManager: fileManager) == .regularFile
         let legacyObject: [String: Any]? = legacyExists
-            ? (try? Data(contentsOf: legacyURL)).flatMap {
+            ? (try? readBoundedData(at: legacyURL, limit: maximumMetadataFileByteCount)).flatMap {
                 try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
             }
             : nil
@@ -413,7 +414,7 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     }
 
     private static func loadDefaultProviderSummary(at url: URL) -> DefaultProviderSummary? {
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? readBoundedData(at: url, limit: maximumMetadataFileByteCount),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let profiles = object["profiles"] as? [Any] else {
             return nil
@@ -453,7 +454,7 @@ public struct InstallationDiagnosticsSnapshot: Codable, Equatable, Sendable {
             }
             let manifestURL = dir.appendingPathComponent("manifest.json", isDirectory: false)
             guard entryKind(at: manifestURL, fileManager: fileManager) == .regularFile,
-                  let data = try? Data(contentsOf: manifestURL),
+                  let data = try? readBoundedData(at: manifestURL, limit: maximumMetadataFileByteCount),
                   let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   manifest["backupID"] as? String == dir.lastPathComponent else {
                 continue

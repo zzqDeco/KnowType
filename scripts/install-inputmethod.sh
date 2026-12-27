@@ -24,11 +24,6 @@ QUIESCE_HOST_STOP_STATUS="not-run"
 QUIESCE_MENU_AGENTS_RESTARTED="no"
 QUIESCE_STARTED=0
 STALE_LAUNCHSERVICES_CLEANUP_COUNT="0"
-PROVIDER_MIGRATION_STATUS="not-run"
-PROVIDER_MIGRATION_REVISION=""
-PROVIDER_MIGRATION_ATTEMPTED=0
-SOURCE_PROVIDER_STORAGE_GENERATION=""
-PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE=0
 
 usage() {
   cat <<'EOF'
@@ -197,143 +192,6 @@ cleanup_source_temp() {
   fi
 }
 
-provider_storage_generation_for_bundle() {
-  local bundle_path="$1"
-  knowtype_plist_value \
-    "KnowTypeProviderProfileStorageGeneration" \
-    "$bundle_path/Contents/Info.plist"
-}
-
-run_provider_storage_downgrade() {
-  local provider_tool="$1"
-  local output=""
-  local status=""
-  if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    echo "error: provider storage downgrade failed; refusing to install a pre-v2 input method" >&2
-    return 1
-  fi
-  [[ -n "$output" ]] && printf '%s\n' "$output"
-  status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
-  case "$status" in
-    downgraded)
-      PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE=1
-      PROVIDER_MIGRATION_STATUS="skipped-pre-v2-downgraded"
-      return 0
-      ;;
-    already_legacy|unmanaged)
-      PROVIDER_MIGRATION_STATUS="skipped-pre-v2-$status"
-      return 0
-      ;;
-    *)
-      echo "error: provider storage downgrade returned an unknown status" >&2
-      return 1
-      ;;
-  esac
-}
-
-prepare_provider_storage_for_source_bundle() {
-  if [[ "$SOURCE_PROVIDER_STORAGE_GENERATION" =~ ^[0-9]+$ ]] &&
-     (( SOURCE_PROVIDER_STORAGE_GENERATION >= 2 )); then
-    return 0
-  fi
-
-  local current_generation=""
-  current_generation="$(provider_storage_generation_for_bundle "$TARGET_PATH" || true)"
-  if [[ "$current_generation" =~ ^[0-9]+$ ]] && (( current_generation >= 2 )); then
-    if ! ensure_inputsource_tool; then
-      echo "error: provider profile helper is unavailable for provider storage downgrade" >&2
-      return 1
-    fi
-    run_provider_storage_downgrade "$INPUTSOURCE_TOOL"
-    return $?
-  fi
-
-  if knowtype_provider_storage_is_pre_v2_compatible; then
-    PROVIDER_MIGRATION_STATUS="skipped-pre-v2-compatible"
-    return 0
-  fi
-
-  if ensure_inputsource_tool; then
-    run_provider_storage_downgrade "$INPUTSOURCE_TOOL"
-    return $?
-  fi
-
-  echo "error: provider storage is not compatible with the pre-v2 source bundle and no helper is available to downgrade it" >&2
-  return 1
-}
-
-rollback_provider_storage_after_failed_install() {
-  local restored_bundle_path="${2:-$BACKUP_DIR/KnowType.app}"
-  local provider_tool=""
-  if (( PROVIDER_MIGRATION_ATTEMPTED != 1 )); then
-    return 0
-  fi
-  if ensure_inputsource_tool; then
-    provider_tool="$INPUTSOURCE_TOOL"
-  fi
-  local restored_generation=""
-  restored_generation="$(provider_storage_generation_for_bundle "$restored_bundle_path" || true)"
-  if [[ "$restored_generation" =~ ^[0-9]+$ ]] && (( restored_generation >= 2 )); then
-    return 0
-  fi
-  local output=""
-  if [[ "$PROVIDER_MIGRATION_STATUS" == "migrated" ]]; then
-    if [[ ! -x "$provider_tool" ]]; then
-      echo "error: cannot roll back provider migration because the provider helper is unavailable" >&2
-      return 1
-    fi
-    if [[ ! "$PROVIDER_MIGRATION_REVISION" =~ ^[0-9]+$ ]]; then
-      echo "error: provider migration rollback is missing its expected canonical revision" >&2
-      return 1
-    fi
-    if ! output="$("$provider_tool" rollback-provider-profile-migration --expected-revision "$PROVIDER_MIGRATION_REVISION" 2>&1)"; then
-      [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-      echo "error: provider migration rollback failed; keeping the new app instead of restoring an incompatible old binary" >&2
-      return 1
-    fi
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    return 0
-  fi
-
-  if [[ ! -x "$provider_tool" ]]; then
-    echo "error: cannot verify provider storage compatibility because the provider helper is unavailable" >&2
-    return 1
-  fi
-  if ! output="$("$provider_tool" downgrade-provider-profiles 2>&1)"; then
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    echo "error: provider storage compatibility check failed; keeping the new app instead of restoring an incompatible old binary" >&2
-    return 1
-  fi
-  [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-  local status=""
-  status="$(printf '%s\n' "$output" | awk -F= '/^provider\.storage\.downgrade\.status=/{print $2; exit}')"
-  case "$status" in
-    downgraded|already_legacy|unmanaged)
-      return 0
-      ;;
-    *)
-      echo "error: provider storage compatibility check returned an unknown status; keeping the new app" >&2
-      return 1
-      ;;
-  esac
-}
-
-reapply_provider_migration_best_effort() {
-  local bundle_path="$1"
-  local provider_tool=""
-  local generation=""
-  generation="$(provider_storage_generation_for_bundle "$bundle_path" || true)"
-  if ensure_inputsource_tool; then
-    provider_tool="$INPUTSOURCE_TOOL"
-  fi
-  if [[ -x "$provider_tool" && "$generation" =~ ^[0-9]+$ ]] && (( generation >= 2 )); then
-    if ! "$provider_tool" migrate-provider-profiles >/dev/null 2>&1; then
-      echo "warning: could not reapply provider migration after artifact rollback was abandoned; rerun the installer" >&2
-    fi
-  fi
-}
-
 restore_existing_input_source_after_failed_quiesce() {
   if (( QUIESCE_STARTED != 1 || INSTALL_SUCCEEDED == 1 || DRY_RUN == 1 || TARGET_REPLACED == 1 )); then
     return 0
@@ -380,27 +238,22 @@ rollback_failed_install() {
           if [[ -n "$app_stage" ]] && cp -R "$backup_materialized_dir/KnowType.app" "$app_stage/KnowType.app"; then
             if [[ ! -e "$TARGET_PATH" && ! -L "$TARGET_PATH" ]] ||
                knowtype_is_safe_local_inputmethod_bundle_path "$TARGET_PATH"; then
-              local new_executable="$TARGET_PATH/Contents/MacOS/KnowTypeInputMethodApp"
-              if rollback_provider_storage_after_failed_install "$new_executable" "$backup_materialized_dir/KnowType.app"; then
-                local staged_current_ok=1
-                if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]]; then
-                  current_stage="$(mktemp -d "$TARGET_DIR/.KnowType.failed-install.current.XXXXXX")" || current_stage=""
-                  if [[ -z "$current_stage" ]] || ! mv "$TARGET_PATH" "$current_stage/KnowType.app"; then
-                    staged_current_ok=0
-                    reapply_provider_migration_best_effort "$TARGET_PATH"
-                  fi
+              local staged_current_ok=1
+              if [[ -e "$TARGET_PATH" || -L "$TARGET_PATH" ]]; then
+                current_stage="$(mktemp -d "$TARGET_DIR/.KnowType.failed-install.current.XXXXXX")" || current_stage=""
+                if [[ -z "$current_stage" ]] || ! mv "$TARGET_PATH" "$current_stage/KnowType.app"; then
+                  staged_current_ok=0
                 fi
-                if (( staged_current_ok == 1 )); then
-                  if mv "$app_stage/KnowType.app" "$TARGET_PATH"; then
-                    restored_app=1
-                  else
-                    if [[ -n "$current_stage" && -d "$current_stage/KnowType.app" && ! -e "$TARGET_PATH" && ! -L "$TARGET_PATH" ]]; then
-                      if ! mv "$current_stage/KnowType.app" "$TARGET_PATH" 2>/dev/null; then
-                        echo "error: failed to restore previous KnowType.app during rollback; preserved at: $current_stage/KnowType.app" >&2
-                        current_stage=""
-                      fi
+              fi
+              if (( staged_current_ok == 1 )); then
+                if mv "$app_stage/KnowType.app" "$TARGET_PATH"; then
+                  restored_app=1
+                else
+                  if [[ -n "$current_stage" && -d "$current_stage/KnowType.app" && ! -e "$TARGET_PATH" && ! -L "$TARGET_PATH" ]]; then
+                    if ! mv "$current_stage/KnowType.app" "$TARGET_PATH" 2>/dev/null; then
+                      echo "error: failed to restore previous KnowType.app during rollback; preserved at: $current_stage/KnowType.app" >&2
+                      current_stage=""
                     fi
-                    reapply_provider_migration_best_effort "$TARGET_PATH"
                   fi
                 fi
               fi
@@ -413,9 +266,6 @@ rollback_failed_install() {
       fi
       if (( restored_app == 1 )); then
         TARGET_REPLACED=0
-        if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
-          reapply_provider_migration_best_effort "$TARGET_PATH"
-        fi
         knowtype_register_launchservices_path "$TARGET_PATH" 0
         restore_existing_input_source_after_failed_quiesce
       fi
@@ -425,9 +275,6 @@ rollback_failed_install() {
     return 0
   fi
 
-  if (( PROVIDER_STORAGE_PREPARED_FOR_PRE_V2_SOURCE == 1 )); then
-    reapply_provider_migration_best_effort "$TARGET_PATH"
-  fi
   restore_existing_input_source_after_failed_quiesce
 }
 
@@ -517,34 +364,6 @@ quiesce_before_replace() {
   restart_text_input_agents_for_quiesce
   stop_input_method_host_after_quiesce
   require_input_method_host_stopped
-}
-
-migrate_provider_profiles() {
-  local provider_tool=""
-  local output=""
-  local installed_generation=""
-  installed_generation="$(provider_storage_generation_for_bundle "$TARGET_PATH" || true)"
-  if [[ ! "$installed_generation" =~ ^[0-9]+$ ]] || (( installed_generation < 2 )); then
-    if [[ "$PROVIDER_MIGRATION_STATUS" == "not-run" ]]; then
-      PROVIDER_MIGRATION_STATUS="skipped-pre-v2-compatible"
-    fi
-    return 0
-  fi
-  if ! ensure_inputsource_tool; then
-    echo "error: provider profile helper is unavailable for migration" >&2
-    return 1
-  fi
-  provider_tool="$INPUTSOURCE_TOOL"
-  PROVIDER_MIGRATION_ATTEMPTED=1
-  if ! output="$("$provider_tool" migrate-provider-profiles 2>&1)"; then
-    [[ -n "$output" ]] && printf '%s\n' "$output" >&2
-    echo "error: provider profile migration failed; refusing to register the new input method" >&2
-    return 1
-  fi
-  [[ -n "$output" ]] && printf '%s\n' "$output"
-  PROVIDER_MIGRATION_STATUS="$(printf '%s\n' "$output" | awk -F= '/^provider\.migration\.status=/{print $2; exit}')"
-  PROVIDER_MIGRATION_STATUS="${PROVIDER_MIGRATION_STATUS:-unknown}"
-  PROVIDER_MIGRATION_REVISION="$(printf '%s\n' "$output" | awk -F= '/^provider\.migration\.revision=/{print $2; exit}')"
 }
 
 purge_legacy_best_effort() {
@@ -817,13 +636,10 @@ prepare_source_artifacts() {
     exit 1
   }
   knowtype_validate_inputmethod_bundle_for_install "$SOURCE_BUNDLE_PATH" "$VERIFY_ENABLED"
-  SOURCE_PROVIDER_STORAGE_GENERATION="$(provider_storage_generation_for_bundle "$SOURCE_BUNDLE_PATH" || true)"
 }
 
 if (( DRY_RUN == 1 )); then
-  if [[ "$SOURCE_MODE" == "build" ]]; then
-    SOURCE_PROVIDER_STORAGE_GENERATION="$(knowtype_plist_value "KnowTypeProviderProfileStorageGeneration" "$ROOT_DIR/Resources/InputMethod/Info.plist")"
-  else
+  if [[ "$SOURCE_MODE" != "build" ]]; then
     prepare_source_artifacts
   fi
   echo "KnowType input-method install dry run"
@@ -885,12 +701,6 @@ if (( DRY_RUN == 1 )); then
   echo
   echo "Text Input Source preference rows would be repaired and menu agents would be restarted."
   echo "Only the canonical installed app would be registered with LaunchServices: $TARGET_PATH"
-  if [[ "$SOURCE_PROVIDER_STORAGE_GENERATION" =~ ^[0-9]+$ ]] &&
-     (( SOURCE_PROVIDER_STORAGE_GENERATION >= 2 )); then
-    echo "The installed app would migrate provider profiles to providers.v2.json before LaunchServices/TIS registration."
-  else
-    echo "The source app is pre-v2; current provider metadata would be downgraded or verified compatible before replacement, and the old migration CLI would not be invoked."
-  fi
   echo "Menu acceptance would still require the real macOS input menu to show the K icon and 知键 entry."
   exit 0
 fi
@@ -910,8 +720,6 @@ if (( BACKUP_ENABLED == 1 )); then
   BACKUP_DIR="$KNOWTYPE_CREATED_BACKUP_DIR"
 fi
 
-prepare_provider_storage_for_source_bundle
-
 knowtype_replace_local_inputmethod_bundle_atomically "$SOURCE_BUNDLE_PATH" "$TARGET_PATH" "$VERIFY_ENABLED"
 TARGET_REPLACED=1
 knowtype_cleanup_local_duplicate_bundles_except "$TARGET_PATH" 0
@@ -924,8 +732,6 @@ knowtype_remove_stale_preferencepane_if_safe "$PREFPANE_TARGET_PATH" 0
 if command -v xattr >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$TARGET_PATH" 2>/dev/null || true
 fi
-
-migrate_provider_profiles
 
 launchservices_cleanup_output="$(knowtype_unregister_launchservices_records_except "$TARGET_PATH" 0)"
 if [[ -n "$launchservices_cleanup_output" ]]; then
@@ -987,8 +793,6 @@ printf '  %-18s %s\n' "Backup:" "${BACKUP_ID:-<none>}"
 printf '  %-18s %s\n' "Postflight:" "$postflight_result"
 printf '  %-18s disable=%s disabledCount=%s hostStop=%s menuAgentsRestarted=%s\n' \
   "Quiesce:" "$QUIESCE_DISABLE_STATUS" "$QUIESCE_DISABLED_COUNT" "$QUIESCE_HOST_STOP_STATUS" "$QUIESCE_MENU_AGENTS_RESTARTED"
-printf '  %-18s migration=%s\n' \
-  "Provider profiles:" "$PROVIDER_MIGRATION_STATUS"
 printf '  %-18s %s\n' "Stale LS cleanup:" "$STALE_LAUNCHSERVICES_CLEANUP_COUNT"
 
 echo "KnowType settings are available from the input-method menu: KnowType 设置..."

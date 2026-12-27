@@ -85,7 +85,54 @@ private struct TypingEventInventoryCacheEntry: Sendable {
     var inventory: TypingEventInventory
 }
 
-private nonisolated(unsafe) var typingEventInventoryCache: [String: TypingEventInventoryCacheEntry] = [:]
+private final class TypingEventInventoryCache: @unchecked Sendable {
+    static let maximumEntryCount = 16
+
+    private let lock = NSLock()
+    private var entries: [String: TypingEventInventoryCacheEntry] = [:]
+    private var accessOrder: [String] = []
+
+    func inventory(forKey key: String, matching stamp: FileStatStamp) -> TypingEventInventory? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[key], entry.stamp == stamp else {
+            return nil
+        }
+        touch(key)
+        return entry.inventory
+    }
+
+    func store(_ inventory: TypingEventInventory, stamp: FileStatStamp, forKey key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries[key] = TypingEventInventoryCacheEntry(stamp: stamp, inventory: inventory)
+        touch(key)
+        while entries.count > Self.maximumEntryCount, let oldestKey = accessOrder.first {
+            accessOrder.removeFirst()
+            entries.removeValue(forKey: oldestKey)
+        }
+    }
+
+    func remove(forKey key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeValue(forKey: key)
+        accessOrder.removeAll { $0 == key }
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+
+    private func touch(_ key: String) {
+        accessOrder.removeAll { $0 == key }
+        accessOrder.append(key)
+    }
+}
+
+private let typingEventInventoryCache = TypingEventInventoryCache()
 
 public final class TypingEventStore: @unchecked Sendable {
     private let eventsFileURL: URL
@@ -294,10 +341,14 @@ public final class TypingEventStore: @unchecked Sendable {
 
     static func resetInventoryCacheForTesting(eventsDirectoryURL: URL) {
         let eventsFileURL = eventsDirectoryURL.appendingPathComponent("typing-events.jsonl")
-        typingEventFileLock.withLock {
-            _ = typingEventInventoryCache.removeValue(forKey: normalizedPath(for: eventsFileURL))
-        }
+        typingEventInventoryCache.remove(forKey: normalizedPath(for: eventsFileURL))
     }
+
+    static var inventoryCacheCountForTesting: Int {
+        typingEventInventoryCache.count
+    }
+
+    static let maximumInventoryCacheEntryCount = TypingEventInventoryCache.maximumEntryCount
 
     static func isProtectedOnlyEvent(_ event: AITypingEvent) -> Bool {
         guard event.candidateSource == "protected" else {
@@ -339,14 +390,14 @@ public final class TypingEventStore: @unchecked Sendable {
     private func inventorySynchronously() throws -> TypingEventInventory {
         let key = Self.normalizedPath(for: eventsFileURL)
         guard let stamp = fileStatStamp(at: eventsFileURL) else {
-            typingEventInventoryCache.removeValue(forKey: key)
+            typingEventInventoryCache.remove(forKey: key)
             return .empty
         }
         if stamp.size > Int64(retentionPolicy.maximumPendingByteCount) {
             return try compactPendingSynchronously(originalEventCount: nil).inventory
         }
-        if let cached = typingEventInventoryCache[key], cached.stamp == stamp {
-            return cached.inventory
+        if let cached = typingEventInventoryCache.inventory(forKey: key, matching: stamp) {
+            return cached
         }
 
         let data: Data
@@ -356,7 +407,7 @@ public final class TypingEventStore: @unchecked Sendable {
             return try compactPendingSynchronously(originalEventCount: nil).inventory
         } catch {
             if isStorageNoSuchFileError(error) {
-                typingEventInventoryCache.removeValue(forKey: key)
+                typingEventInventoryCache.remove(forKey: key)
                 return .empty
             }
             throw error
@@ -368,12 +419,9 @@ public final class TypingEventStore: @unchecked Sendable {
             return try compactPendingSynchronously(originalEventCount: inventory.eventCount).inventory
         }
         if let latestStamp = fileStatStamp(at: eventsFileURL), latestStamp == stamp {
-            typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
-                stamp: stamp,
-                inventory: inventory
-            )
+            typingEventInventoryCache.store(inventory, stamp: stamp, forKey: key)
         } else {
-            typingEventInventoryCache.removeValue(forKey: key)
+            typingEventInventoryCache.remove(forKey: key)
         }
         return inventory
     }
@@ -381,12 +429,9 @@ public final class TypingEventStore: @unchecked Sendable {
     private func cacheInventory(_ inventory: TypingEventInventory) {
         let key = Self.normalizedPath(for: eventsFileURL)
         if let stamp = fileStatStamp(at: eventsFileURL) {
-            typingEventInventoryCache[key] = TypingEventInventoryCacheEntry(
-                stamp: stamp,
-                inventory: inventory
-            )
+            typingEventInventoryCache.store(inventory, stamp: stamp, forKey: key)
         } else {
-            typingEventInventoryCache.removeValue(forKey: key)
+            typingEventInventoryCache.remove(forKey: key)
         }
     }
 
@@ -637,7 +682,7 @@ public final class TypingEventStore: @unchecked Sendable {
             throw TypingEventStoreError.pendingContentChanged
         }
         try beforeArchive()
-        try fileManager.createDirectory(at: processedDirectoryURL, withIntermediateDirectories: true)
+        try createPrivateDirectory(at: processedDirectoryURL, fileManager: fileManager)
         let destination = processedDirectoryURL.appendingPathComponent(archiveFilename(for: rawData))
         try secureAtomicWrite(rawData, to: destination, fileManager: fileManager)
         let pruneResult = pruneProcessedArchivesSynchronously(protecting: destination)
@@ -673,7 +718,7 @@ public final class TypingEventStore: @unchecked Sendable {
         }
         let lineEnd = currentData.firstIndex(of: 0x0A).map { currentData.index(after: $0) } ?? currentData.endIndex
         let line = Data(currentData[..<lineEnd])
-        try fileManager.createDirectory(at: processedDirectoryURL, withIntermediateDirectories: true)
+        try createPrivateDirectory(at: processedDirectoryURL, fileManager: fileManager)
         let destination = processedDirectoryURL.appendingPathComponent(archiveFilename(for: line))
         try secureAtomicWrite(line, to: destination, fileManager: fileManager)
         let pruneResult = pruneProcessedArchivesSynchronously(protecting: destination)

@@ -372,7 +372,7 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             )
         )
 
-        let ollamaWithResidualSecret = ProviderProfile(
+        let ollamaWithOptionalSecret = ProviderProfile(
             id: "ollama",
             displayName: "Ollama",
             kind: .ollamaNative,
@@ -380,12 +380,63 @@ final class ProviderProfileEditingPolicyTests: XCTestCase {
             model: "llama3.2",
             secretName: "knowtype.provider.ollama.apiKey"
         )
-        XCTAssertFalse(
+        XCTAssertTrue(ProviderProfileEditingPolicy.acceptsOptionalSecret(ollamaWithOptionalSecret))
+        XCTAssertFalse(ProviderProfileEditingPolicy.requiresSecret(ollamaWithOptionalSecret))
+        XCTAssertTrue(
             ProviderProfileEditingPolicy.canReuseExistingSecret(
-                for: ollamaWithResidualSecret,
-                existingProfile: ollamaWithResidualSecret
+                for: ollamaWithOptionalSecret,
+                existingProfile: ollamaWithOptionalSecret
             )
         )
+        XCTAssertFalse(
+            ProviderProfileEditingPolicy.canReuseExistingSecret(
+                for: ollamaWithOptionalSecret,
+                existingProfile: existingWithSecret
+            )
+        )
+    }
+
+    func testOllamaNativeAcceptsOptionalSecretOnSaveAndConnectionTest() throws {
+        var draft = ProviderProfileDraft(profile: ProviderProfileTemplates.defaultProfile(kind: .ollamaNative))
+        draft.id = "ollama-auth"
+        draft.baseURL = "https://ollama.knowtype.test"
+        draft.model = "llama3.2"
+        draft.apiKey = "sk-ollama-proxy"
+        draft.isDefault = true
+
+        let plan = try ProviderProfileEditingPolicy.makeSavePlan(
+            draft: draft,
+            profiles: [],
+            file: ProviderProfilesFile(),
+            secretResolver: { _ in nil }
+        )
+        XCTAssertEqual(plan.profile.secretName, "knowtype.provider.ollama-auth.apiKey")
+        XCTAssertEqual(
+            plan.secretMutation,
+            .set(
+                value: "sk-ollama-proxy",
+                secretName: "knowtype.provider.ollama-auth.apiKey",
+                supersededSecretName: nil
+            )
+        )
+
+        let transientConfig = try ProviderProfileEditingPolicy.makeConnectionConfiguration(
+            draft: draft,
+            profiles: [],
+            secretResolver: { _ in nil }
+        )
+        XCTAssertEqual(transientConfig.apiKey, "sk-ollama-proxy")
+
+        var savedDraft = ProviderProfileDraft(profile: plan.profile)
+        savedDraft.apiKey = ""
+        let savedConfig = try ProviderProfileEditingPolicy.makeConnectionConfiguration(
+            draft: savedDraft,
+            profiles: [plan.profile],
+            secretResolver: { name in
+                name == "knowtype.provider.ollama-auth.apiKey" ? "sk-ollama-proxy" : nil
+            }
+        )
+        XCTAssertEqual(savedConfig.apiKey, "sk-ollama-proxy")
     }
 
     func testValidationRejectsOutOfRangeOrNonFiniteTimeoutsAndPlaceholderCustomHTTP() {

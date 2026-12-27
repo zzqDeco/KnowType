@@ -126,9 +126,7 @@ public actor OpenAICompatibleModelDiscovery: ProviderModelDiscovering {
         request.timeoutInterval = sanitizedTimeoutSeconds(configuration.timeoutSeconds)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        for (key, value) in configuration.headers {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
+        applyValidatedHeaders(configuration.headers, to: &request)
         if let apiKey = configuration.apiKey, !apiKey.isEmpty {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }

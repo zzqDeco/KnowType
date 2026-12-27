@@ -140,9 +140,8 @@ retired clean-room converter.
 Overwrite installs create a best-effort app-level rollback backup under
 `~/Library/Application Support/KnowType/Backups/` (`KnowType.app.zip` plus a
 compact `manifest.json`) and record the active install in
-`~/Library/Application Support/KnowType/install-state.json`. The backup
-contains `KnowType.app` only; it does not copy, restore, or mutate Rime userdb,
-provider profiles, Keychain secrets, AI context documents, or `~/.knowtype`.
+`~/Library/Application Support/KnowType/install-state.json`. The backup contains `KnowType.app` only; it does not copy, restore, or mutate
+Rime userdb, provider profiles, Keychain secrets, or AI context documents.
 If an existing installed `KnowType.app` has a broken signature,
 backup is skipped with a warning so reinstall or uninstall can always recover.
 Rollback verifies the backup bundle with `codesign --verify --deep --strict`
@@ -288,7 +287,10 @@ and Anthropic Messages adapters send `thinking: { type: "disabled" }` by default
 to keep real-time IME latency low, and automatically fall back (with
 session-cached detection) if a specific model rejects disabling thinking.
 
-AI context files live under `~/.knowtype/`. `ENV.md` stores local context
+AI context files live under `~/Library/Application Support/KnowType/AI/` (if
+`ENV.md` or `CORRECTION.md` exists under legacy `~/.knowtype/`, KnowType
+performs a one-time non-destructive copy on first load when the new target is
+absent). `ENV.md` stores local context
 memory for the AI recommendation slot, `CORRECTION.md` stores user-editable AI
 correction instructions, and `LEXICAL_PROFILE.md` mirrors the local top-K
 lexical profile built from Rime userdb frequency plus recent KnowType commits
@@ -309,8 +311,11 @@ Learning and feedback history stay local under Application Support and are not
 injected directly into provider requests. Canonical lexical profile JSON lives
 under `~/Library/Application Support/KnowType/AI/`; traditional input does not
 depend on these files. Use `./scripts/accepted-learning.sh status`, `rebuild`, or
-`clear --yes` to inspect, rebuild, or delete accepted-AI learning and feedback
-data. `rebuild` skips corrupt JSONL rows, rewrites bounded valid rows, and
+`clear --yes` (supporting `--app-support-dir PATH` or `KNOWTYPE_APP_SUPPORT_DIR`)
+to inspect, rebuild, or delete accepted-AI learning and feedback
+data. `rebuild` skips corrupt JSONL rows, rewrites bounded valid rows, removes
+stale derived lexical profile cache files (`lexical-profile.json` and
+`LEXICAL_PROFILE.md`), and
 reports skipped-line warnings; confirmed `clear --yes` removes accepted-AI
 learning and feedback files along with the derived lexical profile cache files
 (`lexical-profile.json` and `LEXICAL_PROFILE.md`, which regenerate from Rime
@@ -318,7 +323,7 @@ userdb on subsequent typing) so no retained or previously evicted accepted-AI
 commits survive, without touching Rime, provider profiles, Keychain, ENV, or
 CORRECTION.
 Committed Context Digest events are queued locally as JSONL under
-`~/.knowtype/events/`. Event text fields are limited to 2,048 Unicode scalars;
+`~/Library/Application Support/KnowType/AI/events/`. Event text fields are limited to 2,048 Unicode scalars;
 raw input and locked prefixes over 4 KiB UTF-8 skip an AI request without
 semantic truncation. Pending data keeps at most 500 events or 1 MiB by dropping
 the oldest derived events after overflow. Each provider digest processes at most

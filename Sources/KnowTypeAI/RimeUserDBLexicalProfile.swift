@@ -220,15 +220,8 @@ public final class LexicalProfileStore: @unchecked Sendable {
     }
 
     public static func defaultJSONURL(fileManager: FileManager = .default) -> URL {
-        let root = (try? fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
-        )) ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return root
-            .appendingPathComponent("KnowType", isDirectory: true)
-            .appendingPathComponent("AI", isDirectory: true)
+        AIUserDirectory.defaultDirectory(fileManager: fileManager)
+            .rootURL
             .appendingPathComponent("lexical-profile.json", isDirectory: false)
     }
 
