@@ -1,3 +1,4 @@
+import KnowTypeDesignSystem
 import SwiftUI
 #if canImport(AppKit)
 import AppKit
@@ -11,44 +12,49 @@ struct AdvancedDiagnosticsSettingsView: View {
     @State private var copyFeedbackErrorMessage: String?
     @State private var copyResetTask: Task<Void, Never>?
 
+    private let shortcutGridColumns = [
+        GridItem(.adaptive(minimum: SettingsLayoutTokens.quickActionMinColumnWidth), spacing: DesignSpacing.Settings.cardGridSpacing)
+    ]
+
     var body: some View {
         SettingsForm(title: SettingsSection.advanced.title, subtitle: settingsString("settings.advanced.subtitle")) {
             Section(settingsString("settings.advanced.section.shortcuts")) {
-                SettingsDirectoryLink(
-                    title: settingsString("settings.advanced.openLogs"),
-                    systemImage: "doc.text.magnifyingglass",
-                    url: SettingsSupportURLs.logs
-                )
-                SettingsDirectoryLink(
-                    title: settingsString("settings.advanced.openSupportFolder"),
-                    systemImage: "folder",
-                    url: SettingsSupportURLs.support
-                )
-                SettingsDirectoryLink(
-                    title: settingsString("settings.advanced.openRimeUserFolder"),
-                    systemImage: "keyboard",
-                    url: SettingsSupportURLs.rimeUser
-                )
+                LazyVGrid(columns: shortcutGridColumns, spacing: DesignSpacing.Settings.cardGridSpacing) {
+                    SettingsDirectoryActionTile(
+                        title: settingsString("settings.advanced.openLogs"),
+                        systemImage: "doc.text.magnifyingglass",
+                        url: SettingsSupportURLs.logs
+                    )
+                    SettingsDirectoryActionTile(
+                        title: settingsString("settings.advanced.openSupportFolder"),
+                        systemImage: "folder",
+                        url: SettingsSupportURLs.support
+                    )
+                    SettingsDirectoryActionTile(
+                        title: settingsString("settings.advanced.openRimeUserFolder"),
+                        systemImage: "keyboard",
+                        url: SettingsSupportURLs.rimeUser
+                    )
+                }
+                .padding(.vertical, DesignSpacing.xs)
             }
 
             if let status = diagnosticsViewModel.status {
                 if !status.failures.isEmpty {
                     Section(settingsString("settings.diagnostics.section.failures")) {
-                        ForEach(status.failures, id: \.self) { failure in
-                            Text(failure)
-                                .foregroundStyle(.red)
-                                .textSelection(.enabled)
-                        }
+                        InlineNoticeBanner(
+                            tone: .danger,
+                            messages: status.failures
+                        )
                     }
                 }
 
                 if !status.warnings.isEmpty {
                     Section(settingsString("settings.diagnostics.section.warnings")) {
-                        ForEach(status.warnings, id: \.self) { warning in
-                            Text(warning)
-                                .foregroundStyle(.orange)
-                                .textSelection(.enabled)
-                        }
+                        InlineNoticeBanner(
+                            tone: .warning,
+                            messages: status.warnings
+                        )
                     }
                 }
 
@@ -65,13 +71,14 @@ struct AdvancedDiagnosticsSettingsView: View {
                             LabeledContent(row.label, value: row.value)
                         }
                     }
-                    HStack(spacing: 12) {
-                        Button {
+                    HStack(spacing: DesignSpacing.lg) {
+                        AsyncActionButton(
+                            title: settingsString("settings.diagnostics.refresh"),
+                            systemImage: "arrow.clockwise",
+                            isBusy: diagnosticsViewModel.isLoading
+                        ) {
                             diagnosticsViewModel.triggerRefresh()
-                        } label: {
-                            Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
                         }
-                        .disabled(diagnosticsViewModel.isLoading)
 
                         Button {
                             copyDiagnosticsJSON(from: status)
@@ -87,9 +94,7 @@ struct AdvancedDiagnosticsSettingsView: View {
                         }
                     }
                     if let copyFeedbackErrorMessage {
-                        Text(copyFeedbackErrorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                        InlineNoticeBanner(tone: .danger, message: copyFeedbackErrorMessage)
                     }
                 }
 
@@ -134,18 +139,19 @@ struct AdvancedDiagnosticsSettingsView: View {
                 }
             } else {
                 Section(settingsString("settings.diagnostics.section.install")) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: DesignSpacing.md) {
                         ProgressView()
                             .controlSize(.small)
                         Text(settingsString("settings.overview.input.checking"))
                             .foregroundStyle(.secondary)
                     }
-                    Button {
+                    AsyncActionButton(
+                        title: settingsString("settings.diagnostics.refresh"),
+                        systemImage: "arrow.clockwise",
+                        isBusy: diagnosticsViewModel.isLoading
+                    ) {
                         diagnosticsViewModel.triggerRefresh()
-                    } label: {
-                        Label(settingsString("settings.diagnostics.refresh"), systemImage: "arrow.clockwise")
                     }
-                    .disabled(diagnosticsViewModel.isLoading)
                 }
             }
 
@@ -176,7 +182,7 @@ struct AdvancedDiagnosticsSettingsView: View {
             didCopyDiagnosticsJSON = true
             copyResetTask?.cancel()
             copyResetTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: DesignMotion.copyFeedbackResetNanoseconds)
                 guard !Task.isCancelled else {
                     return
                 }
@@ -194,12 +200,13 @@ private struct InstallStepView: View {
     let detail: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DesignSpacing.xs) {
             Text(title)
-                .font(.headline)
+                .font(DesignTypography.Settings.sectionHeading)
             Text(detail)
+                .font(DesignTypography.Settings.footnote)
                 .foregroundStyle(.secondary)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, DesignSpacing.xxs)
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 
 #if canImport(AppKit)
 import AppKit
+import KnowTypeDesignSystem
 import KnowTypeSettingsUI
 import SwiftUI
 
@@ -80,16 +81,27 @@ public final class KnowTypePreferencesWindowController: NSWindowController {
     ) -> NSWindow {
         let contentView = NSHostingView(
             rootView: rootView
-                .frame(minWidth: 840, minHeight: 560)
+                .frame(
+                    minWidth: SettingsLayoutTokens.windowMinWidth,
+                    minHeight: SettingsLayoutTokens.windowMinHeight
+                )
         )
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: SettingsLayoutTokens.windowDefaultWidth,
+                height: SettingsLayoutTokens.windowDefaultHeight
+            ),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = SettingsLocalization.string("settings.window.title")
-        window.minSize = NSSize(width: 840, height: 560)
+        window.minSize = NSSize(
+            width: SettingsLayoutTokens.windowMinWidth,
+            height: SettingsLayoutTokens.windowMinHeight
+        )
         window.contentView = contentView
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = false

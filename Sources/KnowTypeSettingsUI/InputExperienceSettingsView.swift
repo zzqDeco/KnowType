@@ -1,4 +1,5 @@
 import KnowTypeCore
+import KnowTypeDesignSystem
 import SwiftUI
 
 struct InputExperienceSettingsView: View {
@@ -13,29 +14,37 @@ struct InputExperienceSettingsView: View {
                     Text(settingsString("settings.input.width.full")).tag(InputSymbolWidth.fullWidth)
                 }
                 Text(settingsString("settings.input.symbolPolicy.note"))
-                    .font(.footnote)
+                    .font(DesignTypography.Settings.footnote)
                     .foregroundStyle(.secondary)
-                LabeledContent(settingsString("settings.input.punctuationShortcut"), value: "Option + .")
-                LabeledContent(settingsString("settings.input.textModeShortcut"), value: "Option + /")
-                LabeledContent(settingsString("settings.input.widthShortcut"), value: "Shift + Space")
+                LabeledContent(settingsString("settings.input.punctuationShortcut")) {
+                    ShortcutKeycapsView(shortcut: "Option + .")
+                }
+                LabeledContent(settingsString("settings.input.textModeShortcut")) {
+                    ShortcutKeycapsView(shortcut: "Option + /")
+                }
+                LabeledContent(settingsString("settings.input.widthShortcut")) {
+                    ShortcutKeycapsView(shortcut: "Shift + Space")
+                }
                 Button {
                     inputModeViewModel.resetToDefaults()
                 } label: {
                     Label(settingsString("settings.action.restoreDefaults"), systemImage: "arrow.counterclockwise")
                 }
                 if let message = inputModeViewModel.lastErrorMessage {
-                    Text(message)
-                        .foregroundStyle(.red)
+                    InlineNoticeBanner(tone: .danger, message: message)
                 }
             }
 
             Section(settingsString("settings.input.section.accessibility")) {
-                LabeledContent(
-                    settingsString("settings.input.accessibility.status"),
-                    value: accessibilityStatusValue
-                )
+                LabeledContent(settingsString("settings.input.accessibility.status")) {
+                    StatusPillBadge(
+                        text: accessibilityStatusValue,
+                        systemImage: accessibilityStatusSymbol,
+                        tone: accessibilityStatusTone
+                    )
+                }
                 Text(settingsString("settings.input.accessibility.note"))
-                    .font(.footnote)
+                    .font(DesignTypography.Settings.footnote)
                     .foregroundStyle(.secondary)
                 Button {
                     openSystemURL(SettingsSupportURLs.accessibilityPrivacySettings)
@@ -54,6 +63,7 @@ struct InputExperienceSettingsView: View {
                     LabeledContent(settingsString("settings.input.basicCommit"), value: settingsString("settings.input.basicCommit.value"))
                     LabeledContent(settingsString("settings.input.continuationCommit"), value: settingsString("settings.input.continuationCommit.value"))
                     Text(settingsString("settings.input.prefixLock.note"))
+                        .font(DesignTypography.Settings.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -72,6 +82,20 @@ struct InputExperienceSettingsView: View {
                 ? "settings.input.accessibility.trusted"
                 : "settings.input.accessibility.notTrusted"
         )
+    }
+
+    private var accessibilityStatusTone: DesignSemanticTone {
+        guard let status = diagnosticsViewModel.status else {
+            return .neutral
+        }
+        return status.accessibilityTrusted ? .verified : .neutral
+    }
+
+    private var accessibilityStatusSymbol: String {
+        guard let status = diagnosticsViewModel.status else {
+            return "hourglass"
+        }
+        return status.accessibilityTrusted ? "checkmark.circle.fill" : "hand.raised.fill"
     }
 
     private var globalWidthBinding: Binding<InputSymbolWidth> {
@@ -102,14 +126,13 @@ struct CandidateSettingsView: View {
                 .disabled(isAdaptive)
                 if isAdaptive {
                     Text(settingsString("settings.candidates.pageSize.adaptiveNote"))
-                        .font(.footnote)
+                        .font(DesignTypography.Settings.footnote)
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent(settingsString("settings.candidates.adaptivePage"), value: settingsString("settings.candidates.adaptivePage.value"))
                 LabeledContent(settingsString("settings.candidates.verticalPage"), value: settingsString("settings.candidates.verticalPage.value"))
                 if let message = viewModel.lastErrorMessage {
-                    Text(message)
-                        .foregroundStyle(.red)
+                    InlineNoticeBanner(tone: .danger, message: message)
                 }
             }
 
@@ -120,10 +143,33 @@ struct CandidateSettingsView: View {
                     LabeledContent(settingsString("settings.candidates.rawInput"), value: settingsString("settings.candidates.rawInput.value"))
                 }
                 DisclosureGroup(settingsString("settings.candidates.section.shortcuts")) {
-                    LabeledContent("Space", value: settingsString("settings.candidates.shortcut.space.value"))
-                    LabeledContent(settingsString("settings.candidates.shortcut.number.label"), value: settingsString("settings.candidates.shortcut.number.value"))
-                    LabeledContent("Tab", value: settingsString("settings.candidates.shortcut.tab.value"))
-                    LabeledContent("Option + 1...9", value: settingsString("settings.candidates.shortcut.optionNumber.value"))
+                    LabeledContent {
+                        Text(settingsString("settings.candidates.shortcut.space.value"))
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        ShortcutKeycapsView(shortcut: "Space")
+                    }
+                    LabeledContent {
+                        Text(settingsString("settings.candidates.shortcut.number.value"))
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        HStack(spacing: DesignSpacing.sm) {
+                            Text(settingsString("settings.candidates.shortcut.number.label"))
+                            ShortcutKeycapsView(shortcut: "1...9")
+                        }
+                    }
+                    LabeledContent {
+                        Text(settingsString("settings.candidates.shortcut.tab.value"))
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        ShortcutKeycapsView(shortcut: "Tab")
+                    }
+                    LabeledContent {
+                        Text(settingsString("settings.candidates.shortcut.optionNumber.value"))
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        ShortcutKeycapsView(shortcut: "Option + 1...9")
+                    }
                 }
             }
         }
@@ -154,14 +200,19 @@ struct PrivacySettingsView: View {
     @ObservedObject var aiMaintenanceViewModel: AIMaintenanceViewModel
 
     var body: some View {
+        let isCloudEnabled = runtimePreferencesViewModel.preferences.cloudContinuationEnabled
+
         SettingsForm(title: SettingsSection.privacy.title) {
             Section(settingsString("settings.privacy.section.cloud")) {
-                LabeledContent(
-                    settingsString("settings.privacy.providerCalls"),
-                    value: runtimePreferencesViewModel.preferences.cloudContinuationEnabled
-                        ? settingsString("settings.privacy.providerCalls.enabled")
-                        : settingsString("settings.privacy.providerCalls.disabled")
-                )
+                LabeledContent(settingsString("settings.privacy.providerCalls")) {
+                    StatusPillBadge(
+                        text: isCloudEnabled
+                            ? settingsString("settings.privacy.providerCalls.enabled")
+                            : settingsString("settings.privacy.providerCalls.disabled"),
+                        systemImage: isCloudEnabled ? "sparkles" : "lock.fill",
+                        tone: isCloudEnabled ? .aiAccent : .neutral
+                    )
+                }
             }
 
             Section(settingsString("settings.privacy.section.cloudFiltering")) {
@@ -174,13 +225,13 @@ struct PrivacySettingsView: View {
                     value: settingsString("settings.privacy.allowedWhenEnabled")
                 )
                 Text(settingsString("settings.privacy.cloudFiltering.note"))
-                    .font(.footnote)
+                    .font(DesignTypography.Settings.footnote)
                     .foregroundStyle(.secondary)
             }
 
             Section(settingsString("settings.privacy.section.aiContextAndLearning")) {
                 Text(settingsString("settings.privacy.aiContextAndLearning.note"))
-                    .font(.footnote)
+                    .font(DesignTypography.Settings.footnote)
                     .foregroundStyle(.secondary)
                 AIMaintenanceControlsView(
                     maintenanceViewModel: aiMaintenanceViewModel,
@@ -190,6 +241,7 @@ struct PrivacySettingsView: View {
 
             Section(settingsString("settings.privacy.section.technicalTokens")) {
                 Text(settingsString("settings.privacy.technicalTokens.note"))
+                    .font(DesignTypography.Settings.footnote)
                     .foregroundStyle(.secondary)
             }
         }

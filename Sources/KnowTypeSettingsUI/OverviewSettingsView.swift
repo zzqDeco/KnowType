@@ -1,3 +1,4 @@
+import KnowTypeDesignSystem
 import SwiftUI
 
 struct OverviewSettingsView: View {
@@ -5,6 +6,14 @@ struct OverviewSettingsView: View {
     @ObservedObject var runtimePreferencesViewModel: RuntimePreferencesViewModel
     @ObservedObject var diagnosticsViewModel: InstallationDiagnosticsViewModel
     @Binding var selectedSection: SettingsSection
+
+    private let statusGridColumns = [
+        GridItem(.adaptive(minimum: SettingsLayoutTokens.overviewCardMinColumnWidth), spacing: DesignSpacing.Settings.cardGridSpacing)
+    ]
+
+    private let actionGridColumns = [
+        GridItem(.adaptive(minimum: SettingsLayoutTokens.quickActionMinColumnWidth), spacing: DesignSpacing.Settings.cardGridSpacing)
+    ]
 
     var body: some View {
         let presentation = SettingsOverviewPresentation(
@@ -17,46 +26,56 @@ struct OverviewSettingsView: View {
 
         SettingsForm(title: presentation.title, subtitle: presentation.subtitle) {
             Section(settingsString("settings.overview.section.status")) {
-                ForEach(presentation.statusRows) { row in
-                    LabeledContent(row.label, value: row.value)
-                }
-                if let signingBadge = presentation.signingBadge {
-                    LabeledContent(signingBadge.label) {
-                        SettingsSigningTrustBadge(
-                            text: signingBadge.text,
-                            tone: signingBadge.tone
+                LazyVGrid(columns: statusGridColumns, spacing: DesignSpacing.Settings.cardGridSpacing) {
+                    ForEach(presentation.statusCards) { card in
+                        OverviewStatusCard(
+                            title: card.title,
+                            value: card.value,
+                            systemImage: card.systemImage,
+                            tone: card.tone,
+                            badgeText: card.badge?.text,
+                            badgeSystemImage: card.badge?.tone.symbolName,
+                            badgeTone: card.badge?.tone.designTone
                         )
                     }
                 }
+                .padding(.vertical, DesignSpacing.xs)
+
                 if let errorMessage = presentation.providerLoadErrorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                    InlineNoticeBanner(tone: .danger, message: errorMessage)
                 }
             }
 
             Section(settingsString("settings.overview.section.actions")) {
-                Button {
-                    diagnosticsViewModel.triggerRefresh()
-                    selectedSection = .advanced
-                } label: {
-                    Label(presentation.checkInstallActionLabel, systemImage: "stethoscope")
+                LazyVGrid(columns: actionGridColumns, spacing: DesignSpacing.Settings.cardGridSpacing) {
+                    QuickActionTile(
+                        title: presentation.checkInstallActionLabel,
+                        systemImage: "stethoscope"
+                    ) {
+                        diagnosticsViewModel.triggerRefresh()
+                        selectedSection = .advanced
+                    }
+
+                    QuickActionTile(
+                        title: presentation.configureAIActionLabel,
+                        systemImage: "sparkles"
+                    ) {
+                        selectedSection = .aiProvider
+                    }
+
+                    SettingsDirectoryActionTile(
+                        title: presentation.openRimeUserFolderActionLabel,
+                        systemImage: "folder",
+                        url: SettingsSupportURLs.rimeUser
+                    )
+
+                    SettingsDirectoryActionTile(
+                        title: presentation.openLogsActionLabel,
+                        systemImage: "doc.text.magnifyingglass",
+                        url: SettingsSupportURLs.logs
+                    )
                 }
-                Button {
-                    selectedSection = .aiProvider
-                } label: {
-                    Label(presentation.configureAIActionLabel, systemImage: "sparkles")
-                }
-                SettingsDirectoryLink(
-                    title: presentation.openRimeUserFolderActionLabel,
-                    systemImage: "folder",
-                    url: SettingsSupportURLs.rimeUser
-                )
-                SettingsDirectoryLink(
-                    title: presentation.openLogsActionLabel,
-                    systemImage: "doc.text.magnifyingglass",
-                    url: SettingsSupportURLs.logs
-                )
+                .padding(.vertical, DesignSpacing.xs)
             }
         }
         .task {
