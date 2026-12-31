@@ -33,6 +33,15 @@ final class CandidatePanelSnapshotTests: XCTestCase {
         )
     }
 
+    func testPreeditHeaderSeparatorVerticalPanelMatchesBaseline() throws {
+        try assertSnapshot(
+            name: "candidate-panel-preedit-vertical",
+            model: preeditVerticalModel(),
+            appearance: .snapshotLight,
+            layoutMode: .adaptive
+        )
+    }
+
     private func assertSnapshot(
         name: String,
         model: CandidatePanelRenderModel,
@@ -82,11 +91,6 @@ final class CandidatePanelSnapshotTests: XCTestCase {
             try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
             try pngData.write(to: baselineURL)
             return
-        }
-
-        let osMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        if osMajorVersion != 26 && ProcessInfo.processInfo.environment["KNOWTYPE_ENFORCE_SNAPSHOTS"] != "1" {
-            throw XCTSkip("CandidatePanel pixel baselines target macOS 26; skipping pixel diff on macOS \(osMajorVersion)")
         }
 
         guard FileManager.default.fileExists(atPath: baselineURL.path) else {
@@ -158,37 +162,68 @@ final class CandidatePanelSnapshotTests: XCTestCase {
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 
+    /// Symmetric 3x3 (+/-1px) neighborhood color comparison absorbs macOS 26/27 CoreText 1px glyph baseline drift
+    /// while strictly catching missing or added hairlines, badges, text changes, color shifts, and dimension regressions.
     private func compare(expected: NSBitmapImageRep, actual: NSBitmapImageRep) -> SnapshotComparison {
-        guard expected.pixelsWide == actual.pixelsWide,
-              expected.pixelsHigh == actual.pixelsHigh else {
+        let width = expected.pixelsWide
+        let height = expected.pixelsHigh
+        guard width == actual.pixelsWide, height == actual.pixelsHigh else {
             return SnapshotComparison(
                 mismatchedPixels: Int.max,
                 maxChannelDelta: Int.max,
-                totalPixels: max(expected.pixelsWide * expected.pixelsHigh, actual.pixelsWide * actual.pixelsHigh)
+                totalPixels: max(width * height, actual.pixelsWide * actual.pixelsHigh)
             )
         }
+
+        let expectedPixels = extractPixels(from: expected)
+        let actualPixels = extractPixels(from: actual)
 
         var mismatchedPixels = 0
         var largeDeltaPixels = 0
         var maxChannelDelta = 0
         var totalChannelDelta = 0
-        for y in 0..<expected.pixelsHigh {
-            for x in 0..<expected.pixelsWide {
-                let expectedRGBA = rgba(expected.colorAt(x: x, y: y))
-                let actualRGBA = rgba(actual.colorAt(x: x, y: y))
-                let deltas = [
-                    abs(expectedRGBA.red - actualRGBA.red),
-                    abs(expectedRGBA.green - actualRGBA.green),
-                    abs(expectedRGBA.blue - actualRGBA.blue),
-                    abs(expectedRGBA.alpha - actualRGBA.alpha)
-                ]
-                let pixelMaxDelta = deltas.max() ?? 0
-                maxChannelDelta = max(maxChannelDelta, pixelMaxDelta)
-                totalChannelDelta += pixelMaxDelta
-                if pixelMaxDelta > 12 {
+
+        for y in 0..<height {
+            let minY = max(0, y - 1)
+            let maxY = min(height - 1, y + 1)
+            let rowOffset = y * width
+            for x in 0..<width {
+                let minX = max(0, x - 1)
+                let maxX = min(width - 1, x + 1)
+                let idx = rowOffset + x
+                let exp = expectedPixels[idx]
+                let act = actualPixels[idx]
+
+                let exactDelta = channelDelta(exp, act)
+                let pixelDelta: Int
+                if exactDelta <= 12 {
+                    pixelDelta = exactDelta
+                } else {
+                    var forwardMin = exactDelta
+                    var reverseMin = exactDelta
+                    for ny in minY...maxY {
+                        let neighborRow = ny * width
+                        for nx in minX...maxX {
+                            let neighborIdx = neighborRow + nx
+                            let fwd = channelDelta(exp, actualPixels[neighborIdx])
+                            if fwd < forwardMin {
+                                forwardMin = fwd
+                            }
+                            let rev = channelDelta(act, expectedPixels[neighborIdx])
+                            if rev < reverseMin {
+                                reverseMin = rev
+                            }
+                        }
+                    }
+                    pixelDelta = max(forwardMin, reverseMin)
+                }
+
+                maxChannelDelta = max(maxChannelDelta, pixelDelta)
+                totalChannelDelta += pixelDelta
+                if pixelDelta > 12 {
                     mismatchedPixels += 1
                 }
-                if pixelMaxDelta > 64 {
+                if pixelDelta > 64 {
                     largeDeltaPixels += 1
                 }
             }
@@ -198,7 +233,27 @@ final class CandidatePanelSnapshotTests: XCTestCase {
             largeDeltaPixels: largeDeltaPixels,
             maxChannelDelta: maxChannelDelta,
             totalChannelDelta: totalChannelDelta,
-            totalPixels: expected.pixelsWide * expected.pixelsHigh
+            totalPixels: width * height
+        )
+    }
+
+    private func extractPixels(from rep: NSBitmapImageRep) -> [RGBAPixel] {
+        let width = rep.pixelsWide
+        let height = rep.pixelsHigh
+        var pixels: [RGBAPixel] = []
+        pixels.reserveCapacity(width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                pixels.append(rgba(rep.colorAt(x: x, y: y)))
+            }
+        }
+        return pixels
+    }
+
+    private func channelDelta(_ lhs: RGBAPixel, _ rhs: RGBAPixel) -> Int {
+        max(
+            max(abs(lhs.red - rhs.red), abs(lhs.green - rhs.green)),
+            max(abs(lhs.blue - rhs.blue), abs(lhs.alpha - rhs.alpha))
         )
     }
 
@@ -239,27 +294,22 @@ final class CandidatePanelSnapshotTests: XCTestCase {
             for x in 0..<expected.pixelsWide {
                 let expectedRGBA = rgba(expected.colorAt(x: x, y: y))
                 let actualRGBA = rgba(actual.colorAt(x: x, y: y))
-                let delta = max(
-                    abs(expectedRGBA.red - actualRGBA.red),
-                    abs(expectedRGBA.green - actualRGBA.green),
-                    abs(expectedRGBA.blue - actualRGBA.blue),
-                    abs(expectedRGBA.alpha - actualRGBA.alpha)
-                )
+                let delta = channelDelta(expectedRGBA, actualRGBA)
                 diff.setColor(delta > 12 ? mismatchColor : .clear, atX: x, y: y)
             }
         }
         return diff.representation(using: .png, properties: [:])
     }
 
-    private func rgba(_ color: NSColor?) -> (red: Int, green: Int, blue: Int, alpha: Int) {
+    private func rgba(_ color: NSColor?) -> RGBAPixel {
         guard let color = color?.usingColorSpace(.deviceRGB) else {
-            return (0, 0, 0, 0)
+            return RGBAPixel(red: 0, green: 0, blue: 0, alpha: 0)
         }
-        return (
-            Int((color.redComponent * 255).rounded()),
-            Int((color.greenComponent * 255).rounded()),
-            Int((color.blueComponent * 255).rounded()),
-            Int((color.alphaComponent * 255).rounded())
+        return RGBAPixel(
+            red: Int((color.redComponent * 255).rounded()),
+            green: Int((color.greenComponent * 255).rounded()),
+            blue: Int((color.blueComponent * 255).rounded()),
+            alpha: Int((color.alphaComponent * 255).rounded())
         )
     }
 
@@ -323,6 +373,19 @@ final class CandidatePanelSnapshotTests: XCTestCase {
         )
     }
 
+    private func preeditVerticalModel() -> CandidatePanelRenderModel {
+        CandidatePanelRenderModel(
+            title: "KnowType",
+            previewText: nil,
+            rows: [
+                row(.preedit, selection: nil, shortcut: nil, text: "zhi jian", selected: false, enabled: true, role: .rawInput),
+                row(.prefixCandidate, selection: .prefixCandidate(0), shortcut: "1", text: "知键", selected: true, role: .lockedPrefix),
+                row(.aiRecommendation, selection: .aiRecommendation, shortcut: "⇥", text: "知键输入法设计系统", role: .aiRecommendation),
+                row(.prefixCandidate, selection: .prefixCandidate(1), shortcut: "2", text: "指尖", role: .lockedPrefix)
+            ]
+        )
+    }
+
     private func row(
         _ kind: CandidatePanelRowKind,
         selection: CandidatePanelSelection?,
@@ -342,6 +405,13 @@ final class CandidatePanelSnapshotTests: XCTestCase {
             visualRole: role
         )
     }
+}
+
+private struct RGBAPixel {
+    var red: Int
+    var green: Int
+    var blue: Int
+    var alpha: Int
 }
 
 private struct SnapshotComparison {
@@ -381,7 +451,10 @@ private struct SnapshotCandidatePanelTextMeasurer: CandidatePanelTextMeasuring {
     }
 
     func shortcutWidth(for label: String) -> CGFloat {
-        CGFloat(label.count) * 7
+        if label == "⇥" {
+            return 11
+        }
+        return CGFloat(label.count) * 7
     }
 }
 

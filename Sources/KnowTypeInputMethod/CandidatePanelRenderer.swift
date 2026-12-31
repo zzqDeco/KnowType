@@ -9,6 +9,10 @@ public enum CandidatePanelRowKind: Sendable, Equatable {
     case prefixCandidate
     case aiRecommendation
     case symbolCandidate
+
+    public var isFixedHeaderRow: Bool {
+        self == .preedit || self == .modeStatus
+    }
 }
 
 public enum CandidatePanelVisualRole: Sendable, Equatable, Hashable {
@@ -42,6 +46,10 @@ public struct CandidatePanelRenderRow: Sendable, Equatable {
     public var visualRole: CandidatePanelVisualRole
     public var accessory: CandidatePanelRowAccessory?
     public var accessibilityLabel: String
+
+    public var showsAIBadge: Bool {
+        visualRole == .aiRecommendation && isEnabled && accessory == nil && !text.isEmpty
+    }
 
     public init(
         kind: CandidatePanelRowKind,
