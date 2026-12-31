@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import KnowTypeCore
+import KnowTypeDesignSystem
 
 enum CandidatePanelLayoutOrientation: Sendable, Equatable {
     case horizontal
@@ -18,53 +19,64 @@ enum CandidatePanelVerticalPlacement: String, Sendable, Equatable {
     case visualAboveCaret
 }
 
-struct CandidatePanelLayoutInsets: Sendable, Equatable {
-    var top: CGFloat
-    var left: CGFloat
-    var bottom: CGFloat
-    var right: CGFloat
-
-    init(top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat) {
-        self.top = top
-        self.left = left
-        self.bottom = bottom
-        self.right = right
-    }
-
-    var horizontal: CGFloat {
-        left + right
-    }
-
-    var vertical: CGFloat {
-        top + bottom
-    }
-}
+typealias CandidatePanelLayoutInsets = CandidatePanelEdgeInsets
 
 struct CandidatePanelLayoutConfiguration: Sendable, Equatable {
-    var horizontalMinimumWidth: CGFloat = 220
-    var horizontalMaximumWidth: CGFloat = 720
-    var verticalMinimumWidth: CGFloat = 220
-    var verticalMaximumWidth: CGFloat = 560
-    var horizontalRowHeight: CGFloat = 26
-    var verticalRowHeight: CGFloat = 26
-    var minimumVerticalRowHeight: CGFloat = 20
-    var contentInsets = CandidatePanelLayoutInsets(top: 4, left: 5, bottom: 4, right: 5)
-    var itemInsets = CandidatePanelLayoutInsets(top: 1, left: 5, bottom: 1, right: 7)
-    var horizontalItemSpacing: CGFloat = 2
-    var verticalItemSpacing: CGFloat = 2
-    var minimumShortcutWidth: CGFloat = 0
-    var shortcutTextSpacing: CGFloat = 3
-    var accessoryWidth: CGFloat = 12
-    var accessoryTextSpacing: CGFloat = 4
-    var visibleFrameInset: CGFloat = 8
-    var verticalAnchorSpacing: CGFloat = 6
-    var minimumHorizontalCandidateCount: Int = 4
-    var maximumHorizontalCandidateCount: Int = 6
+    var horizontalMinimumWidth: CGFloat
+    var horizontalMaximumWidth: CGFloat
+    var verticalMinimumWidth: CGFloat
+    var verticalMaximumWidth: CGFloat
+    var horizontalRowHeight: CGFloat
+    var verticalRowHeight: CGFloat
+    var minimumVerticalRowHeight: CGFloat
+    var contentInsets: CandidatePanelLayoutInsets
+    var itemInsets: CandidatePanelLayoutInsets
+    var horizontalItemSpacing: CGFloat
+    var verticalItemSpacing: CGFloat
+    var minimumShortcutWidth: CGFloat
+    var shortcutTextSpacing: CGFloat
+    var accessoryWidth: CGFloat
+    var accessoryTextSpacing: CGFloat
+    var aiBadgeWidth: CGFloat
+    var aiBadgeSpacing: CGFloat
+    var headerSeparatorExtraSpacing: CGFloat
+    var headerSeparatorThickness: CGFloat
+    var visibleFrameInset: CGFloat
+    var verticalAnchorSpacing: CGFloat
+    var minimumHorizontalCandidateCount: Int
+    var maximumHorizontalCandidateCount: Int
 
-    init(layoutMode: CandidatePanelLayoutMode = .adaptive) {
+    init(
+        layoutMode: CandidatePanelLayoutMode = .adaptive,
+        metrics: CandidatePanelMetrics = .standard
+    ) {
+        self.horizontalMinimumWidth = metrics.horizontalMinimumWidth
+        self.horizontalMaximumWidth = metrics.horizontalMaximumWidth
+        self.verticalMinimumWidth = metrics.verticalMinimumWidth
+        self.verticalMaximumWidth = metrics.verticalMaximumWidth
+        self.horizontalRowHeight = metrics.horizontalRowHeight
+        self.verticalRowHeight = metrics.verticalRowHeight
+        self.minimumVerticalRowHeight = metrics.minimumVerticalRowHeight
+        self.contentInsets = metrics.contentInsets
+        self.itemInsets = metrics.itemInsets
+        self.horizontalItemSpacing = metrics.horizontalItemSpacing
+        self.verticalItemSpacing = metrics.verticalItemSpacing
+        self.minimumShortcutWidth = metrics.minimumShortcutWidth
+        self.shortcutTextSpacing = metrics.shortcutTextSpacing
+        self.accessoryWidth = metrics.accessoryWidth
+        self.accessoryTextSpacing = metrics.accessoryTextSpacing
+        self.aiBadgeWidth = metrics.aiBadgeWidth
+        self.aiBadgeSpacing = metrics.aiBadgeSpacing
+        self.headerSeparatorExtraSpacing = metrics.headerSeparatorExtraSpacing
+        self.headerSeparatorThickness = metrics.headerSeparatorThickness
+        self.visibleFrameInset = metrics.visibleFrameInset
+        self.verticalAnchorSpacing = metrics.verticalAnchorSpacing
         if layoutMode == .verticalPreferred {
-            minimumHorizontalCandidateCount = Int.max
-            maximumHorizontalCandidateCount = Int.max
+            self.minimumHorizontalCandidateCount = Int.max
+            self.maximumHorizontalCandidateCount = Int.max
+        } else {
+            self.minimumHorizontalCandidateCount = metrics.minimumHorizontalCandidateCount
+            self.maximumHorizontalCandidateCount = metrics.maximumHorizontalCandidateCount
         }
     }
 }
@@ -104,6 +116,27 @@ struct CandidatePanelLayoutPlan: Sendable, Equatable {
     var contentInsets: CandidatePanelLayoutInsets
     var itemSpacing: CGFloat
     var items: [CandidatePanelLayoutItem]
+    var separatorFrames: [CGRect]
+
+    init(
+        orientation: CandidatePanelLayoutOrientation,
+        verticalPlacement: CandidatePanelVerticalPlacement,
+        panelSize: CGSize,
+        panelOrigin: CGPoint,
+        contentInsets: CandidatePanelLayoutInsets,
+        itemSpacing: CGFloat,
+        items: [CandidatePanelLayoutItem],
+        separatorFrames: [CGRect] = []
+    ) {
+        self.orientation = orientation
+        self.verticalPlacement = verticalPlacement
+        self.panelSize = panelSize
+        self.panelOrigin = panelOrigin
+        self.contentInsets = contentInsets
+        self.itemSpacing = itemSpacing
+        self.items = items
+        self.separatorFrames = separatorFrames
+    }
 }
 
 struct CandidatePanelLayoutEngine {
@@ -123,6 +156,8 @@ struct CandidatePanelLayoutEngine {
         var panelSize: CGSize
         var rowHeight: CGFloat
         var itemSpacing: CGFloat
+        var separatorExtraSpacing: CGFloat
+        var separatorAfterRowOffsets: Set<Int>
         var sharedShortcutLabelWidth: CGFloat?
     }
 
@@ -185,12 +220,14 @@ struct CandidatePanelLayoutEngine {
         ) else {
             return nil
         }
-        let items = layoutItems(
+        let layoutResult = layoutItems(
             for: measurement.rows,
             orientation: orientation,
             panelSize: measurement.panelSize,
             rowHeight: measurement.rowHeight,
             itemSpacing: measurement.itemSpacing,
+            separatorExtraSpacing: measurement.separatorExtraSpacing,
+            separatorAfterRowOffsets: measurement.separatorAfterRowOffsets,
             sharedShortcutLabelWidth: measurement.sharedShortcutLabelWidth
         )
 
@@ -201,7 +238,8 @@ struct CandidatePanelLayoutEngine {
             panelOrigin: placementOrigin.origin,
             contentInsets: configuration.contentInsets,
             itemSpacing: measurement.itemSpacing,
-            items: items
+            items: layoutResult.items,
+            separatorFrames: layoutResult.separatorFrames
         )
     }
 
@@ -247,11 +285,15 @@ struct CandidatePanelLayoutEngine {
                 panelSize: CGSize(width: ceil(width), height: height),
                 rowHeight: configuration.horizontalRowHeight,
                 itemSpacing: configuration.horizontalItemSpacing,
+                separatorExtraSpacing: 0,
+                separatorAfterRowOffsets: [],
                 sharedShortcutLabelWidth: nil
             )
         case .vertical:
+            let separatorOffsets = headerSeparatorAfterRowOffsets(in: rows)
             guard let metrics = verticalMetrics(
                 rowCount: rows.count,
+                separatorCount: separatorOffsets.count,
                 availableHeight: availableHeight
             ) else {
                 return nil
@@ -271,28 +313,48 @@ struct CandidatePanelLayoutEngine {
                 ),
                 rowHeight: metrics.rowHeight,
                 itemSpacing: metrics.itemSpacing,
+                separatorExtraSpacing: metrics.separatorExtraSpacing,
+                separatorAfterRowOffsets: separatorOffsets,
                 sharedShortcutLabelWidth: sharedShortcutLabelWidth
             )
         }
     }
 
+    private func headerSeparatorAfterRowOffsets(in rows: [MeasuredRow]) -> Set<Int> {
+        guard rows.count > 1 else {
+            return []
+        }
+        var offsets: Set<Int> = []
+        for index in 0..<(rows.count - 1) {
+            if rows[index].row.kind.isFixedHeaderRow && !rows[index + 1].row.kind.isFixedHeaderRow {
+                offsets.insert(index)
+            }
+        }
+        return offsets
+    }
+
     private func verticalMetrics(
         rowCount: Int,
+        separatorCount: Int,
         availableHeight: CGFloat
-    ) -> (height: CGFloat, rowHeight: CGFloat, itemSpacing: CGFloat)? {
+    ) -> (height: CGFloat, rowHeight: CGFloat, itemSpacing: CGFloat, separatorExtraSpacing: CGFloat)? {
         guard rowCount > 0 else {
             return nil
         }
+        let desiredSeparatorExtra = separatorCount > 0 ? configuration.headerSeparatorExtraSpacing : 0
         let naturalHeight = verticalHeight(
             rowCount: rowCount,
             rowHeight: configuration.verticalRowHeight,
-            itemSpacing: configuration.verticalItemSpacing
+            itemSpacing: configuration.verticalItemSpacing,
+            separatorCount: separatorCount,
+            separatorExtraSpacing: desiredSeparatorExtra
         )
         guard naturalHeight > availableHeight else {
             return (
                 height: naturalHeight,
                 rowHeight: configuration.verticalRowHeight,
-                itemSpacing: configuration.verticalItemSpacing
+                itemSpacing: configuration.verticalItemSpacing,
+                separatorExtraSpacing: desiredSeparatorExtra
             )
         }
 
@@ -301,28 +363,51 @@ struct CandidatePanelLayoutEngine {
             return nil
         }
 
+        let remainingAboveMinRows = availableContentHeight - CGFloat(rowCount) * configuration.minimumVerticalRowHeight
+        let separatorExtraSpacing: CGFloat
+        if separatorCount > 0 {
+            let maxSeparatorBudget = remainingAboveMinRows / CGFloat(separatorCount)
+            separatorExtraSpacing = min(desiredSeparatorExtra, max(0, maxSeparatorBudget))
+        } else {
+            separatorExtraSpacing = 0
+        }
+        let remainingAfterSeparators = availableContentHeight - CGFloat(separatorCount) * separatorExtraSpacing
         let gapCount = max(rowCount - 1, 0)
         let itemSpacing = min(
             configuration.verticalItemSpacing,
             gapCount > 0
-                ? (availableContentHeight - CGFloat(rowCount) * configuration.minimumVerticalRowHeight) / CGFloat(gapCount)
+                ? (remainingAfterSeparators - CGFloat(rowCount) * configuration.minimumVerticalRowHeight) / CGFloat(gapCount)
                 : 0
         )
         let rowHeight = max(
             configuration.minimumVerticalRowHeight,
-            (availableContentHeight - CGFloat(gapCount) * itemSpacing) / CGFloat(rowCount)
+            (remainingAfterSeparators - CGFloat(gapCount) * itemSpacing) / CGFloat(rowCount)
         )
         return (
-            height: verticalHeight(rowCount: rowCount, rowHeight: rowHeight, itemSpacing: itemSpacing),
+            height: verticalHeight(
+                rowCount: rowCount,
+                rowHeight: rowHeight,
+                itemSpacing: itemSpacing,
+                separatorCount: separatorCount,
+                separatorExtraSpacing: separatorExtraSpacing
+            ),
             rowHeight: rowHeight,
-            itemSpacing: itemSpacing
+            itemSpacing: itemSpacing,
+            separatorExtraSpacing: separatorExtraSpacing
         )
     }
 
-    private func verticalHeight(rowCount: Int, rowHeight: CGFloat, itemSpacing: CGFloat) -> CGFloat {
+    private func verticalHeight(
+        rowCount: Int,
+        rowHeight: CGFloat,
+        itemSpacing: CGFloat,
+        separatorCount: Int,
+        separatorExtraSpacing: CGFloat
+    ) -> CGFloat {
         configuration.contentInsets.vertical
             + CGFloat(rowCount) * rowHeight
             + CGFloat(max(rowCount - 1, 0)) * itemSpacing
+            + CGFloat(separatorCount) * separatorExtraSpacing
     }
 
     private func layoutItems(
@@ -331,17 +416,24 @@ struct CandidatePanelLayoutEngine {
         panelSize: CGSize,
         rowHeight: CGFloat,
         itemSpacing: CGFloat,
+        separatorExtraSpacing: CGFloat,
+        separatorAfterRowOffsets: Set<Int>,
         sharedShortcutLabelWidth: CGFloat?
-    ) -> [CandidatePanelLayoutItem] {
+    ) -> (items: [CandidatePanelLayoutItem], separatorFrames: [CGRect]) {
         switch orientation {
         case .horizontal:
-            return horizontalItems(for: rows, panelSize: panelSize, rowHeight: rowHeight)
+            return (
+                items: horizontalItems(for: rows, panelSize: panelSize, rowHeight: rowHeight),
+                separatorFrames: []
+            )
         case .vertical:
             return verticalItems(
                 for: rows,
                 panelSize: panelSize,
                 rowHeight: rowHeight,
                 itemSpacing: itemSpacing,
+                separatorExtraSpacing: separatorExtraSpacing,
+                separatorAfterRowOffsets: separatorAfterRowOffsets,
                 sharedShortcutLabelWidth: sharedShortcutLabelWidth
             )
         }
@@ -379,11 +471,19 @@ struct CandidatePanelLayoutEngine {
         panelSize: CGSize,
         rowHeight: CGFloat,
         itemSpacing: CGFloat,
+        separatorExtraSpacing: CGFloat,
+        separatorAfterRowOffsets: Set<Int>,
         sharedShortcutLabelWidth: CGFloat?
-    ) -> [CandidatePanelLayoutItem] {
+    ) -> (items: [CandidatePanelLayoutItem], separatorFrames: [CGRect]) {
         let width = max(0, panelSize.width - configuration.contentInsets.horizontal)
         var y = configuration.contentInsets.top
-        return rows.map { row in
+        var items: [CandidatePanelLayoutItem] = []
+        items.reserveCapacity(rows.count)
+        var separatorFrames: [CGRect] = []
+        let separatorInsetX = configuration.contentInsets.left + configuration.itemInsets.left
+        let separatorWidth = max(0, panelSize.width - separatorInsetX * 2)
+
+        for (offset, row) in rows.enumerated() {
             let shortcutLabelWidth = shortcutLabelWidth(
                 for: row,
                 sharedShortcutLabelWidth: sharedShortcutLabelWidth
@@ -394,20 +494,35 @@ struct CandidatePanelLayoutEngine {
                 width: width,
                 height: rowHeight
             )
-            y += rowHeight + itemSpacing
             let textLimit = textWidthLimit(
                 for: row,
                 itemWidth: width,
                 shortcutLabelWidth: shortcutLabelWidth
             )
-            return CandidatePanelLayoutItem(
-                rowIndex: row.rowIndex,
-                frame: frame,
-                textWidthLimit: textLimit,
-                isTruncated: row.textWidth > textLimit,
-                shortcutLabelWidth: shortcutLabelWidth
+            items.append(
+                CandidatePanelLayoutItem(
+                    rowIndex: row.rowIndex,
+                    frame: frame,
+                    textWidthLimit: textLimit,
+                    isTruncated: row.textWidth > textLimit,
+                    shortcutLabelWidth: shortcutLabelWidth
+                )
             )
+            let totalGap = itemSpacing + (separatorAfterRowOffsets.contains(offset) ? separatorExtraSpacing : 0)
+            if separatorAfterRowOffsets.contains(offset), separatorWidth > 0 {
+                let gapMidY = frame.maxY + (totalGap - configuration.headerSeparatorThickness) / 2
+                separatorFrames.append(
+                    CGRect(
+                        x: separatorInsetX,
+                        y: floor(gapMidY),
+                        width: separatorWidth,
+                        height: configuration.headerSeparatorThickness
+                    )
+                )
+            }
+            y += rowHeight + totalGap
         }
+        return (items: items, separatorFrames: separatorFrames)
     }
 
     private func origin(
@@ -495,6 +610,7 @@ struct CandidatePanelLayoutEngine {
     private func naturalItemWidth(for row: MeasuredRow, shortcutLabelWidth: CGFloat) -> CGFloat {
         configuration.itemInsets.horizontal
             + shortcutSlotWidth(shortcutLabelWidth: shortcutLabelWidth)
+            + aiBadgeSlotWidth(for: row)
             + accessorySlotWidth(for: row)
             + row.textWidth
     }
@@ -509,6 +625,7 @@ struct CandidatePanelLayoutEngine {
             itemWidth
                 - configuration.itemInsets.horizontal
                 - shortcutSlotWidth(shortcutLabelWidth: shortcutLabelWidth)
+                - aiBadgeSlotWidth(for: row)
                 - accessorySlotWidth(for: row)
         )
     }
@@ -535,6 +652,13 @@ struct CandidatePanelLayoutEngine {
             return 0
         }
         return shortcutLabelWidth + configuration.shortcutTextSpacing
+    }
+
+    private func aiBadgeSlotWidth(for row: MeasuredRow) -> CGFloat {
+        guard row.row.showsAIBadge else {
+            return 0
+        }
+        return configuration.aiBadgeWidth + configuration.aiBadgeSpacing
     }
 
     private func accessorySlotWidth(for row: MeasuredRow) -> CGFloat {

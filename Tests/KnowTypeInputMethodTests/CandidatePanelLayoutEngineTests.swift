@@ -234,6 +234,62 @@ final class CandidatePanelLayoutEngineTests: XCTestCase {
         XCTAssertEqual(plan?.orientation, .vertical)
         XCTAssertEqual(plan?.items.first?.rowIndex, 0)
         XCTAssertEqual(plan?.items.dropFirst().map(\.rowIndex), [1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(plan?.separatorFrames.count, 1)
+    }
+
+    func testReadyAIRecommendationRowReservesBadgeSlotInLayoutWidth() {
+        let engine = engine(defaultTextWidth: 40, defaultShortcutWidth: 8)
+        let model = CandidatePanelRenderModel(
+            title: "KnowType",
+            previewText: nil,
+            rows: [
+                CandidatePanelRenderRow(
+                    kind: .prefixCandidate,
+                    selection: .prefixCandidate(0),
+                    shortcutLabel: "1",
+                    text: "知键",
+                    isSelected: true,
+                    visualRole: .lockedPrefix
+                ),
+                CandidatePanelRenderRow(
+                    kind: .aiRecommendation,
+                    selection: .aiRecommendation,
+                    shortcutLabel: "⇥",
+                    text: "知键输入法",
+                    isSelected: false,
+                    visualRole: .aiRecommendation
+                ),
+                CandidatePanelRenderRow(
+                    kind: .prefixCandidate,
+                    selection: .prefixCandidate(1),
+                    shortcutLabel: "2",
+                    text: "指尖",
+                    isSelected: false,
+                    visualRole: .lockedPrefix
+                ),
+                CandidatePanelRenderRow(
+                    kind: .prefixCandidate,
+                    selection: .prefixCandidate(2),
+                    shortcutLabel: "3",
+                    text: "之间",
+                    isSelected: false,
+                    visualRole: .lockedPrefix
+                )
+            ]
+        )
+
+        let plan = engine.layout(
+            model: model,
+            anchorRect: CGRect(x: 100, y: 400, width: 0, height: 18),
+            screenProvider: screenProvider()
+        )
+
+        XCTAssertEqual(plan?.orientation, .horizontal)
+        let prefixWidth = plan?.items[0].frame.width ?? 0
+        let aiWidth = plan?.items[1].frame.width ?? 0
+        let expectedBadgeSlot = engine.configuration.aiBadgeWidth + engine.configuration.aiBadgeSpacing
+        XCTAssertEqual(aiWidth - prefixWidth, expectedBadgeSlot)
+        XCTAssertEqual(plan?.items[1].textWidthLimit, 40)
     }
 
     func testVerticalLayoutAlignsOnlyRowsWithShortcutToPageMaxShortcutWidth() {

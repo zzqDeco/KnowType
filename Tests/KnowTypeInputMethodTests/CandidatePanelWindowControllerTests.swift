@@ -71,6 +71,81 @@ final class CandidatePanelWindowControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testReadyAIRowRendersSparkleBadgeAndPreeditSeparatorAndHoverHighlight() throws {
+        let contentView = CandidatePanelContentView(appearance: .snapshotLight)
+        let model = CandidatePanelRenderModel(
+            title: "KnowType",
+            previewText: nil,
+            rows: [
+                CandidatePanelRenderRow(
+                    kind: .preedit,
+                    selection: nil,
+                    shortcutLabel: nil,
+                    text: "zhi jian",
+                    isSelected: false,
+                    isEnabled: true,
+                    visualRole: .rawInput
+                ),
+                CandidatePanelRenderRow(
+                    kind: .prefixCandidate,
+                    selection: .prefixCandidate(0),
+                    shortcutLabel: "1",
+                    text: "知键",
+                    isSelected: true,
+                    visualRole: .lockedPrefix
+                ),
+                CandidatePanelRenderRow(
+                    kind: .aiRecommendation,
+                    selection: .aiRecommendation,
+                    shortcutLabel: "⇥",
+                    text: "知键输入法",
+                    isSelected: false,
+                    visualRole: .aiRecommendation
+                ),
+                CandidatePanelRenderRow(
+                    kind: .prefixCandidate,
+                    selection: .prefixCandidate(1),
+                    shortcutLabel: "2",
+                    text: "指尖",
+                    isSelected: false,
+                    visualRole: .lockedPrefix
+                )
+            ]
+        )
+        let layoutPlan = try XCTUnwrap(
+            CandidatePanelLayoutEngine(
+                configuration: CandidatePanelAppearance.snapshotLight.layoutConfiguration(layoutMode: .adaptive),
+                textMeasurer: WindowControllerCandidatePanelTextMeasurer(defaultTextWidth: 64)
+            ).layout(
+                model: model,
+                anchorRect: CGRect(x: 100, y: 400, width: 0, height: 18),
+                screenProvider: fakeScreenProvider()
+            )
+        )
+
+        contentView.setFrameSize(layoutPlan.panelSize)
+        contentView.update(model: model, layoutPlan: layoutPlan)
+
+        let badges = contentView.allDescendants().compactMap { $0 as? AICandidateBadgeView }
+        let separators = contentView.allDescendants().compactMap { $0 as? CandidateHeaderSeparatorView }
+        let items = contentView.allDescendants().compactMap { $0 as? CandidateItemView }
+
+        XCTAssertEqual(badges.count, 1)
+        XCTAssertEqual(separators.count, 1)
+        XCTAssertEqual(items.count, 4)
+
+        let secondPrefixItem = items[3]
+        let normalBackground = secondPrefixItem.layer?.backgroundColor
+        contentView.updateHoverSelectionForTesting(.prefixCandidate(1))
+        let hoveredBackground = secondPrefixItem.layer?.backgroundColor
+        contentView.updateHoverSelectionForTesting(nil)
+        let clearedBackground = secondPrefixItem.layer?.backgroundColor
+
+        XCTAssertNotEqual(normalBackground, hoveredBackground)
+        XCTAssertEqual(normalBackground, clearedBackground)
+    }
+
+    @MainActor
     func testUpdateMovesExistingWindowWhenAnchorMoves() {
         let contentView = FakeCandidatePanelContentRenderer()
         let window = FakeCandidatePanelWindow()

@@ -10,6 +10,7 @@ let package = Package(
     ],
     products: [
         .library(name: "KnowTypeCore", targets: ["KnowTypeCore"]),
+        .library(name: "KnowTypeDesignSystem", targets: ["KnowTypeDesignSystem"]),
         .library(name: "KnowTypeProviders", targets: ["KnowTypeProviders"]),
         .library(name: "KnowTypeAI", targets: ["KnowTypeAI"]),
         .library(name: "KnowTypeSettingsUI", targets: ["KnowTypeSettingsUI"]),
@@ -24,6 +25,14 @@ let package = Package(
         .target(
             name: "KnowTypeCore",
             path: "Sources/KnowTypeCore"
+        ),
+        .target(
+            name: "KnowTypeDesignSystem",
+            path: "Sources/KnowTypeDesignSystem",
+            linkerSettings: [
+                .linkedFramework("AppKit", .when(platforms: [.macOS])),
+                .linkedFramework("SwiftUI", .when(platforms: [.macOS]))
+            ]
         ),
         .target(
             name: "KnowTypeProviders",
@@ -49,7 +58,7 @@ let package = Package(
         ),
         .target(
             name: "KnowTypeInputMethod",
-            dependencies: ["KnowTypeCore", "KnowTypeProviders", "KnowTypeAI", "KnowTypeSettingsUI", "KnowTypeRimeBridge"],
+            dependencies: ["KnowTypeCore", "KnowTypeDesignSystem", "KnowTypeProviders", "KnowTypeAI", "KnowTypeSettingsUI", "KnowTypeRimeBridge"],
             path: "Sources/KnowTypeInputMethod",
             linkerSettings: [
                 .linkedFramework("AppKit", .when(platforms: [.macOS])),
@@ -59,7 +68,7 @@ let package = Package(
         ),
         .target(
             name: "KnowTypeSettingsUI",
-            dependencies: ["KnowTypeCore", "KnowTypeProviders", "KnowTypeAI"],
+            dependencies: ["KnowTypeCore", "KnowTypeDesignSystem", "KnowTypeProviders", "KnowTypeAI"],
             path: "Sources/KnowTypeSettingsUI",
             resources: [
                 .process("Resources")
@@ -112,6 +121,11 @@ let package = Package(
             path: "Tests/KnowTypeCoreTests"
         ),
         .testTarget(
+            name: "KnowTypeDesignSystemTests",
+            dependencies: ["KnowTypeDesignSystem"],
+            path: "Tests/KnowTypeDesignSystemTests"
+        ),
+        .testTarget(
             name: "KnowTypeProvidersTests",
             dependencies: ["KnowTypeCore", "KnowTypeProviders"],
             path: "Tests/KnowTypeProvidersTests"
@@ -123,13 +137,14 @@ let package = Package(
         ),
         .testTarget(
             name: "KnowTypeSettingsAppTests",
-            dependencies: ["KnowTypeCore", "KnowTypeSettingsUI", "KnowTypeProviders", "KnowTypeAI"],
+            dependencies: ["KnowTypeCore", "KnowTypeDesignSystem", "KnowTypeSettingsUI", "KnowTypeProviders", "KnowTypeAI"],
             path: "Tests/KnowTypeSettingsAppTests"
         ),
         .testTarget(
             name: "KnowTypeInputMethodTests",
             dependencies: [
                 "KnowTypeCore",
+                "KnowTypeDesignSystem",
                 "KnowTypeInputMethod",
                 "KnowTypeInputSourceSupport",
                 "KnowTypeDiagnosticsTool",
