@@ -1,3 +1,4 @@
+import KnowTypeDesignSystem
 import SwiftUI
 
 public struct ProviderProfilesView: View {
@@ -109,7 +110,11 @@ private struct SettingsSidebarView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+        .navigationSplitViewColumnWidth(
+            min: SettingsLayoutTokens.sidebarMinWidth,
+            ideal: SettingsLayoutTokens.sidebarIdealWidth,
+            max: SettingsLayoutTokens.sidebarMaxWidth
+        )
         .searchable(text: $searchText, prompt: settingsString("settings.search.prompt"))
     }
 }

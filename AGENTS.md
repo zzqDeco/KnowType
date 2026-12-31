@@ -31,11 +31,12 @@ git diff --check
 ## Architecture
 
 - `Sources/KnowTypeCore/`: product models, runtime/mode preferences, text protection, prefix-locked continuation.
+- `Sources/KnowTypeDesignSystem/`: shared Design Tokens (spacing, radius, typography, semantic colors, layout metrics, motion) and `CandidatePanelTheme` bridging AppKit and SwiftUI with zero business dependencies.
 - `Sources/KnowTypeProviders/`: provider configuration, HTTP client abstraction, structured response normalization, and protocol adapters.
 - `Sources/KnowTypeAI/`: real-time AI recommendation runtime, context memory digest, accepted learning/feedback, lexical profiles, and unified read-only installation diagnostics (`InstallationDiagnosticsSnapshot`).
-- `Sources/KnowTypeInputMethod/`: IMK controller, Rime conversion bridge, input actions, candidate state, candidate panel, and key behavior.
+- `Sources/KnowTypeInputMethod/`: IMK controller, Rime conversion bridge, input actions, candidate state, modular AppKit candidate panel (`UI/`), and key behavior.
 - `Sources/KnowTypeInputMethodApp/`: local input method app entry point.
-- `Sources/KnowTypeSettingsUI/`: shared SwiftUI settings and provider profile editing.
+- `Sources/KnowTypeSettingsUI/`: shared SwiftUI settings pages, reusable UI primitives (`Components/`), and provider profile editing.
 - `Sources/KnowTypeDiagnosticsTool/`: read-only CLI wrapper for `InstallationDiagnosticsSnapshot`.
 - `Sources/KnowTypeInputSourceTool/`: TIS registration, preference repair, and provider-storage migration CLI.
 - `Sources/KnowTypeAcceptedLearningTool/`: CLI for accepted-learning status, rebuild, and clear operations.

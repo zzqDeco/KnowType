@@ -1,5 +1,6 @@
 import Foundation
 import KnowTypeCore
+import KnowTypeDesignSystem
 import KnowTypeProviders
 
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable, Sendable {
@@ -88,10 +89,20 @@ struct SettingsSigningBadgePresentation: Equatable, Sendable {
     var tone: SettingsSigningTrustTone
 }
 
+struct SettingsOverviewCardPresentation: Equatable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var value: String
+    var systemImage: String
+    var tone: DesignSemanticTone
+    var badge: SettingsSigningBadgePresentation?
+}
+
 struct SettingsOverviewPresentation: Equatable, Sendable {
     var title: String
     var subtitle: String
     var statusRows: [SettingsKeyValuePresentation]
+    var statusCards: [SettingsOverviewCardPresentation]
     var signingBadge: SettingsSigningBadgePresentation?
     var providerLoadErrorMessage: String?
     var checkInstallActionLabel: String
@@ -114,6 +125,8 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
         self.openLogsActionLabel = SettingsLocalization.string("settings.overview.action.openLogs")
 
         let inputStatus: String
+        let inputTone: DesignSemanticTone
+        let resolvedSigningBadge: SettingsSigningBadgePresentation?
         if let diagnosticsStatus {
             switch diagnosticsStatus.bundleStatus {
             case .installed(let version):
@@ -121,61 +134,102 @@ struct SettingsOverviewPresentation: Equatable, Sendable {
                     format: SettingsLocalization.string("settings.overview.input.installed"),
                     version
                 )
+                inputTone = diagnosticsStatus.signingTrustTone == .error ? .danger : .verified
             case .missing:
                 inputStatus = SettingsLocalization.string("settings.overview.input.needsCheck")
+                inputTone = .warning
             }
             if diagnosticsStatus.bundleExists || diagnosticsStatus.codeSigning.signatureKind == .invalid {
-                self.signingBadge = SettingsSigningBadgePresentation(
+                resolvedSigningBadge = SettingsSigningBadgePresentation(
                     label: SettingsLocalization.string("settings.diagnostics.install.signing"),
                     text: diagnosticsStatus.signingTrustSummary,
                     tone: diagnosticsStatus.signingTrustTone
                 )
             } else {
-                self.signingBadge = nil
+                resolvedSigningBadge = nil
             }
         } else {
             inputStatus = SettingsLocalization.string("settings.overview.input.checking")
-            self.signingBadge = nil
+            inputTone = .neutral
+            resolvedSigningBadge = nil
         }
+        self.signingBadge = resolvedSigningBadge
 
         self.providerLoadErrorMessage = isPersistenceBlocked ? providerLoadErrorMessage : nil
 
         let activeProfile = profiles.first(where: \.isDefault)
         let aiStatus: String
+        let aiTone: DesignSemanticTone
         if isPersistenceBlocked {
             aiStatus = SettingsLocalization.string("settings.overview.ai.loadFailed")
+            aiTone = .danger
         } else if runtimePreferences.cloudContinuationEnabled {
             if let activeProfile {
                 aiStatus = String(
                     format: SettingsLocalization.string("settings.overview.ai.enabled"),
                     activeProfile.displayName
                 )
+                aiTone = .aiAccent
             } else {
                 aiStatus = SettingsLocalization.string("settings.overview.ai.needsService")
+                aiTone = .warning
             }
         } else {
             aiStatus = SettingsLocalization.string("settings.overview.ai.disabled")
+            aiTone = .neutral
         }
 
         let privacyStatus = runtimePreferences.cloudContinuationEnabled
             ? SettingsLocalization.string("settings.overview.privacy.cloudEnabled")
             : SettingsLocalization.string("settings.overview.privacy.localOnly")
+        let privacyTone: DesignSemanticTone = runtimePreferences.cloudContinuationEnabled ? .info : .verified
+
+        let inputLabel = SettingsLocalization.string("settings.overview.input")
+        let aiLabel = SettingsLocalization.string("settings.overview.ai")
+        let privacyLabel = SettingsLocalization.string("settings.overview.privacy")
 
         self.statusRows = [
             SettingsKeyValuePresentation(
                 id: "overview.input",
-                label: SettingsLocalization.string("settings.overview.input"),
+                label: inputLabel,
                 value: inputStatus
             ),
             SettingsKeyValuePresentation(
                 id: "overview.ai",
-                label: SettingsLocalization.string("settings.overview.ai"),
+                label: aiLabel,
                 value: aiStatus
             ),
             SettingsKeyValuePresentation(
                 id: "overview.privacy",
-                label: SettingsLocalization.string("settings.overview.privacy"),
+                label: privacyLabel,
                 value: privacyStatus
+            )
+        ]
+
+        self.statusCards = [
+            SettingsOverviewCardPresentation(
+                id: "overview.input",
+                title: inputLabel,
+                value: inputStatus,
+                systemImage: "keyboard",
+                tone: inputTone,
+                badge: resolvedSigningBadge
+            ),
+            SettingsOverviewCardPresentation(
+                id: "overview.ai",
+                title: aiLabel,
+                value: aiStatus,
+                systemImage: "sparkles",
+                tone: aiTone,
+                badge: nil
+            ),
+            SettingsOverviewCardPresentation(
+                id: "overview.privacy",
+                title: privacyLabel,
+                value: privacyStatus,
+                systemImage: "lock.shield",
+                tone: privacyTone,
+                badge: nil
             )
         ]
     }

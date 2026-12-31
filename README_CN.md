@@ -488,11 +488,12 @@ Accepted AI learning 与本地词汇画像同样只拦截 secret-like 及独立 
 
 ```text
 Sources/KnowTypeCore/           产品模型、保护规则、纠错、延续
+Sources/KnowTypeDesignSystem/   共享设计 Token 与 CandidatePanelTheme（桥接 AppKit / SwiftUI）
 Sources/KnowTypeProviders/      Provider profile、运行时加载、adapter
 Sources/KnowTypeAI/             AI 推荐、上下文记忆、纠错说明
-Sources/KnowTypeInputMethod/    IMK controller、会话动作、候选窗
+Sources/KnowTypeInputMethod/    IMK controller、会话动作、模块化 AppKit 候选窗（UI/）
 Sources/KnowTypeInputMethodApp/ 本地 macOS 输入法 app 入口
-Sources/KnowTypeSettingsUI/     共享 SwiftUI 设置 UI
+Sources/KnowTypeSettingsUI/     共享 SwiftUI 设置 UI 与可复用基础组件（Components/）
 Tests/                          单元测试
 Resources/                      macOS bundle 资源
 ```

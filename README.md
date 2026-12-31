@@ -603,11 +603,12 @@ Repository layout:
 
 ```text
 Sources/KnowTypeCore/           Product models, protection, correction, continuation
+Sources/KnowTypeDesignSystem/   Shared Design Tokens and CandidatePanelTheme (AppKit/SwiftUI)
 Sources/KnowTypeProviders/      Provider profiles, runtime loading, adapters
 Sources/KnowTypeAI/             AI recommendation, context memory, correction instructions
-Sources/KnowTypeInputMethod/    IMK controller, session actions, candidate panel
+Sources/KnowTypeInputMethod/    IMK controller, session actions, modular AppKit candidate panel (UI/)
 Sources/KnowTypeInputMethodApp/ Local macOS input-method app entry point
-Sources/KnowTypeSettingsUI/     Shared SwiftUI settings UI
+Sources/KnowTypeSettingsUI/     Shared SwiftUI settings UI and reusable Components/
 Tests/                          Unit tests
 Resources/                      macOS bundle resources
 ```

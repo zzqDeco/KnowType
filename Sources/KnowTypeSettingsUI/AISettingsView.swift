@@ -1,4 +1,5 @@
 import KnowTypeCore
+import KnowTypeDesignSystem
 import KnowTypeProviders
 import SwiftUI
 
@@ -27,22 +28,25 @@ struct AISettingsView: View {
         SettingsForm(title: SettingsSection.aiProvider.title) {
             if viewModel.isPersistenceBlocked {
                 Section(settingsString("settings.provider.recovery.title")) {
-                    Text(settingsString("settings.provider.recovery.description"))
-                        .foregroundStyle(.secondary)
-                    if let message = viewModel.lastErrorMessage {
-                        Text(message)
-                            .foregroundStyle(.red)
-                    }
-                    HStack {
-                        Button {
-                            _ = viewModel.reloadProfiles()
-                        } label: {
-                            Label(settingsString("settings.provider.recovery.reload"), systemImage: "arrow.clockwise")
-                        }
-                        Button(role: .destructive) {
-                            showResetConfirmation = true
-                        } label: {
-                            Label(settingsString("settings.provider.recovery.reset"), systemImage: "arrow.counterclockwise")
+                    InlineNoticeBanner(
+                        tone: .danger,
+                        title: settingsString("settings.provider.recovery.title"),
+                        messages: [
+                            settingsString("settings.provider.recovery.description"),
+                            viewModel.lastErrorMessage
+                        ].compactMap { $0 }
+                    ) {
+                        HStack(spacing: DesignSpacing.md) {
+                            Button {
+                                _ = viewModel.reloadProfiles()
+                            } label: {
+                                Label(settingsString("settings.provider.recovery.reload"), systemImage: "arrow.clockwise")
+                            }
+                            Button(role: .destructive) {
+                                showResetConfirmation = true
+                            } label: {
+                                Label(settingsString("settings.provider.recovery.reset"), systemImage: "arrow.counterclockwise")
+                            }
                         }
                     }
                 }
@@ -51,18 +55,18 @@ struct AISettingsView: View {
             Section(settingsString("settings.provider.section.continuation")) {
                 Toggle(settingsString("settings.provider.cloudContinuation"), isOn: cloudContinuationEnabledBinding)
                 if let message = runtimePreferencesViewModel.lastErrorMessage {
-                    Text(message)
-                        .foregroundStyle(.red)
+                    InlineNoticeBanner(tone: .danger, message: message)
                 }
             }
 
             Section(settingsString("settings.provider.section.service")) {
                 if viewModel.isPersistenceBlocked {
-                    Text(settingsString("settings.overview.ai.loadFailed"))
-                        .foregroundStyle(.red)
+                    InlineNoticeBanner(tone: .danger, message: settingsString("settings.overview.ai.loadFailed"))
                 } else if viewModel.profiles.isEmpty {
-                    Text(settingsString("settings.provider.noProfiles.userFacing"))
-                        .foregroundStyle(.secondary)
+                    InlineNoticeBanner(
+                        tone: .info,
+                        message: settingsString("settings.provider.noProfiles.userFacing")
+                    )
                 } else {
                     Picker(settingsString("settings.provider.currentProfile"), selection: profileSelectionBinding) {
                         ForEach(viewModel.profiles) { profile in
@@ -77,24 +81,25 @@ struct AISettingsView: View {
 
                 LabeledContent(settingsString("settings.provider.serviceSummary"), value: currentServiceSummary)
 
-                Button {
+                AsyncActionButton(
+                    title: savedConnectionPresentation.testButtonLabel,
+                    systemImage: "network",
+                    isBusy: savedConnectionPresentation.isTesting,
+                    isDisabled: viewModel.isPersistenceBlocked || activeProfileID == nil
+                ) {
                     Task {
                         await viewModel.testSavedProfileConnection()
                     }
-                } label: {
-                    Label(savedConnectionPresentation.testButtonLabel, systemImage: "network")
                 }
-                .disabled(viewModel.isPersistenceBlocked || activeProfileID == nil || savedConnectionPresentation.isTesting)
 
-                if savedConnectionPresentation.showsProgress {
-                    ProgressView()
-                } else if let message = savedConnectionPresentation.message {
-                    connectionStatusMessage(message)
+                if !savedConnectionPresentation.showsProgress,
+                   let message = savedConnectionPresentation.message {
+                    connectionStatusBanner(message)
                 }
             }
 
             Section(settingsString("settings.provider.section.profile")) {
-                HStack {
+                HStack(spacing: DesignSpacing.md) {
                     Menu {
                         ForEach(ProviderKind.allCases, id: \.self) { kind in
                             Button(kind.settingsDisplayName) {
@@ -107,12 +112,11 @@ struct AISettingsView: View {
                     .disabled(viewModel.isPersistenceBlocked)
 
                     if !viewModel.isEditingNewDraft && viewModel.hasUnsavedChanges {
-                        Text(settingsString("settings.provider.unsavedChanges"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.14), in: Capsule())
+                        StatusPillBadge(
+                            text: settingsString("settings.provider.unsavedChanges"),
+                            systemImage: "pencil.circle.fill",
+                            tone: .warning
+                        )
                     }
 
                     Spacer()
@@ -164,14 +168,14 @@ struct AISettingsView: View {
                 Divider()
 
                 Text(draftPresentation.secret.sectionTitle)
-                    .font(.headline)
+                    .font(DesignTypography.Settings.sectionHeading)
                 SecureField(draftPresentation.secret.apiKeyFieldPrompt, text: $viewModel.draft.apiKey)
                 if let reference = draftPresentation.secret.reference {
                     LabeledContent(reference.label, value: reference.value)
-                        .font(.caption)
+                        .font(DesignTypography.Settings.monospacedCaption)
                 }
                 Text(draftPresentation.secret.helpText)
-                    .font(.caption)
+                    .font(DesignTypography.Settings.caption)
                     .foregroundStyle(.secondary)
                 if viewModel.hasSavedSecretForDraft {
                     Button(role: .destructive) {
@@ -189,7 +193,7 @@ struct AISettingsView: View {
 
                     Divider()
 
-                    ProviderHeadersEditor(
+                    ProviderHeadersSection(
                         draftID: viewModel.draft.id,
                         syncRevision: viewModel.draftSyncRevision,
                         headers: $viewModel.draft.headers,
@@ -199,10 +203,10 @@ struct AISettingsView: View {
                     if draftPresentation.showsCustomHTTPFields {
                         Divider()
                         Text(settingsString("settings.provider.advancedCustomHTTP"))
-                            .font(.headline)
+                            .font(DesignTypography.Settings.sectionHeading)
                         TextEditor(text: $viewModel.draft.customBodyTemplate)
-                            .font(.system(.body, design: .monospaced))
-                            .frame(minHeight: 120)
+                            .font(DesignTypography.Settings.monospacedBody)
+                            .frame(minHeight: SettingsLayoutTokens.customHTTPEditorMinHeight)
                         TextField(draftPresentation.customResponsePathLabel, text: $viewModel.draft.customResponsePath)
                     }
                 }
@@ -210,14 +214,16 @@ struct AISettingsView: View {
                 Divider()
 
                 HStack {
-                    Button {
+                    AsyncActionButton(
+                        title: draftConnectionPresentation.testButtonLabel,
+                        systemImage: "network",
+                        isBusy: draftConnectionPresentation.isTesting,
+                        isDisabled: viewModel.isPersistenceBlocked
+                    ) {
                         Task {
                             await viewModel.testDraftConnection()
                         }
-                    } label: {
-                        Label(draftConnectionPresentation.testButtonLabel, systemImage: "network")
                     }
-                    .disabled(viewModel.isPersistenceBlocked || draftConnectionPresentation.isTesting)
 
                     Spacer()
 
@@ -230,26 +236,24 @@ struct AISettingsView: View {
                     .keyboardShortcut("s", modifiers: [.command])
                 }
 
-                if draftConnectionPresentation.showsProgress {
-                    ProgressView()
-                } else if let message = draftConnectionPresentation.message {
-                    connectionStatusMessage(message)
+                if !draftConnectionPresentation.showsProgress,
+                   let message = draftConnectionPresentation.message {
+                    connectionStatusBanner(message)
                 }
             }
 
             if validationPresentation.isVisible {
                 Section(validationPresentation.title) {
-                    ForEach(validationPresentation.messages, id: \.self) { error in
-                        Text(error)
-                            .foregroundStyle(.red)
-                    }
+                    InlineNoticeBanner(
+                        tone: .danger,
+                        messages: validationPresentation.messages
+                    )
                 }
             }
 
             if !viewModel.isPersistenceBlocked, let lastErrorMessage = lastErrorPresentation.message {
                 Section(lastErrorPresentation.title) {
-                    Text(lastErrorMessage)
-                        .foregroundStyle(.red)
+                    InlineNoticeBanner(tone: .danger, message: lastErrorMessage)
                 }
             }
         }
@@ -399,72 +403,35 @@ struct AISettingsView: View {
     }
 
     @ViewBuilder
-    private func connectionStatusMessage(_ message: ProviderStatusMessagePresentation) -> some View {
+    private func connectionStatusBanner(_ message: ProviderStatusMessagePresentation) -> some View {
         switch message.tone {
         case .secondary:
-            Text(message.text)
-                .foregroundStyle(.secondary)
+            InlineNoticeBanner(tone: .verified, message: message.text)
         case .error:
-            Text(message.text)
-                .foregroundStyle(.red)
+            InlineNoticeBanner(tone: .danger, message: message.text)
         }
     }
 }
 
-private struct ProviderHeadersEditor: View {
+private struct ProviderHeadersSection: View {
     let draftID: String
     let syncRevision: UInt64
     @Binding var headers: [String: String]
     @Binding var validationErrors: [String]
-    @State private var rows: [ProviderHeaderRow] = []
+    @State private var rows: [KeyValueEditorRow] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(settingsString("settings.provider.headers"))
-                    .font(.headline)
-                Spacer()
-                Button {
-                    rows.append(ProviderHeaderRow(key: "", value: ""))
-                } label: {
-                    Label(settingsString("settings.provider.headers.add"), systemImage: "plus")
-                }
-                .buttonStyle(.borderless)
-            }
-
-            if rows.isEmpty {
-                Text(settingsString("settings.provider.headers.empty"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach($rows) { $row in
-                    HStack(spacing: 8) {
-                        TextField(settingsString("settings.provider.headers.keyPlaceholder"), text: $row.key)
-                            .onChange(of: row.key) { _ in
-                                syncRowsToHeaders()
-                            }
-                        TextField(settingsString("settings.provider.headers.valuePlaceholder"), text: $row.value)
-                            .onChange(of: row.value) { _ in
-                                syncRowsToHeaders()
-                            }
-                        Button(role: .destructive) {
-                            rows.removeAll { $0.id == row.id }
-                            syncRowsToHeaders()
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .help(settingsString("settings.provider.headers.remove"))
-                    }
-                }
-            }
-
-            ForEach(validationErrors, id: \.self) { error in
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-        }
+        KeyValueRowsEditor(
+            title: settingsString("settings.provider.headers"),
+            addButtonTitle: settingsString("settings.provider.headers.add"),
+            emptyMessage: settingsString("settings.provider.headers.empty"),
+            keyPlaceholder: settingsString("settings.provider.headers.keyPlaceholder"),
+            valuePlaceholder: settingsString("settings.provider.headers.valuePlaceholder"),
+            removeHelpText: settingsString("settings.provider.headers.remove"),
+            rows: $rows,
+            validationErrors: validationErrors,
+            onRowsChanged: syncRowsToHeaders
+        )
         .onAppear {
             loadRowsFromHeaders()
         }
@@ -475,8 +442,9 @@ private struct ProviderHeadersEditor: View {
             loadRowsFromHeaders()
         }
         .onChange(of: headers) { newHeaders in
+            let headerRows = rows.map { ProviderHeaderRow(id: $0.id, key: $0.key, value: $0.value) }
             if validationErrors.isEmpty,
-               ProviderProfileEditingPolicy.normalizedHeaders(from: rows) != newHeaders {
+               ProviderProfileEditingPolicy.normalizedHeaders(from: headerRows) != newHeaders {
                 loadRowsFromHeaders()
             }
         }
@@ -484,23 +452,25 @@ private struct ProviderHeadersEditor: View {
 
     private func loadRowsFromHeaders() {
         rows = headers.keys.sorted().map { key in
-            ProviderHeaderRow(key: key, value: headers[key] ?? "")
+            KeyValueEditorRow(key: key, value: headers[key] ?? "")
         }
-        let rowErrors = ProviderProfileEditingPolicy.validateHeaderRows(rows)
+        let headerRows = rows.map { ProviderHeaderRow(id: $0.id, key: $0.key, value: $0.value) }
+        let rowErrors = ProviderProfileEditingPolicy.validateHeaderRows(headerRows)
         if validationErrors != rowErrors {
             validationErrors = rowErrors
         }
     }
 
     private func syncRowsToHeaders() {
-        let rowErrors = ProviderProfileEditingPolicy.validateHeaderRows(rows)
+        let headerRows = rows.map { ProviderHeaderRow(id: $0.id, key: $0.key, value: $0.value) }
+        let rowErrors = ProviderProfileEditingPolicy.validateHeaderRows(headerRows)
         if validationErrors != rowErrors {
             validationErrors = rowErrors
         }
         guard rowErrors.isEmpty else {
             return
         }
-        let updated = ProviderProfileEditingPolicy.normalizedHeaders(from: rows)
+        let updated = ProviderProfileEditingPolicy.normalizedHeaders(from: headerRows)
         if headers != updated {
             headers = updated
         }
