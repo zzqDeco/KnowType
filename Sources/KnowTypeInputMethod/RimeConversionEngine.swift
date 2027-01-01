@@ -133,6 +133,29 @@ public extension KnowTypeConversionEngine {
 }
 
 public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Sendable {
+    private final class ActiveCompositionRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var activeEngineIDs: Set<ObjectIdentifier> = []
+
+        func setComposing(_ isComposing: Bool, for id: ObjectIdentifier) {
+            lock.lock()
+            if isComposing {
+                activeEngineIDs.insert(id)
+            } else {
+                activeEngineIDs.remove(id)
+            }
+            lock.unlock()
+        }
+
+        var hasActiveCompositions: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return !activeEngineIDs.isEmpty
+        }
+    }
+
+    private static let activeCompositionRegistry = ActiveCompositionRegistry()
+
     private let nativeConfiguration: NativeRimeConfiguration?
     private var nativeSession: NativeRimeSession?
     private var nativeSessionCreationFailedUntilReset = false
@@ -143,6 +166,7 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
     private let configuredSchemaID: String
     private var desiredInputModeSnapshot: InputModeSnapshot
     private var appliedNativeInputModeSnapshot: InputModeSnapshot?
+    private var isRegisteredAsComposing = false
 
     public var isNativeActive: Bool {
         nativeSession != nil && !nativeBypassUntilReset
@@ -165,7 +189,14 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
     }
 
     public var activeSchemaID: String {
-        nativeSession?.currentSchemaID() ?? configuredSchemaID
+        guard let nativeSession, nativeSession.isAlive else {
+            return configuredSchemaID
+        }
+        return nativeSession.currentSchemaID() ?? configuredSchemaID
+    }
+
+    static func canPerformBackgroundMaintenance() -> Bool {
+        !activeCompositionRegistry.hasActiveCompositions && !NativeRimeSession.isSpeculativePrewarmInFlight
     }
 
     public init(
@@ -178,6 +209,12 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
         self.currentSnapshot = Self.unavailableSnapshot(rawInput: "")
         self.desiredInputModeSnapshot = inputModeSnapshot
         self.appliedNativeInputModeSnapshot = nil
+    }
+
+    deinit {
+        if isRegisteredAsComposing {
+            Self.activeCompositionRegistry.setComposing(false, for: ObjectIdentifier(self))
+        }
     }
 
     @discardableResult
@@ -209,8 +246,13 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
         nativeSessionCreationFailedUntilReset = false
         nativeSessionPreemptedByPrewarm = false
         nativeRawInputMirror = ""
+        if let existingSession = nativeSession, !existingSession.isAlive {
+            nativeSession = nil
+            appliedNativeInputModeSnapshot = nil
+        }
         nativeSession?.reset()
         currentSnapshot = nativeSession?.snapshot() ?? Self.unavailableSnapshot(rawInput: "")
+        updateActiveCompositionRegistration()
     }
 
     public func synchronizeInputMode(_ snapshot: InputModeSnapshot) {
@@ -261,12 +303,19 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
             result.snapshot.rawInput = nativeRawInputMirror
         }
         currentSnapshot = result.snapshot
+        updateActiveCompositionRegistration()
         return result
     }
 
     private func ensureNativeSession(for key: ConversionEngineKey) -> (session: NativeRimeSession, replayedCommitText: String)? {
-        if let nativeSession {
-            return (nativeSession, "")
+        if let existingSession = nativeSession {
+            if existingSession.isAlive {
+                return (existingSession, "")
+            }
+            let preservedMirror = rawMirrorOrSnapshotInput()
+            nativeSession = nil
+            appliedNativeInputModeSnapshot = nil
+            nativeRawInputMirror = preservedMirror
         }
         guard !nativeSessionCreationFailedUntilReset,
               let nativeConfiguration else {
@@ -300,6 +349,7 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
                     nativeRawInputMirror = ""
                 }
                 currentSnapshot = replayedSnapshot
+                updateActiveCompositionRegistration()
             }
             success = true
             details = "schema=\(configuredSchemaID) success=true"
@@ -325,12 +375,28 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
     }
 
     private func synchronizeNativeInputModeIfNeeded() {
+        if let existingSession = nativeSession, !existingSession.isAlive {
+            let preservedMirror = rawMirrorOrSnapshotInput()
+            nativeSession = nil
+            appliedNativeInputModeSnapshot = nil
+            nativeRawInputMirror = preservedMirror
+            return
+        }
         guard appliedNativeInputModeSnapshot != desiredInputModeSnapshot,
               let nativeSession,
               nativeSession.synchronizeInputMode(desiredInputModeSnapshot.state) else {
             return
         }
         appliedNativeInputModeSnapshot = desiredInputModeSnapshot
+    }
+
+    private func updateActiveCompositionRegistration() {
+        let isComposing = currentSnapshot.hasComposition || !nativeRawInputMirror.isEmpty
+        guard isComposing != isRegisteredAsComposing else {
+            return
+        }
+        isRegisteredAsComposing = isComposing
+        Self.activeCompositionRegistry.setComposing(isComposing, for: ObjectIdentifier(self))
     }
 
     func nativeOptionValue(_ name: String) -> Bool? {
@@ -443,12 +509,14 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
         case .text(let text):
             nativeRawInputMirror += text
             currentSnapshot = Self.unavailableSnapshot(rawInput: nativeRawInputMirror, engineName: engineName)
+            updateActiveCompositionRegistration()
             return ConversionEngineResult(handled: true, snapshot: currentSnapshot)
         case .deleteBackward:
             if !nativeRawInputMirror.isEmpty {
                 nativeRawInputMirror.removeLast()
             }
             currentSnapshot = Self.unavailableSnapshot(rawInput: nativeRawInputMirror, engineName: engineName)
+            updateActiveCompositionRegistration()
             return ConversionEngineResult(handled: true, snapshot: currentSnapshot)
         case .space,
              .selectCandidateOnCurrentPage,
@@ -458,6 +526,7 @@ public final class RimeConversionEngine: KnowTypeConversionEngine, @unchecked Se
              .pageDown,
              .commitComposition:
             currentSnapshot = Self.unavailableSnapshot(rawInput: nativeRawInputMirror, engineName: engineName)
+            updateActiveCompositionRegistration()
             return ConversionEngineResult(handled: false, snapshot: currentSnapshot)
         }
     }
@@ -753,8 +822,14 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         case failed
     }
 
+    private struct ClaimedSessionPointer {
+        let pointer: OpaquePointer
+        let destroyer: (@Sendable (OpaquePointer) -> Void)?
+        let isAlive: (@Sendable (OpaquePointer) -> Bool)?
+    }
+
     private enum PointerAcquisitionResult {
-        case acquired(pointer: OpaquePointer, destroyer: (@Sendable (OpaquePointer) -> Void)?)
+        case acquired(ClaimedSessionPointer)
         case cachedForPrewarm
         case preemptedBySpeculativePrewarm
         case failed
@@ -762,7 +837,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
 
     private enum CreationSlotAcquireResult {
         case acquired
-        case reusedPrewarmed(pointer: OpaquePointer, destroyer: (@Sendable (OpaquePointer) -> Void)?)
+        case reusedPrewarmed(ClaimedSessionPointer)
         case alreadyPrewarmed
         case preemptedBySpeculativePrewarm
         case unavailable
@@ -770,36 +845,29 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
 
     private final class PrewarmedSessionBox {
         let configuration: NativeRimeConfiguration
-        private var pointer: OpaquePointer?
-        private let destroyer: (@Sendable (OpaquePointer) -> Void)?
+        private var claimed: ClaimedSessionPointer?
 
         init(
             configuration: NativeRimeConfiguration,
-            pointer: OpaquePointer,
-            destroyer: (@Sendable (OpaquePointer) -> Void)?
+            claimed: ClaimedSessionPointer
         ) {
             self.configuration = configuration
-            self.pointer = pointer
-            self.destroyer = destroyer
+            self.claimed = claimed
         }
 
-        func takePointer() -> (pointer: OpaquePointer, destroyer: (@Sendable (OpaquePointer) -> Void)?)? {
-            guard let pointer else {
+        func takePointer() -> ClaimedSessionPointer? {
+            guard let claimed else {
                 return nil
             }
-            self.pointer = nil
-            return (pointer, destroyer)
+            self.claimed = nil
+            return claimed
         }
 
         func destroyIfUnclaimed() {
-            guard let (pointer, destroyer) = takePointer() else {
+            guard let claimed = takePointer() else {
                 return
             }
-            if let destroyer {
-                destroyer(pointer)
-            } else {
-                ktb_rime_session_destroy(pointer)
-            }
+            NativeRimeSession.destroyClaimedPointer(claimed)
         }
 
         deinit {
@@ -816,12 +884,14 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         var prewarmCacheHits = 0
         var sessionPointerFactoryOverride: (@Sendable (NativeRimeConfiguration) -> OpaquePointer?)?
         var sessionPointerDestroyerOverride: (@Sendable (OpaquePointer) -> Void)?
+        var sessionPointerLivenessOverride: (@Sendable (OpaquePointer) -> Bool)?
     }
 
     private static let creationState = CreationState()
 
     private let session: OpaquePointer
     private let sessionPointerDestroyer: (@Sendable (OpaquePointer) -> Void)?
+    private let sessionPointerIsAlive: (@Sendable (OpaquePointer) -> Bool)?
 
     init?(configuration: NativeRimeConfiguration, fileManager: FileManager = .default) {
         switch Self.acquireSessionPointer(
@@ -830,9 +900,10 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             lockMode: .blocking,
             foregroundMayPreemptSpeculative: false
         ) {
-        case .acquired(let pointer, let destroyer):
-            self.session = pointer
-            self.sessionPointerDestroyer = destroyer
+        case .acquired(let claimed):
+            self.session = claimed.pointer
+            self.sessionPointerDestroyer = claimed.destroyer
+            self.sessionPointerIsAlive = claimed.isAlive
         case .cachedForPrewarm,
              .preemptedBySpeculativePrewarm,
              .failed:
@@ -851,11 +922,12 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             lockMode: .blocking,
             foregroundMayPreemptSpeculative: foregroundMayPreemptSpeculative
         ) {
-        case .acquired(let pointer, let destroyer):
+        case .acquired(let claimed):
             return .created(
                 NativeRimeSession(
-                    session: pointer,
-                    sessionPointerDestroyer: destroyer
+                    session: claimed.pointer,
+                    sessionPointerDestroyer: claimed.destroyer,
+                    sessionPointerIsAlive: claimed.isAlive
                 )
             )
         case .preemptedBySpeculativePrewarm:
@@ -879,12 +951,8 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         ) {
         case .cachedForPrewarm:
             return true
-        case .acquired(let pointer, let destroyer):
-            if let destroyer {
-                destroyer(pointer)
-            } else {
-                ktb_rime_session_destroy(pointer)
-            }
+        case .acquired(let claimed):
+            destroyClaimedPointer(claimed)
             return false
         case .preemptedBySpeculativePrewarm,
              .failed:
@@ -954,12 +1022,14 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
     static func withSessionPointerHooksForTesting<T>(
         create: @escaping @Sendable (NativeRimeConfiguration) -> OpaquePointer?,
         destroy: @escaping @Sendable (OpaquePointer) -> Void,
+        isAlive: (@Sendable (OpaquePointer) -> Bool)? = nil,
         body: () throws -> T
     ) rethrows -> T {
         resetPrewarmStateForTesting()
         creationState.condition.lock()
         creationState.sessionPointerFactoryOverride = create
         creationState.sessionPointerDestroyerOverride = destroy
+        creationState.sessionPointerLivenessOverride = isAlive ?? { _ in true }
         creationState.condition.unlock()
         defer {
             var staleBox: PrewarmedSessionBox?
@@ -972,6 +1042,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             creationState.foregroundCreationRequested = false
             creationState.sessionPointerFactoryOverride = nil
             creationState.sessionPointerDestroyerOverride = nil
+            creationState.sessionPointerLivenessOverride = nil
             creationState.condition.unlock()
             staleBox?.destroyIfUnclaimed()
         }
@@ -980,10 +1051,59 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
 
     private init(
         session: OpaquePointer,
-        sessionPointerDestroyer: (@Sendable (OpaquePointer) -> Void)? = nil
+        sessionPointerDestroyer: (@Sendable (OpaquePointer) -> Void)? = nil,
+        sessionPointerIsAlive: (@Sendable (OpaquePointer) -> Bool)? = nil
     ) {
         self.session = session
         self.sessionPointerDestroyer = sessionPointerDestroyer
+        self.sessionPointerIsAlive = sessionPointerIsAlive
+    }
+
+    private static func isPointerAlive(_ claimed: ClaimedSessionPointer) -> Bool {
+        if let isAlive = claimed.isAlive {
+            return isAlive(claimed.pointer)
+        }
+        return ktb_rime_session_is_alive(claimed.pointer)
+    }
+
+    private static func destroyClaimedPointer(_ claimed: ClaimedSessionPointer) {
+        if let destroyer = claimed.destroyer {
+            destroyer(claimed.pointer)
+        } else {
+            ktb_rime_session_destroy(claimed.pointer)
+        }
+    }
+
+    private static func evictInvalidatedPrewarmedSessionIfNeeded() {
+        var candidate: (configuration: NativeRimeConfiguration, claimed: ClaimedSessionPointer)?
+        creationState.condition.lock()
+        if let box = creationState.prewarmedSession,
+           let claimed = box.takePointer() {
+            creationState.prewarmedSession = nil
+            candidate = (box.configuration, claimed)
+        }
+        creationState.condition.unlock()
+        guard let candidate else {
+            return
+        }
+        if !isPointerAlive(candidate.claimed) {
+            destroyClaimedPointer(candidate.claimed)
+            return
+        }
+        var duplicateToDestroy: ClaimedSessionPointer?
+        creationState.condition.lock()
+        if creationState.prewarmedSession == nil {
+            creationState.prewarmedSession = PrewarmedSessionBox(
+                configuration: candidate.configuration,
+                claimed: candidate.claimed
+            )
+        } else {
+            duplicateToDestroy = candidate.claimed
+        }
+        creationState.condition.unlock()
+        if let duplicateToDestroy {
+            destroyClaimedPointer(duplicateToDestroy)
+        }
     }
 
     private static func acquireSessionPointer(
@@ -999,21 +1119,28 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             return fastResult
         }
 
-        switch acquireCreationSlot(
-            lockMode,
-            configuration: configuration,
-            foregroundMayPreemptSpeculative: foregroundMayPreemptSpeculative
-        ) {
-        case .acquired:
-            break
-        case .reusedPrewarmed(let pointer, let destroyer):
-            return .acquired(pointer: pointer, destroyer: destroyer)
-        case .alreadyPrewarmed:
-            return .cachedForPrewarm
-        case .preemptedBySpeculativePrewarm:
-            return .preemptedBySpeculativePrewarm
-        case .unavailable:
-            return .failed
+        slotLoop: while true {
+            switch acquireCreationSlot(
+                lockMode,
+                configuration: configuration,
+                foregroundMayPreemptSpeculative: foregroundMayPreemptSpeculative
+            ) {
+            case .acquired:
+                break slotLoop
+            case .reusedPrewarmed(let claimed):
+                if isPointerAlive(claimed) {
+                    recordPrewarmCacheHit()
+                    return .acquired(claimed)
+                }
+                destroyClaimedPointer(claimed)
+                continue slotLoop
+            case .alreadyPrewarmed:
+                return .cachedForPrewarm
+            case .preemptedBySpeculativePrewarm:
+                return .preemptedBySpeculativePrewarm
+            case .unavailable:
+                return .failed
+            }
         }
 
         var createdBoxForPrewarmCache: PrewarmedSessionBox?
@@ -1038,7 +1165,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             return .failed
         }
 
-        let (factoryOverride, destroyerOverride) = currentSessionPointerHooks()
+        let (factoryOverride, destroyerOverride, livenessOverride) = currentSessionPointerHooks()
         let pointer: OpaquePointer?
         if let factoryOverride {
             pointer = factoryOverride(configuration)
@@ -1057,32 +1184,44 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             return .failed
         }
         recordSessionCreated()
+        let claimed = ClaimedSessionPointer(
+            pointer: pointer,
+            destroyer: destroyerOverride,
+            isAlive: livenessOverride
+        )
         if lockMode == .speculative {
             createdBoxForPrewarmCache = PrewarmedSessionBox(
                 configuration: configuration,
-                pointer: pointer,
-                destroyer: destroyerOverride
+                claimed: claimed
             )
             return .cachedForPrewarm
         }
-        return .acquired(pointer: pointer, destroyer: destroyerOverride)
+        return .acquired(claimed)
     }
 
     private static func claimOrInspectPrewarmedBeforeDirectorySetup(
         lockMode: CreationLockMode,
         configuration: NativeRimeConfiguration
     ) -> PointerAcquisitionResult? {
-        creationState.condition.lock()
-        defer {
-            creationState.condition.unlock()
-        }
         switch lockMode {
         case .blocking:
-            guard let claimed = takePrewarmedPointerLocked(matching: configuration) else {
+            creationState.condition.lock()
+            let claimed = takePrewarmedPointerLocked(matching: configuration)
+            creationState.condition.unlock()
+            guard let claimed else {
                 return nil
             }
-            return .acquired(pointer: claimed.pointer, destroyer: claimed.destroyer)
+            if isPointerAlive(claimed) {
+                recordPrewarmCacheHit()
+                return .acquired(claimed)
+            }
+            destroyClaimedPointer(claimed)
+            return nil
         case .speculative:
+            creationState.condition.lock()
+            defer {
+                creationState.condition.unlock()
+            }
             guard let cached = creationState.prewarmedSession,
                   cached.configuration == configuration else {
                 return nil
@@ -1093,7 +1232,8 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
 
     private static func currentSessionPointerHooks() -> (
         factory: (@Sendable (NativeRimeConfiguration) -> OpaquePointer?)?,
-        destroyer: (@Sendable (OpaquePointer) -> Void)?
+        destroyer: (@Sendable (OpaquePointer) -> Void)?,
+        isAlive: (@Sendable (OpaquePointer) -> Bool)?
     ) {
         creationState.condition.lock()
         defer {
@@ -1101,13 +1241,20 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         }
         return (
             creationState.sessionPointerFactoryOverride,
-            creationState.sessionPointerDestroyerOverride
+            creationState.sessionPointerDestroyerOverride,
+            creationState.sessionPointerLivenessOverride
         )
     }
 
     private static func recordSessionCreated() {
         creationState.condition.lock()
         creationState.sessionCreateCalls += 1
+        creationState.condition.unlock()
+    }
+
+    private static func recordPrewarmCacheHit() {
+        creationState.condition.lock()
+        creationState.prewarmCacheHits += 1
         creationState.condition.unlock()
     }
 
@@ -1135,7 +1282,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
             return .acquired
         case .blocking:
             if let prewarmed = takePrewarmedPointerLocked(matching: configuration) {
-                return .reusedPrewarmed(pointer: prewarmed.pointer, destroyer: prewarmed.destroyer)
+                return .reusedPrewarmed(prewarmed)
             }
             if foregroundMayPreemptSpeculative,
                creationState.activeCreationMode == .speculative {
@@ -1146,7 +1293,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
                 creationState.condition.wait()
             }
             if let prewarmed = takePrewarmedPointerLocked(matching: configuration) {
-                return .reusedPrewarmed(pointer: prewarmed.pointer, destroyer: prewarmed.destroyer)
+                return .reusedPrewarmed(prewarmed)
             }
             creationState.foregroundCreationRequested = false
             creationState.activeCreationMode = .blocking
@@ -1156,7 +1303,7 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
 
     private static func takePrewarmedPointerLocked(
         matching configuration: NativeRimeConfiguration
-    ) -> (pointer: OpaquePointer, destroyer: (@Sendable (OpaquePointer) -> Void)?)? {
+    ) -> ClaimedSessionPointer? {
         guard let cached = creationState.prewarmedSession,
               cached.configuration == configuration,
               let claimed = cached.takePointer() else {
@@ -1164,7 +1311,6 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
         }
         creationState.prewarmedSession = nil
         creationState.foregroundCreationRequested = false
-        creationState.prewarmCacheHits += 1
         return claimed
     }
 
@@ -1194,11 +1340,20 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
     }
 
     deinit {
-        if let sessionPointerDestroyer {
-            sessionPointerDestroyer(session)
-        } else {
-            ktb_rime_session_destroy(session)
+        Self.destroyClaimedPointer(
+            ClaimedSessionPointer(
+                pointer: session,
+                destroyer: sessionPointerDestroyer,
+                isAlive: sessionPointerIsAlive
+            )
+        )
+    }
+
+    var isAlive: Bool {
+        if let sessionPointerIsAlive {
+            return sessionPointerIsAlive(session)
         }
+        return ktb_rime_session_is_alive(session)
     }
 
     func reset() {
@@ -1345,7 +1500,9 @@ final class NativeRimeSession: RimeUserDBMaintenanceSession, @unchecked Sendable
     }
 
     func syncUserData() -> Bool {
-        ktb_rime_sync_user_data(session)
+        let synced = ktb_rime_sync_user_data(session)
+        Self.evictInvalidatedPrewarmedSessionIfNeeded()
+        return synced
     }
 
     func userDataDirectory() -> URL? {

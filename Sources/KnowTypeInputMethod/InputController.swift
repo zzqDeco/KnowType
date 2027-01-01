@@ -24,7 +24,8 @@ enum InputMethodLexicalProfileRuntime {
     static let acceptedLearningStore = AIAcceptedLearningStore()
     static let acceptedFeedbackStore = AIAcceptedFeedbackStore()
     static let rimeMaintenanceService = RimeMaintenanceService(
-        snapshotProvider: RimeUserDBTextSnapshotProvider()
+        snapshotProvider: RimeUserDBTextSnapshotProvider(),
+        canAttemptInProcessSync: { RimeConversionEngine.canPerformBackgroundMaintenance() }
     )
 }
 

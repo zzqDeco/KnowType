@@ -1246,6 +1246,122 @@ final class RimeConversionEngineTests: XCTestCase {
         XCTAssertTrue(devCandidates.contains("/opt/homebrew/opt/librime/lib/librime.1.dylib"))
         XCTAssertTrue(devCandidates.contains("/usr/local/opt/librime/lib/librime.1.dylib"))
     }
+
+    func testRimeConversionEngineSelfHealsSessionInvalidatedBySyncUserData() throws {
+        let environment = ["KNOWTYPE_RIME_ENABLED": "1"]
+        guard var configuration = NativeRimeConfiguration.defaultConfiguration(environment: environment) else {
+            throw XCTSkip("Pinned librime artifacts are not prepared in Vendor/Rime")
+        }
+        let sandbox = RimeProcessSandbox.directory
+        configuration.userDataURL = sandbox.appendingPathComponent("user", isDirectory: true)
+        configuration.logURL = sandbox.appendingPathComponent("logs", isDirectory: true)
+
+        let englishPunctMode = InputModeSnapshot(
+            state: InputModeState(
+                textMode: .chinese,
+                punctuationMode: .english,
+                symbolWidth: .halfWidth
+            ),
+            punctuationSource: .manual,
+            generation: 1
+        )
+        let engine = RimeConversionEngine(configuration: configuration)
+        engine.synchronizeInputMode(englishPunctMode)
+
+        XCTAssertTrue(engine.process(.text("n")).handled)
+        guard engine.isNativeActive else {
+            throw XCTSkip("librime could not create a native session")
+        }
+        XCTAssertTrue(engine.process(.text("i")).handled)
+        XCTAssertFalse(engine.snapshot.candidates.isEmpty)
+        XCTAssertEqual(engine.nativeOptionValue("ascii_punct"), true)
+        engine.reset()
+
+        guard let syncSession = NativeRimeSession(configuration: configuration) else {
+            throw XCTSkip("librime could not create maintenance session")
+        }
+        XCTAssertTrue(syncSession.syncUserData())
+
+        // Case A: post-commit / idle invalidation (exact v0.3.0 regression)
+        let firstKeyAfterSync = engine.process(.text("n"))
+        XCTAssertTrue(firstKeyAfterSync.handled)
+        XCTAssertTrue(engine.isNativeActive)
+        let secondKeyAfterSync = engine.process(.text("i"))
+        XCTAssertTrue(secondKeyAfterSync.handled)
+        XCTAssertFalse(engine.snapshot.candidates.isEmpty)
+        XCTAssertEqual(engine.nativeOptionValue("ascii_punct"), true)
+        let commitAfterSync = engine.process(.space)
+        XCTAssertNotNil(commitAfterSync.commitText)
+        XCTAssertFalse(commitAfterSync.commitText?.isEmpty ?? true)
+
+        // Case B: mid-composition invalidation replays mirrored raw input
+        XCTAssertTrue(engine.process(.text("n")).handled)
+        XCTAssertTrue(syncSession.syncUserData())
+        let resumedKey = engine.process(.text("i"))
+        XCTAssertTrue(resumedKey.handled)
+        XCTAssertTrue(engine.isNativeActive)
+        XCTAssertFalse(engine.snapshot.candidates.isEmpty)
+        let midCompositionCommit = engine.process(.space)
+        XCTAssertNotNil(midCompositionCommit.commitText)
+        XCTAssertFalse(midCompositionCommit.commitText?.isEmpty ?? true)
+    }
+
+    func testStalePrewarmedSessionIsDiscardedAndRecreatedOnForegroundClaim() throws {
+        let root = temporaryDirectory(name: "rime-stale-prewarm-discard")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = NativeRimeConfiguration(
+            libraryURL: root.appendingPathComponent("missing.dylib"),
+            sharedDataURL: root.appendingPathComponent("share", isDirectory: true),
+            userDataURL: root.appendingPathComponent("user", isDirectory: true),
+            logURL: root.appendingPathComponent("logs", isDirectory: true),
+            schemaID: "pinyin_simp"
+        )
+        let lock = NSLock()
+        nonisolated(unsafe) var nextTag = 100
+        nonisolated(unsafe) var destroyedTags: [Int] = []
+
+        NativeRimeSession.withSessionPointerHooksForTesting(
+            create: { _ in
+                lock.lock()
+                defer { lock.unlock() }
+                let tag = nextTag
+                nextTag += 1
+                return OpaquePointer(bitPattern: tag)
+            },
+            destroy: { pointer in
+                lock.lock()
+                defer { lock.unlock() }
+                destroyedTags.append(Int(bitPattern: pointer))
+            },
+            isAlive: { pointer in
+                pointer != OpaquePointer(bitPattern: 100)
+            }
+        ) {
+            XCTAssertTrue(NativeRimeSession.prewarm(configuration: configuration))
+            guard case .created(let recovered) = NativeRimeSession.createForeground(configuration: configuration) else {
+                XCTFail("Expected foreground session recreation after stale prewarm")
+                return
+            }
+            XCTAssertTrue(recovered.isAlive)
+            let metrics = NativeRimeSession.prewarmMetricsForTesting()
+            XCTAssertEqual(metrics.prewarmCacheHits, 0)
+            XCTAssertEqual(metrics.sessionCreateCalls, 2)
+            _ = recovered
+        }
+
+        XCTAssertEqual(destroyedTags.sorted(), [100, 101])
+    }
+
+    func testActiveCompositionBlocksBackgroundMaintenanceFlag() {
+        let engine = RimeConversionEngine(configuration: nil)
+        XCTAssertTrue(RimeConversionEngine.canPerformBackgroundMaintenance())
+
+        _ = engine.process(.text("n"))
+        XCTAssertFalse(RimeConversionEngine.canPerformBackgroundMaintenance())
+
+        engine.reset()
+        XCTAssertTrue(RimeConversionEngine.canPerformBackgroundMaintenance())
+    }
 }
 
 private enum RimeProcessSandbox {

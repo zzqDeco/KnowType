@@ -8,18 +8,21 @@ actor RimeMaintenanceService: RimeUserDBTextSnapshotProviding, RimeUserDBTextSna
     private let syncInterval: TimeInterval
     private let now: @Sendable () -> Date
     private let fileModificationDate: @Sendable (URL) -> Date?
+    private let canAttemptInProcessSync: @Sendable () -> Bool
     private var lastSyncAttemptBySchema: [String: Date] = [:]
 
     init(
         snapshotProvider: any RimeUserDBTextSnapshotProviding,
         syncInterval: TimeInterval = RimeMaintenanceService.defaultSyncInterval,
         now: @escaping @Sendable () -> Date = Date.init,
-        fileModificationDate: @escaping @Sendable (URL) -> Date? = RimeMaintenanceService.defaultFileModificationDate
+        fileModificationDate: @escaping @Sendable (URL) -> Date? = RimeMaintenanceService.defaultFileModificationDate,
+        canAttemptInProcessSync: @escaping @Sendable () -> Bool = { true }
     ) {
         self.snapshotProvider = snapshotProvider
         self.syncInterval = max(0, syncInterval)
         self.now = now
         self.fileModificationDate = fileModificationDate
+        self.canAttemptInProcessSync = canAttemptInProcessSync
     }
 
     func locateUserDBTextSnapshot(schemaID: String) async -> RimeUserDBSnapshotLocation {
@@ -62,6 +65,7 @@ actor RimeMaintenanceService: RimeUserDBTextSnapshotProviding, RimeUserDBTextSna
             do {
                 let existing = try await existingUserDBSnapshot(schemaID: schemaID)
                 guard isSnapshotStale(modifiedAt: existing.modifiedAt),
+                      canAttemptInProcessSync(),
                       canAttemptSyncNow(schemaID: schemaID) else {
                     return existing
                 }
@@ -72,7 +76,8 @@ actor RimeMaintenanceService: RimeUserDBTextSnapshotProviding, RimeUserDBTextSna
                     return existing
                 }
             } catch {
-                guard canAttemptSyncNow(schemaID: schemaID) else {
+                guard canAttemptInProcessSync(),
+                      canAttemptSyncNow(schemaID: schemaID) else {
                     throw error
                 }
                 lastSyncAttemptBySchema[schemaID] = now()
@@ -86,7 +91,8 @@ actor RimeMaintenanceService: RimeUserDBTextSnapshotProviding, RimeUserDBTextSna
     }
 
     private func shouldAttemptSync(schemaID: String, locatedURL: URL?) -> Bool {
-        guard canAttemptSyncNow(schemaID: schemaID) else {
+        guard canAttemptInProcessSync(),
+              canAttemptSyncNow(schemaID: schemaID) else {
             return false
         }
         guard let locatedURL else {

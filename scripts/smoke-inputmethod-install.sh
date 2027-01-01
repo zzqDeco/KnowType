@@ -517,6 +517,25 @@ KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
 assert_file "$unpacked_backup_dir/KnowType.app.zip"
 [[ ! -e "$unpacked_backup_dir/KnowType.app" ]] ||
   die "legacy unpacked backup migration left KnowType.app directory behind"
+
+for legacy_extra_dir in \
+  "$fake_support_dir/Backups/legacy-no-manifest" \
+  "$fake_support_dir/InstallBackups/manual-legacy" \
+  "$fake_support_dir/ManualBackups/manual-pre-test"; do
+  mkdir -p "$legacy_extra_dir"
+  "$KNOWTYPE_DITTO" -x -k "$fake_support_dir/Backups/$second_backup_id/KnowType.app.zip" "$legacy_extra_dir"
+  rm -rf "$legacy_extra_dir/__MACOSX"
+done
+KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \
+  knowtype_archive_legacy_unpacked_backups 0 >/dev/null
+for legacy_extra_dir in \
+  "$fake_support_dir/Backups/legacy-no-manifest" \
+  "$fake_support_dir/InstallBackups/manual-legacy" \
+  "$fake_support_dir/ManualBackups/manual-pre-test"; do
+  assert_file "$legacy_extra_dir/KnowType.app.zip"
+  [[ ! -e "$legacy_extra_dir/KnowType.app" ]] ||
+    die "legacy unpacked backup migration left KnowType.app directory behind in $legacy_extra_dir"
+done
 migrated_dry_run_output="$(
   KNOWTYPE_INPUTMETHOD_TARGET_DIR="$fake_input_dir" \
   KNOWTYPE_APP_SUPPORT_DIR="$fake_support_dir" \

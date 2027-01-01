@@ -66,7 +66,7 @@ if [[ ! -x "$BUNDLE_PATH/Contents/MacOS/KnowTypeInputMethodApp" ]]; then
   exit 1
 fi
 
-INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR" "$ROOT_DIR/scripts" "$BUNDLE_PATH")"
 bootstrap_args=(
   bootstrap
   --path "$BUNDLE_PATH"

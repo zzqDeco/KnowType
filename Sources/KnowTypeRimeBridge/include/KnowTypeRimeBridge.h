@@ -40,6 +40,8 @@ KTBRimeSession *ktb_rime_session_create(
 
 void ktb_rime_session_destroy(KTBRimeSession *session);
 
+bool ktb_rime_session_is_alive(KTBRimeSession *session);
+
 void ktb_rime_finalize(void);
 
 bool ktb_rime_process_key(KTBRimeSession *session, int keycode, int mask);
