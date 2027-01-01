@@ -432,7 +432,13 @@ void ktb_rime_session_destroy(KTBRimeSession *session) {
     }
     ktb_rime_api_lock();
     if (ktb_rime_initialized && session->api && session->session_id != 0 && session->api->destroy_session) {
-        session->api->destroy_session(session->session_id);
+        bool should_destroy = true;
+        if (KTB_RIME_API_HAS(session->api, find_session) && session->api->find_session) {
+            should_destroy = session->api->find_session(session->session_id);
+        }
+        if (should_destroy) {
+            session->api->destroy_session(session->session_id);
+        }
     }
     ktb_rime_api_unlock();
     // Rime owns process-global state after initialize(). Mature IMK hosts keep
@@ -441,11 +447,32 @@ void ktb_rime_session_destroy(KTBRimeSession *session) {
     free(session);
 }
 
+bool ktb_rime_session_is_alive(KTBRimeSession *session) {
+    if (!session || !session->api || session->session_id == 0) {
+        return false;
+    }
+    ktb_rime_api_lock();
+    bool alive = false;
+    if (ktb_rime_initialized) {
+        if (KTB_RIME_API_HAS(session->api, find_session) && session->api->find_session) {
+            alive = session->api->find_session(session->session_id);
+        } else {
+            alive = true;
+        }
+    }
+    ktb_rime_api_unlock();
+    return alive;
+}
+
 void ktb_rime_finalize(void) {
     ktb_rime_api_lock();
     if (ktb_rime_initialized && ktb_rime_api != NULL) {
         if (KTB_RIME_API_HAS(ktb_rime_api, sync_user_data) && ktb_rime_api->sync_user_data != NULL) {
             (void)ktb_rime_api->sync_user_data();
+            if (KTB_RIME_API_HAS(ktb_rime_api, join_maintenance_thread) &&
+                ktb_rime_api->join_maintenance_thread != NULL) {
+                ktb_rime_api->join_maintenance_thread();
+            }
         }
         if (KTB_RIME_API_HAS(ktb_rime_api, finalize) && ktb_rime_api->finalize != NULL) {
             ktb_rime_api->finalize();
@@ -633,6 +660,10 @@ bool ktb_rime_sync_user_data(KTBRimeSession *session) {
     }
     ktb_rime_api_lock();
     bool result = session->api->sync_user_data();
+    if (KTB_RIME_API_HAS(session->api, join_maintenance_thread) &&
+        session->api->join_maintenance_thread) {
+        session->api->join_maintenance_thread();
+    }
     ktb_rime_api_unlock();
     return result;
 }

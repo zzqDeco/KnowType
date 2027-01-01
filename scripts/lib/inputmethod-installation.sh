@@ -614,10 +614,29 @@ knowtype_is_managed_backup_dir() {
 
 knowtype_archive_legacy_unpacked_backups() {
   local dry_run="${1:-0}"
-  local backup_dir
+  local support_dir backup_root candidate_root backup_dir candidate_dirs
+  support_dir="$(knowtype_app_support_dir)"
+  backup_root="$(knowtype_backup_root_dir)"
+
+  candidate_dirs="$(
+    {
+      knowtype_list_managed_backup_dirs
+      for candidate_root in \
+        "$backup_root" \
+        "$support_dir/InstallBackups" \
+        "$support_dir/ManualBackups"; do
+        [[ -d "$candidate_root" && ! -L "$candidate_root" ]] || continue
+        find "$candidate_root" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null
+      done
+    } | LC_ALL=C sort -u
+  )"
+
   while IFS= read -r backup_dir; do
-    [[ -n "$backup_dir" ]] || continue
-    if [[ ! -d "$backup_dir/KnowType.app" || -L "$backup_dir/KnowType.app" || -e "$backup_dir/KnowType.app.zip" ]]; then
+    [[ -n "$backup_dir" && -d "$backup_dir" && ! -L "$backup_dir" ]] || continue
+    if [[ ! -d "$backup_dir/KnowType.app" || -L "$backup_dir/KnowType.app" || -e "$backup_dir/KnowType.app.zip" || -L "$backup_dir/KnowType.app.zip" ]]; then
+      continue
+    fi
+    if ! knowtype_bundle_matches_inputmethod_identity "$backup_dir/KnowType.app"; then
       continue
     fi
     if [[ "$dry_run" == "1" ]]; then
@@ -634,7 +653,7 @@ knowtype_archive_legacy_unpacked_backups() {
     mv "$backup_dir/KnowType.app.zip.tmp" "$backup_dir/KnowType.app.zip"
     rm -rf -- "$backup_dir/KnowType.app"
     echo "Archived legacy unpacked install backup: $backup_dir"
-  done < <(knowtype_list_managed_backup_dirs)
+  done <<<"$candidate_dirs"
 }
 
 knowtype_list_managed_backup_dirs() {

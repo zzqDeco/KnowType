@@ -740,6 +740,45 @@ final class LexicalProfileRuntimeTests: XCTestCase {
         XCTAssertEqual(staleSyncCount, 1)
     }
 
+    func testRimeMaintenanceServiceDefersSyncWhileInProcessSyncDisallowed() async throws {
+        let directory = temporaryDirectory()
+        let snapshotURL = directory.appendingPathComponent("pinyin_simp.userdb.txt")
+        let clockLock = NSLock()
+        nonisolated(unsafe) var currentTime = Date(timeIntervalSince1970: 30_000)
+        nonisolated(unsafe) var allowSync = false
+        let now: @Sendable () -> Date = {
+            clockLock.withLock { currentTime }
+        }
+        try Data("旧词条\tjiu ci tiao\t10\n".utf8).write(to: snapshotURL)
+        let staleDate = currentTime.addingTimeInterval(-1_800)
+        try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: snapshotURL.path)
+
+        let provider = MockSyncingRimeUserDBProvider(fileURL: snapshotURL, now: now)
+        let service = RimeMaintenanceService(
+            snapshotProvider: provider,
+            syncInterval: 900,
+            now: now,
+            canAttemptInProcessSync: {
+                clockLock.withLock { allowSync }
+            }
+        )
+
+        let deferred = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        XCTAssertTrue(deferred.content.contains("旧词条"))
+        let deferredSyncCount = await provider.syncCallCount
+        let deferredReadCount = await provider.readCallCount
+        XCTAssertEqual(deferredSyncCount, 0)
+        XCTAssertEqual(deferredReadCount, 1)
+
+        // Flipping allowSync to true without advancing clock should immediately sync
+        // because the deferred attempt did not consume the 900s throttle window.
+        clockLock.withLock { allowSync = true }
+        let synced = try await service.userDBTextSnapshot(schemaID: "pinyin_simp")
+        XCTAssertTrue(synced.content.contains("首次同步"))
+        let activeSyncCount = await provider.syncCallCount
+        XCTAssertEqual(activeSyncCount, 1)
+    }
+
     private func temporaryDirectory() -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("KnowTypeLexicalProfileRuntimeTests-\(UUID().uuidString)", isDirectory: true)

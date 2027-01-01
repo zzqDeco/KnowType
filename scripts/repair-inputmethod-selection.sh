@@ -88,11 +88,12 @@ for plist in "$HOME/Library/Preferences/com.apple.HIToolbox.plist" "$HOME/Librar
   fi
 done
 
+knowtype_archive_legacy_unpacked_backups 0
 knowtype_cleanup_local_duplicate_bundles_except "$canonical_installed_bundle_path" 0
 knowtype_unregister_launchservices_records_except "$canonical_installed_bundle_path" 0
 knowtype_register_launchservices_path "$BUNDLE_PATH" 0
 
-INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR")"
+INPUTSOURCE_TOOL="$(knowtype_inputsource_tool "$ROOT_DIR" "$ROOT_DIR/scripts" "$BUNDLE_PATH")"
 "$INPUTSOURCE_TOOL" purge-legacy \
   --path "$BUNDLE_PATH" \
   --parent-id "$KNOWTYPE_PARENT_INPUT_SOURCE_ID" \
