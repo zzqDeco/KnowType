@@ -1,8 +1,45 @@
 import Foundation
 
+public struct CandidateAnchorGeometryProbeBudget: Sendable, Equatable {
+    public var maxFirstRectProbes: Int
+    public var maxLineHeightProbes: Int
+
+    public init(maxFirstRectProbes: Int, maxLineHeightProbes: Int) {
+        self.maxFirstRectProbes = max(0, maxFirstRectProbes)
+        self.maxLineHeightProbes = max(0, maxLineHeightProbes)
+    }
+
+    public static let standard = CandidateAnchorGeometryProbeBudget(
+        maxFirstRectProbes: CandidateAnchorPolicy.maximumFirstRectProbes,
+        maxLineHeightProbes: CandidateAnchorPolicy.maximumLineHeightProbes
+    )
+    public static let reduced = CandidateAnchorGeometryProbeBudget(
+        maxFirstRectProbes: 1,
+        maxLineHeightProbes: 0
+    )
+    public static let exhausted = CandidateAnchorGeometryProbeBudget(
+        maxFirstRectProbes: 0,
+        maxLineHeightProbes: 0
+    )
+}
+
 public enum CandidateAnchorPolicy {
     public static let maximumFirstRectProbes = 4
     public static let maximumLineHeightProbes = 4
+
+    public static func geometryProbeBudget(
+        bundleIdentifier: String?,
+        consecutiveIMKFailures: Int
+    ) -> CandidateAnchorGeometryProbeBudget {
+        if consecutiveIMKFailures >= 2 {
+            return .exhausted
+        }
+        if consecutiveIMKFailures == 1
+            || HostCompatibilityProfile.usesReducedGeometryProbes(bundleIdentifier: bundleIdentifier) {
+            return .reduced
+        }
+        return .standard
+    }
 
     public static func characterRange(for selectedRange: NSRange) -> NSRange? {
         guard let endLocation = selectedRange.safeEndLocation else {

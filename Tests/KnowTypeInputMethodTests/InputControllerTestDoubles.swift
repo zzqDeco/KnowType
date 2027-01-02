@@ -1834,11 +1834,14 @@ actor CountingRimeUserDBTextSnapshotProvider: RimeUserDBTextSnapshotProviding {
 #if canImport(InputMethodKit)
 final class FakeIMKTextInput: NSObject, IMKTextInput {
     var bundleIdentifierValue = "com.example.host"
+    var windowLevelValue: CGWindowLevel = 0
     var documentText = ""
     var selectedRangeValue = NSRange(location: 0, length: 0)
     var markedRangeValue = NSRange(location: NSNotFound, length: NSNotFound)
     var firstRectValue = CGRect(x: 0, y: 0, width: 0, height: 18)
     var lineHeightRectValue = CGRect(x: 0, y: 0, width: 0, height: 18)
+    private(set) var bundleIdentifierCallCount = 0
+    private(set) var windowLevelCallCount = 0
     private(set) var markedTextWrites: [FakeInputControllerClient.MarkedTextWrite] = []
     private(set) var insertTextWrites: [FakeInputControllerClient.InsertTextWrite] = []
     var attributedSubstringRanges: [NSRange] = []
@@ -1939,11 +1942,13 @@ final class FakeIMKTextInput: NSObject, IMKTextInput {
     }
 
     func bundleIdentifier() -> String! {
-        bundleIdentifierValue
+        bundleIdentifierCallCount += 1
+        return bundleIdentifierValue
     }
 
     func windowLevel() -> CGWindowLevel {
-        0
+        windowLevelCallCount += 1
+        return windowLevelValue
     }
 
     func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool {

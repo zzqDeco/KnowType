@@ -139,26 +139,97 @@ protocol InputControllerHost: AnyObject {
 import AppKit
 @preconcurrency import InputMethodKit
 
-final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked Sendable {
-    private let client: IMKTextInput
-    private let bundleIdentifierLock = NSLock()
-    private var cachedBundleIdentifier: String??
+final class IMKClientAdapterCache: @unchecked Sendable {
+    private struct Entry {
+        let clientID: ObjectIdentifier
+        let client: IMKTextInput
+        let adapter: IMKInputControllerClientAdapter
+    }
 
-    init(client: IMKTextInput) {
+    private let lock = NSLock()
+    private let windowLevelCacheTTL: TimeInterval
+    private let monotonicNow: @Sendable () -> TimeInterval
+    private var currentEntry: Entry?
+
+    init(
+        windowLevelCacheTTL: TimeInterval = IMKInputControllerClientAdapter.defaultWindowLevelCacheTTL,
+        monotonicNow: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.windowLevelCacheTTL = max(0, windowLevelCacheTTL)
+        self.monotonicNow = monotonicNow
+    }
+
+    func adapter(for sender: Any?) -> IMKInputControllerClientAdapter? {
+        guard let client = sender as? IMKTextInput else {
+            return nil
+        }
+        let clientObject = client as AnyObject
+        let clientID = ObjectIdentifier(clientObject)
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = currentEntry,
+           existing.clientID == clientID,
+           (existing.client as AnyObject) === clientObject {
+            return existing.adapter
+        }
+        let created = IMKInputControllerClientAdapter(
+            client: client,
+            windowLevelCacheTTL: windowLevelCacheTTL,
+            monotonicNow: monotonicNow
+        )
+        currentEntry = Entry(
+            clientID: clientID,
+            client: client,
+            adapter: created
+        )
+        return created
+    }
+
+    func invalidateWindowLevel() {
+        lock.lock()
+        let adapter = currentEntry?.adapter
+        lock.unlock()
+        adapter?.invalidateCachedWindowLevel()
+    }
+
+    func clear() {
+        lock.lock()
+        currentEntry = nil
+        lock.unlock()
+    }
+}
+
+final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked Sendable {
+    static let defaultWindowLevelCacheTTL: TimeInterval = 1.0
+
+    private let client: IMKTextInput
+    private let windowLevelCacheTTL: TimeInterval
+    private let monotonicNow: @Sendable () -> TimeInterval
+    private let metadataLock = NSLock()
+    private var cachedBundleIdentifier: String??
+    private var cachedWindowLevel: (level: Int, timestamp: TimeInterval)?
+
+    init(
+        client: IMKTextInput,
+        windowLevelCacheTTL: TimeInterval = IMKInputControllerClientAdapter.defaultWindowLevelCacheTTL,
+        monotonicNow: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
         self.client = client
+        self.windowLevelCacheTTL = max(0, windowLevelCacheTTL)
+        self.monotonicNow = monotonicNow
     }
 
     var bundleIdentifier: String? {
-        bundleIdentifierLock.lock()
+        metadataLock.lock()
         if let cachedBundleIdentifier {
-            bundleIdentifierLock.unlock()
+            metadataLock.unlock()
             return cachedBundleIdentifier
         }
-        bundleIdentifierLock.unlock()
+        metadataLock.unlock()
         let resolved = client.bundleIdentifier()
-        bundleIdentifierLock.lock()
+        metadataLock.lock()
         cachedBundleIdentifier = .some(resolved)
-        bundleIdentifierLock.unlock()
+        metadataLock.unlock()
         return resolved
     }
 
@@ -179,7 +250,29 @@ final class IMKInputControllerClientAdapter: InputControllerClient, @unchecked S
     }
 
     var windowLevel: Int {
-        Int(client.windowLevel())
+        let now = monotonicNow()
+        metadataLock.lock()
+        if let cached = cachedWindowLevel,
+           windowLevelCacheTTL > 0,
+           now >= cached.timestamp,
+           now - cached.timestamp < windowLevelCacheTTL {
+            metadataLock.unlock()
+            return cached.level
+        }
+        metadataLock.unlock()
+
+        let resolved = Int(client.windowLevel())
+        let resolvedAt = monotonicNow()
+        metadataLock.lock()
+        cachedWindowLevel = (resolved, resolvedAt)
+        metadataLock.unlock()
+        return resolved
+    }
+
+    func invalidateCachedWindowLevel() {
+        metadataLock.lock()
+        cachedWindowLevel = nil
+        metadataLock.unlock()
     }
 
     var selectedRange: NSRange {
