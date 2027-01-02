@@ -16,10 +16,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Swift build and test
+  unit-tests:
+    name: Unit tests
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -27,14 +27,36 @@ jobs:
           persist-credentials: false
       - name: Show Swift version
         run: swift --version
+      - name: Cache Rime artifacts
+        uses: actions/cache@v6
+        with:
+          path: Vendor/Rime
+          key: rime-${{ runner.os }}-${{ hashFiles('scripts/prepare-rime-artifacts.sh') }}
       - name: Prepare Rime artifacts
         run: ./scripts/prepare-rime-artifacts.sh
-      - name: Build
-        run: swift build
+      - name: Build all products and tests
+        run: swift build --build-tests
       - name: Test
         env:
           KNOWTYPE_ENFORCE_SNAPSHOTS: "1"
-        run: swift test
+        run: swift test --skip-build
+
+  universal-bundle:
+    name: Universal 2 bundle
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore Rime artifacts cache
+        uses: actions/cache/restore@v6
+        with:
+          path: Vendor/Rime
+          key: rime-${{ runner.os }}-${{ hashFiles('scripts/prepare-rime-artifacts.sh') }}
+      - name: Prepare Rime artifacts
+        run: ./scripts/prepare-rime-artifacts.sh
       - name: Build Universal 2 input method bundle
         env:
           CODESIGN_IDENTITY: "-"
@@ -50,7 +72,72 @@ jobs:
             grep -qw arm64 <<<"$archs"
             grep -qw x86_64 <<<"$archs"
           done
+
+  install-smoke:
+    name: Install and packaging smoke
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore Rime artifacts cache
+        uses: actions/cache/restore@v6
+        with:
+          path: Vendor/Rime
+          key: rime-${{ runner.os }}-${{ hashFiles('scripts/prepare-rime-artifacts.sh') }}
+      - name: Prepare Rime artifacts
+        run: ./scripts/prepare-rime-artifacts.sh
       - name: Input method install/pkg script smoke
         run: ./scripts/smoke-inputmethod-install.sh
+
+  hotpath-perf:
+    name: Hot-path performance smoke
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore Rime artifacts cache
+        uses: actions/cache/restore@v6
+        with:
+          path: Vendor/Rime
+          key: rime-${{ runner.os }}-${{ hashFiles('scripts/prepare-rime-artifacts.sh') }}
+      - name: Prepare Rime artifacts
+        run: ./scripts/prepare-rime-artifacts.sh
       - name: Input hot path performance smoke
         run: ./scripts/perf-input-hotpath.sh
+
+  test:
+    name: Swift build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - unit-tests
+      - universal-bundle
+      - install-smoke
+      - hotpath-perf
+    steps:
+      - name: Verify all parallel CI jobs succeeded
+        env:
+          UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
+          UNIVERSAL_BUNDLE_RESULT: ${{ needs.universal-bundle.result }}
+          INSTALL_SMOKE_RESULT: ${{ needs.install-smoke.result }}
+          HOTPATH_PERF_RESULT: ${{ needs.hotpath-perf.result }}
+        run: |
+          set -euo pipefail
+          echo "unit-tests=${UNIT_TESTS_RESULT}"
+          echo "universal-bundle=${UNIVERSAL_BUNDLE_RESULT}"
+          echo "install-smoke=${INSTALL_SMOKE_RESULT}"
+          echo "hotpath-perf=${HOTPATH_PERF_RESULT}"
+          if [[ "${UNIT_TESTS_RESULT}" != "success" ||
+                "${UNIVERSAL_BUNDLE_RESULT}" != "success" ||
+                "${INSTALL_SMOKE_RESULT}" != "success" ||
+                "${HOTPATH_PERF_RESULT}" != "success" ]]; then
+            echo "error: one or more parallel CI jobs failed or were cancelled" >&2
+            exit 1
+          fi

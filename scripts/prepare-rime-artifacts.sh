@@ -14,13 +14,16 @@ RIME_ALLOW_UNPINNED_DATA_RECIPES="${RIME_ALLOW_UNPINNED_DATA_RECIPES:-0}"
 RIME_DEFAULT_SCHEMA="${RIME_DEFAULT_SCHEMA-pinyin_simp}"
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-$ROOT_DIR/.build/rime-downloads}"
 VENDOR_DIR="${KNOWTYPE_RIME_VENDOR_DIR:-$ROOT_DIR/Vendor/Rime}"
+FORCE_PREPARE=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/prepare-rime-artifacts.sh [--vendor-dir PATH] [--download-dir PATH]
+Usage: scripts/prepare-rime-artifacts.sh [--vendor-dir PATH] [--download-dir PATH] [--force]
 
 Downloads and verifies the pinned librime macOS universal artifacts used by
 KnowType's optional native Rime bridge. CI does not need Homebrew.
+When Vendor/Rime already matches the pinned VERSION manifest and required files,
+the script exits immediately unless --force is specified.
 
 Environment:
   RIME_VERSION                 Defaults to 1.16.1
@@ -54,6 +57,10 @@ while (($# > 0)); do
       fi
       DOWNLOAD_DIR="$2"
       shift 2
+      ;;
+    --force)
+      FORCE_PREPARE=1
+      shift
       ;;
     -h|--help)
       usage
@@ -244,6 +251,29 @@ install_data_recipes() {
   fi
 }
 
+expected_version_manifest="$(cat <<EOF
+librime=${RIME_VERSION}
+git=${RIME_GIT_HASH}
+plum=${RIME_PLUM_REF}
+recipes=${RIME_DATA_RECIPES}
+recipe_refs=${RIME_DATA_RECIPE_REFS}
+default_schema=${RIME_DEFAULT_SCHEMA}
+rime_archive_sha256=${RIME_ARCHIVE_SHA256}
+rime_deps_archive_sha256=${RIME_DEPS_ARCHIVE_SHA256}
+EOF
+)"
+
+if (( FORCE_PREPARE == 0 )) &&
+   [[ -f "$VENDOR_DIR/VERSION" && ! -L "$VENDOR_DIR/VERSION" ]] &&
+   [[ -f "$VENDOR_DIR/dist/lib/librime.1.dylib" && -d "$VENDOR_DIR/share" ]] &&
+   [[ "$(cat "$VENDOR_DIR/VERSION")" == "$expected_version_manifest" ]]; then
+  if [[ -z "$RIME_DEFAULT_SCHEMA" ]] ||
+     [[ -f "$VENDOR_DIR/share/default.custom.yaml" && -f "$VENDOR_DIR/share/${RIME_DEFAULT_SCHEMA}.schema.yaml" ]]; then
+    echo "$VENDOR_DIR"
+    exit 0
+  fi
+fi
+
 command -v curl >/dev/null 2>&1 || die "curl is unavailable"
 command -v git >/dev/null 2>&1 || die "git is unavailable"
 command -v tar >/dev/null 2>&1 || die "tar is unavailable"
@@ -304,16 +334,7 @@ patch:
 EOF
 fi
 
-cat >"$staged_vendor_dir/VERSION" <<EOF
-librime=${RIME_VERSION}
-git=${RIME_GIT_HASH}
-plum=${RIME_PLUM_REF}
-recipes=${RIME_DATA_RECIPES}
-recipe_refs=${RIME_DATA_RECIPE_REFS}
-default_schema=${RIME_DEFAULT_SCHEMA}
-rime_archive_sha256=${RIME_ARCHIVE_SHA256}
-rime_deps_archive_sha256=${RIME_DEPS_ARCHIVE_SHA256}
-EOF
+printf '%s\n' "$expected_version_manifest" >"$staged_vendor_dir/VERSION"
 
 vendor_parent="$(dirname "$VENDOR_DIR")"
 mkdir -p "$vendor_parent"
