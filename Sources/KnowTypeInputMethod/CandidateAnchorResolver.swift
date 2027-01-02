@@ -243,6 +243,7 @@ public final class CandidateAnchorResolver {
     private let monotonicNow: () -> TimeInterval
     private var lastUsable: ScopedAnchor?
     private var accessibilityProbeTimes: [AccessibilityProbeScope: TimeInterval] = [:]
+    private var imkGeometryFailureCounts: [AccessibilityProbeScope: Int] = [:]
 
     public init(
         screenProvider: ScreenGeometryProviding,
@@ -262,6 +263,7 @@ public final class CandidateAnchorResolver {
     public func reset() {
         lastUsable = nil
         accessibilityProbeTimes.removeAll(keepingCapacity: true)
+        imkGeometryFailureCounts.removeAll(keepingCapacity: true)
     }
 
     public func resolve(
@@ -270,14 +272,29 @@ public final class CandidateAnchorResolver {
     ) -> CandidateAnchorResult {
         var probeCount = 0
         let screens = SnapshotScreenGeometryProvider(screens: screenProvider.screens)
-        let selectedRange = client?.selectedRange
-        let markedRange = client?.markedRange
+        let scope = AccessibilityProbeScope(
+            compositionID: context.compositionID,
+            appBundleID: context.appBundleID
+        )
+        imkGeometryFailureCounts = imkGeometryFailureCounts.filter {
+            $0.key.compositionID == context.compositionID
+        }
+        let probeBudget = CandidateAnchorPolicy.geometryProbeBudget(
+            bundleIdentifier: context.appBundleID,
+            consecutiveIMKFailures: imkGeometryFailureCounts[scope] ?? 0
+        )
+        let shouldQueryIMKRanges = client != nil
+            && (probeBudget.maxFirstRectProbes > 0 || probeBudget.maxLineHeightProbes > 0)
+        let selectedRange = shouldQueryIMKRanges ? client?.selectedRange : nil
+        let markedRange = shouldQueryIMKRanges ? client?.markedRange : nil
 
-        if let client, let selectedRange {
+        if let client,
+           let selectedRange,
+           probeBudget.maxFirstRectProbes > 0 {
             for request in CandidateAnchorPolicy.characterRangeRequests(
                 selectedRange: selectedRange,
                 markedRange: markedRange
-            ) {
+            ).prefix(probeBudget.maxFirstRectProbes) {
                 probeCount += 1
                 if let result = freshResult(
                     rect: client.firstRect(forCharacterRange: request.range),
@@ -286,6 +303,7 @@ public final class CandidateAnchorResolver {
                     probeCount: probeCount,
                     screens: screens
                 ) {
+                    imkGeometryFailureCounts[scope] = 0
                     return result
                 }
             }
@@ -298,6 +316,9 @@ public final class CandidateAnchorResolver {
         )
         if let scopedLastUsable,
            canPrioritizeScopedAnchor(scopedLastUsable, screens: screens) {
+            if client != nil, probeBudget.maxFirstRectProbes > 0 {
+                imkGeometryFailureCounts[scope, default: 0] += 1
+            }
             return scopedLastUsableResult(
                 scopedLastUsable,
                 context: context,
@@ -305,11 +326,13 @@ public final class CandidateAnchorResolver {
             )
         }
 
-        if let client, let selectedRange {
+        if let client,
+           let selectedRange,
+           probeBudget.maxLineHeightProbes > 0 {
             for index in CandidateAnchorPolicy.lineHeightCharacterIndexes(
                 selectedRange: selectedRange,
                 markedRange: markedRange
-            ) {
+            ).prefix(probeBudget.maxLineHeightProbes) {
                 probeCount += 1
                 if let result = freshResult(
                     rect: client.lineHeightRect(forCharacterIndex: index),
@@ -318,9 +341,15 @@ public final class CandidateAnchorResolver {
                     probeCount: probeCount,
                     screens: screens
                 ) {
+                    imkGeometryFailureCounts[scope] = 0
                     return result
                 }
             }
+        }
+
+        if client != nil,
+           probeBudget.maxFirstRectProbes > 0 || probeBudget.maxLineHeightProbes > 0 {
+            imkGeometryFailureCounts[scope, default: 0] += 1
         }
 
         if shouldProbeAccessibility(context: context) {
@@ -695,12 +724,19 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
             case .systemWide:
                 rootElement = AXUIElementCreateSystemWide()
             }
+            let startedAt = ProcessInfo.processInfo.systemUptime
             if let rect = focusedCaretRect(forRootElement: rootElement, screenProvider: screenProvider) {
                 return rect
+            }
+            if ProcessInfo.processInfo.systemUptime - startedAt >= Self.singleTargetTimeoutShortCircuitSeconds {
+                break
             }
         }
         return nil
     }
+
+    static let maximumProbeTargets = 2
+    private static let singleTargetTimeoutShortCircuitSeconds: TimeInterval = 0.045
 
     static func candidatePIDs(
         preferredPID: pid_t?,
@@ -740,17 +776,17 @@ public struct SystemAccessibilityAnchorProvider: AccessibilityAnchorProviding {
 
         let hasExplicitBundle = preferredBundleID?.isEmpty == false
         if hasExplicitBundle || (preferredPID ?? 0) > 0 {
-            appendPIDIfValid(preferredPID)
-            for pid in bundlePIDs {
-                appendPIDIfValid(pid)
+            if let preferredPID, preferredPID > 0 {
+                appendPIDIfValid(preferredPID)
+            } else if let primaryBundlePID = bundlePIDs.first(where: { $0 > 0 }) {
+                appendPIDIfValid(primaryBundlePID)
             }
             ordered.append(.systemWide)
-            appendPIDIfValid(frontmostPID)
         } else {
             ordered.append(.systemWide)
             appendPIDIfValid(frontmostPID)
         }
-        return ordered
+        return Array(ordered.prefix(maximumProbeTargets))
     }
 
     private static let messagingTimeoutSeconds: Float = 0.05

@@ -125,4 +125,49 @@ final class CandidateAnchorPolicyTests: XCTestCase {
             [0]
         )
     }
+
+    func testGeometryProbeBudgetTightensForChromiumAndConsecutiveIMKFailures() {
+        XCTAssertEqual(
+            CandidateAnchorPolicy.geometryProbeBudget(
+                bundleIdentifier: "com.apple.TextEdit",
+                consecutiveIMKFailures: 0
+            ),
+            .standard
+        )
+        XCTAssertEqual(
+            CandidateAnchorPolicy.geometryProbeBudget(
+                bundleIdentifier: "com.apple.TextEdit",
+                consecutiveIMKFailures: 1
+            ),
+            .reduced
+        )
+        XCTAssertEqual(
+            CandidateAnchorPolicy.geometryProbeBudget(
+                bundleIdentifier: "com.apple.TextEdit",
+                consecutiveIMKFailures: 2
+            ),
+            .exhausted
+        )
+        XCTAssertEqual(
+            CandidateAnchorPolicy.geometryProbeBudget(
+                bundleIdentifier: "com.google.Chrome",
+                consecutiveIMKFailures: 0
+            ),
+            .reduced
+        )
+        XCTAssertEqual(
+            CandidateAnchorPolicy.geometryProbeBudget(
+                bundleIdentifier: "com.google.antigravity",
+                consecutiveIMKFailures: 1
+            ),
+            .reduced
+        )
+        XCTAssertEqual(
+            CandidateAnchorPolicy.geometryProbeBudget(
+                bundleIdentifier: "com.google.antigravity",
+                consecutiveIMKFailures: 2
+            ),
+            .exhausted
+        )
+    }
 }

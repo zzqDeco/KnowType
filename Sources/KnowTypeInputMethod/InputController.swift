@@ -82,6 +82,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
     private let coordinator: InputControllerCoordinator
     private let hostAdapter: IMKInputControllerHostAdapter
     private let runtimePreferenceStore: any InputMethodRuntimePreferenceStore
+    private let clientAdapterCache: IMKClientAdapterCache
 
     public override init!(server: IMKServer!, delegate: Any!, client inputClient: Any!) {
         let startupDebugStartedAt = Date()
@@ -97,10 +98,12 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         let runtimePreferences = runtimePreferenceStore.loadPreferences()
         let inputModePreferenceStore = UserDefaultsInputModePreferenceStore.defaultStore()
         let hostAdapter = IMKInputControllerHostAdapter()
-        let initialClient = Self.inputControllerClient(from: inputClient)
+        let clientAdapterCache = IMKClientAdapterCache()
+        let initialClient = clientAdapterCache.adapter(for: inputClient)
 
         self.hostAdapter = hostAdapter
         self.runtimePreferenceStore = runtimePreferenceStore
+        self.clientAdapterCache = clientAdapterCache
         self.coordinator = InputControllerCoordinator(
             provider: nil,
             inputModePreferenceStore: inputModePreferenceStore,
@@ -147,13 +150,13 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
             modifiers: Self.modifierSet(from: flags)
         )
 
-        let handled = coordinator.handle(stroke: stroke, client: Self.inputControllerClient(from: sender))
+        let handled = coordinator.handle(stroke: stroke, client: resolvedInputControllerClient(from: sender))
         inputControllerLogger.debug("inputText key=\(keyCode, privacy: .public) handled=\(handled, privacy: .public)")
         return handled
     }
 
     public override func inputText(_ string: String!, client sender: Any!) -> Bool {
-        coordinator.handleText(string, client: Self.inputControllerClient(from: sender))
+        coordinator.handleText(string, client: resolvedInputControllerClient(from: sender))
     }
 
     public override func didCommand(by aSelector: Selector!, client sender: Any!) -> Bool {
@@ -163,7 +166,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         let selectorName = NSStringFromSelector(aSelector)
         let handled = coordinator.handle(
             commandSelectorName: selectorName,
-            client: Self.inputControllerClient(from: sender)
+            client: resolvedInputControllerClient(from: sender)
         )
         inputControllerLogger.debug(
             "didCommand selector=\(selectorName, privacy: .public) handled=\(handled, privacy: .public)"
@@ -264,7 +267,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
               let stroke = Self.inputKeyStroke(from: event) else {
             return false
         }
-        let handled = coordinator.handle(stroke: stroke, client: Self.inputControllerClient(from: sender))
+        let handled = coordinator.handle(stroke: stroke, client: resolvedInputControllerClient(from: sender))
         inputControllerLogger.debug("handle event key=\(event.keyCode, privacy: .public) handled=\(handled, privacy: .public)")
         return handled
     }
@@ -308,6 +311,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
 
     public override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        clientAdapterCache.invalidateWindowLevel()
         MainActor.assumeIsolated {
             CandidatePanelWindowController.shared.activate(interactionHandler: self)
         }
@@ -315,13 +319,15 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
 
     public override func deactivateServer(_ sender: Any!) {
         coordinator.deactivateServer(
-            client: Self.inputControllerClient(from: sender)
+            client: resolvedInputControllerClient(from: sender)
         )
+        clientAdapterCache.invalidateWindowLevel()
         super.deactivateServer(sender)
     }
 
     public override func inputControllerWillClose() {
         coordinator.inputControllerWillClose()
+        clientAdapterCache.clear()
         super.inputControllerWillClose()
     }
 
@@ -336,7 +342,7 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
     }
 
     fileprivate var currentInputControllerClient: InputControllerClient? {
-        Self.inputControllerClient(from: client())
+        resolvedInputControllerClient(from: client())
     }
 
     fileprivate func applyCandidatePanelFrame(_ frame: CandidatePanelFrame, locale: KnowTypeLocale) {
@@ -371,8 +377,12 @@ public final class KnowTypeInputController: IMKInputController, CandidatePanelIn
         return IMKInputControllerClientAdapter(client: client)
     }
 
+    private func resolvedInputControllerClient(from sender: Any!) -> InputControllerClient? {
+        clientAdapterCache.adapter(for: sender)
+    }
+
     private func effectiveInputControllerClient(from sender: Any!) -> InputControllerClient? {
-        Self.inputControllerClient(from: sender) ?? currentInputControllerClient
+        resolvedInputControllerClient(from: sender) ?? currentInputControllerClient
     }
 
     private static func modifierSet(from flags: Int) -> Set<InputModifier> {

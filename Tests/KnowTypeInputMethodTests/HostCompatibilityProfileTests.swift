@@ -27,4 +27,38 @@ final class HostCompatibilityProfileTests: XCTestCase {
         XCTAssertEqual(HostCompatibilityProfile.profile(bundleIdentifier: nil), .inline)
         XCTAssertEqual(HostCompatibilityProfile.profile(bundleIdentifier: "com.example.CustomHost"), .inline)
     }
+
+    func testChromiumAndElectronHostsUseReducedGeometryProbesWhileKeepingInlineCarrier() {
+        for bundleID in [
+            "com.google.Chrome",
+            "com.google.Chrome.canary",
+            "com.google.antigravity",
+            "com.microsoft.VSCode",
+            "com.todesktop.230313mzl4w4u92",
+            "ai.deepseek.dsh.desktop.next",
+            "sh.viva.studio",
+            "com.tencent.qq",
+            "md.obsidian"
+        ] {
+            XCTAssertTrue(
+                HostCompatibilityProfile.usesReducedGeometryProbes(bundleIdentifier: bundleID),
+                "Expected reduced geometry probes for \(bundleID)"
+            )
+            XCTAssertEqual(HostCompatibilityProfile.profile(bundleIdentifier: bundleID), .inline)
+        }
+
+        for bundleID in [
+            "com.apple.TextEdit",
+            "com.apple.Safari",
+            "com.apple.dt.Xcode",
+            "com.example.CustomHost",
+            "",
+            nil
+        ] {
+            XCTAssertFalse(
+                HostCompatibilityProfile.usesReducedGeometryProbes(bundleIdentifier: bundleID),
+                "Expected standard geometry probes for \(bundleID ?? "<nil>")"
+            )
+        }
+    }
 }

@@ -997,6 +997,60 @@ final class InputControllerCoordinatorTests: InputControllerCoordinatorTestCase 
         XCTAssertEqual(adapted?.bundleIdentifier, "com.example.wrapper")
         XCTAssertNil(ignored)
     }
+
+    func testIMKClientAdapterCacheReusesAdapterAndCachesBundleIDAndShortTTLWindowLevel() throws {
+        let clockLock = NSLock()
+        nonisolated(unsafe) var now: TimeInterval = 100
+        let cache = IMKClientAdapterCache(
+            windowLevelCacheTTL: 1.0,
+            monotonicNow: {
+                clockLock.withLock { now }
+            }
+        )
+
+        let clientA = FakeIMKTextInput()
+        clientA.bundleIdentifierValue = "com.google.Chrome"
+        clientA.windowLevelValue = 5
+
+        let first = try XCTUnwrap(cache.adapter(for: clientA))
+        let second = try XCTUnwrap(cache.adapter(for: clientA))
+        XCTAssertTrue(first === second)
+        XCTAssertNil(cache.adapter(for: NSObject()))
+
+        XCTAssertEqual(first.bundleIdentifier, "com.google.Chrome")
+        XCTAssertEqual(second.bundleIdentifier, "com.google.Chrome")
+        XCTAssertEqual(first.bundleIdentifier, "com.google.Chrome")
+        XCTAssertEqual(clientA.bundleIdentifierCallCount, 1)
+
+        XCTAssertEqual(first.windowLevel, 5)
+        clockLock.withLock { now = 100.5 }
+        XCTAssertEqual(second.windowLevel, 5)
+        XCTAssertEqual(clientA.windowLevelCallCount, 1)
+
+        clientA.windowLevelValue = 20
+        clockLock.withLock { now = 100.8 }
+        XCTAssertEqual(first.windowLevel, 5)
+        XCTAssertEqual(clientA.windowLevelCallCount, 1)
+
+        clockLock.withLock { now = 101.1 }
+        XCTAssertEqual(first.windowLevel, 20)
+        XCTAssertEqual(clientA.windowLevelCallCount, 2)
+
+        clientA.windowLevelValue = 3
+        cache.invalidateWindowLevel()
+        XCTAssertEqual(first.windowLevel, 3)
+        XCTAssertEqual(clientA.windowLevelCallCount, 3)
+
+        let clientB = FakeIMKTextInput()
+        clientB.bundleIdentifierValue = "com.apple.TextEdit"
+        let adapterB = try XCTUnwrap(cache.adapter(for: clientB))
+        XCTAssertFalse(adapterB === first)
+        XCTAssertEqual(adapterB.bundleIdentifier, "com.apple.TextEdit")
+
+        cache.clear()
+        let recreatedB = try XCTUnwrap(cache.adapter(for: clientB))
+        XCTAssertFalse(recreatedB === adapterB)
+    }
     #endif
 
     func testAdaptiveRuntimePreferencesCapCandidatePanelPageSizeAtSix() {

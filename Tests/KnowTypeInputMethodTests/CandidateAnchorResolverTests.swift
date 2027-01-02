@@ -744,6 +744,7 @@ final class CandidateAnchorResolverTests: XCTestCase {
             ),
             [.systemWide, .application(9999)]
         )
+        XCTAssertEqual(SystemAccessibilityAnchorProvider.maximumProbeTargets, 2)
         XCTAssertEqual(
             SystemAccessibilityAnchorProvider.probeTargets(
                 preferredPID: 4321,
@@ -751,7 +752,16 @@ final class CandidateAnchorResolverTests: XCTestCase {
                 frontmostPID: 9999,
                 preferredBundleID: "com.apple.Spotlight"
             ),
-            [.application(4321), .application(5555), .systemWide, .application(9999)]
+            [.application(4321), .systemWide]
+        )
+        XCTAssertEqual(
+            SystemAccessibilityAnchorProvider.probeTargets(
+                preferredPID: nil,
+                bundlePIDs: [5555, 6666],
+                frontmostPID: 9999,
+                preferredBundleID: "com.google.Chrome"
+            ),
+            [.application(5555), .systemWide]
         )
         XCTAssertEqual(
             SystemAccessibilityAnchorProvider.probeTargets(
@@ -841,6 +851,136 @@ final class CandidateAnchorResolverTests: XCTestCase {
         _ = resolver.resolve(client: client, context: context())
         XCTAssertEqual(countingScreens.readCount, 1)
     }
+
+    func testChromiumHostTightensInvalidIMKProbesAndStopsProbingAfterTwoMissesInSameComposition() {
+        let axRect = CGRect(x: 120, y: 240, width: 0, height: 18)
+        let accessibility = FakeAccessibilityAnchorProvider(rect: axRect)
+        let resolver = CandidateAnchorResolver(
+            screenProvider: screenProvider(),
+            accessibilityProvider: accessibility
+        )
+        let client = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 14, length: 2),
+            markedRange: NSRange(location: 10, length: 4),
+            defaultFirstRect: .zero,
+            defaultLineRect: .zero
+        )
+
+        // Turn 1: Chromium host probes at most 1 firstRect and 0 lineHeightRect before AX fallback.
+        let turn1 = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.google.antigravity", now: 1_000)
+        )
+        XCTAssertEqual(turn1.source, .accessibilityFocusedRange)
+        XCTAssertEqual(turn1.rect, axRect)
+        XCTAssertEqual(client.requestedFirstRects.count, 1)
+        XCTAssertEqual(client.requestedLineRects.count, 0)
+        XCTAssertEqual(accessibility.callCount, 1)
+
+        // Turn 2 (50ms delayed reanchor): allows 1 retry firstRect probe before reusing scoped anchor.
+        let turn2 = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.google.antigravity", now: 1_000.05)
+        )
+        XCTAssertEqual(turn2.source, .lastUsableScoped)
+        XCTAssertEqual(turn2.rect, axRect)
+        XCTAssertEqual(client.requestedFirstRects.count, 2)
+        XCTAssertEqual(client.requestedLineRects.count, 0)
+        XCTAssertEqual(accessibility.callCount, 1)
+
+        let selectedReadsBeforeExhausted = client.selectedRangeReadCount
+        let markedReadsBeforeExhausted = client.markedRangeReadCount
+
+        // Turns 3 & 4 in the same composition skip selectedRange/markedRange/firstRect/lineHeightRect IPCs.
+        let turn3 = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.google.antigravity", now: 1_000.08)
+        )
+        let turn4 = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.google.antigravity", now: 1_000.15)
+        )
+        XCTAssertEqual(turn3.source, .lastUsableScoped)
+        XCTAssertEqual(turn4.source, .lastUsableScoped)
+        XCTAssertEqual(client.requestedFirstRects.count, 2)
+        XCTAssertEqual(client.requestedLineRects.count, 0)
+        XCTAssertEqual(client.selectedRangeReadCount, selectedReadsBeforeExhausted)
+        XCTAssertEqual(client.markedRangeReadCount, markedReadsBeforeExhausted)
+        XCTAssertEqual(accessibility.callCount, 1)
+
+        // New composition resets failure backoff and accepts a valid firstRect on probe #1.
+        let freshRect = CGRect(x: 200, y: 300, width: 0, height: 18)
+        let freshClient = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 14, length: 0),
+            markedRange: NSRange(location: 10, length: 4),
+            firstRects: [NSRange(location: 14, length: 0): freshRect]
+        )
+        let nextComposition = resolver.resolve(
+            client: freshClient,
+            context: context(compositionID: 2, appBundleID: "com.google.antigravity", now: 1_000.20)
+        )
+        XCTAssertEqual(nextComposition.source, .firstRectMarkedEnd)
+        XCTAssertEqual(nextComposition.rect, freshRect)
+        XCTAssertTrue(nextComposition.isFresh)
+        XCTAssertEqual(freshClient.requestedFirstRects.count, 1)
+    }
+
+    func testUnknownHostBacksOffIMKProbesAfterTwoMissesAndResetsOnNewComposition() {
+        let axRect = CGRect(x: 90, y: 150, width: 0, height: 18)
+        let accessibility = FakeAccessibilityAnchorProvider(rect: axRect)
+        let resolver = CandidateAnchorResolver(
+            screenProvider: screenProvider(),
+            accessibilityProvider: accessibility
+        )
+        let client = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 1_000, length: 1),
+            markedRange: NSRange(location: 10, length: 20),
+            defaultFirstRect: .zero,
+            defaultLineRect: .zero
+        )
+
+        // Turn 1: unknown host uses standard probe budget (4 firstRect + lineHeightRect).
+        _ = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.acme.unknown-electron", now: 1_000)
+        )
+        XCTAssertEqual(client.requestedFirstRects.count, CandidateAnchorPolicy.maximumFirstRectProbes)
+        XCTAssertGreaterThan(client.requestedLineRects.count, 0)
+
+        // Turn 2: backs off to 1 firstRect and 0 additional lineHeightRect.
+        let lineCountAfterTurn1 = client.requestedLineRects.count
+        _ = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.acme.unknown-electron", now: 1_000.05)
+        )
+        XCTAssertEqual(client.requestedFirstRects.count, CandidateAnchorPolicy.maximumFirstRectProbes + 1)
+        XCTAssertEqual(client.requestedLineRects.count, lineCountAfterTurn1)
+
+        // Turn 3: IMK geometry exhausted for composition 1 -> 0 additional IMK probes.
+        let selectedBeforeTurn3 = client.selectedRangeReadCount
+        let markedBeforeTurn3 = client.markedRangeReadCount
+        let turn3 = resolver.resolve(
+            client: client,
+            context: context(compositionID: 1, appBundleID: "com.acme.unknown-electron", now: 1_000.09)
+        )
+        XCTAssertEqual(turn3.source, .lastUsableScoped)
+        XCTAssertEqual(client.requestedFirstRects.count, CandidateAnchorPolicy.maximumFirstRectProbes + 1)
+        XCTAssertEqual(client.selectedRangeReadCount, selectedBeforeTurn3)
+        XCTAssertEqual(client.markedRangeReadCount, markedBeforeTurn3)
+
+        // Composition 2 starts with a fresh standard budget again.
+        let comp2Client = FakeInputClientGeometry(
+            selectedRange: NSRange(location: 1_000, length: 1),
+            markedRange: NSRange(location: 10, length: 20),
+            defaultFirstRect: .zero,
+            defaultLineRect: .zero
+        )
+        _ = resolver.resolve(
+            client: comp2Client,
+            context: context(compositionID: 2, appBundleID: "com.acme.unknown-electron", now: 1_000.20)
+        )
+        XCTAssertEqual(comp2Client.requestedFirstRects.count, CandidateAnchorPolicy.maximumFirstRectProbes)
+    }
 }
 
 private final class CountingScreenGeometryProvider: ScreenGeometryProviding {
@@ -904,16 +1044,28 @@ private final class FakeAccessibilityAnchorProvider: AccessibilityAnchorProvidin
 }
 
 private final class FakeInputClientGeometry: InputClientGeometryProviding {
-    var selectedRange: NSRange
-    var markedRange: NSRange?
+    private var selectedRangeValue: NSRange
+    private var markedRangeValue: NSRange?
     var processIdentifier: pid_t?
     var firstRects: [NSRange: CGRect]
     var lineRects: [Int: CGRect]
     var defaultFirstRect: CGRect
     var defaultLineRect: CGRect
+    private(set) var selectedRangeReadCount = 0
+    private(set) var markedRangeReadCount = 0
     var requestedFirstRects: [NSRange] = []
     var requestedLineRects: [Int] = []
     var onLineHeightRect: (() -> Void)?
+
+    var selectedRange: NSRange {
+        selectedRangeReadCount += 1
+        return selectedRangeValue
+    }
+
+    var markedRange: NSRange? {
+        markedRangeReadCount += 1
+        return markedRangeValue
+    }
 
     init(
         selectedRange: NSRange,
@@ -925,8 +1077,8 @@ private final class FakeInputClientGeometry: InputClientGeometryProviding {
         defaultLineRect: CGRect = .zero,
         onLineHeightRect: (() -> Void)? = nil
     ) {
-        self.selectedRange = selectedRange
-        self.markedRange = markedRange
+        self.selectedRangeValue = selectedRange
+        self.markedRangeValue = markedRange
         self.processIdentifier = processIdentifier
         self.firstRects = firstRects
         self.lineRects = lineRects
